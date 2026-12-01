@@ -11,6 +11,26 @@
 5. Ao concluir: checkpoint criado, app reiniciada e servida em `/apps/<slug>`; "Abrir app" entra com sua identidade (SSO por token HMAC).
 6. **Checkpoints** → "Restaurar" para voltar o código a qualquer ponto (a app reinicia no estado restaurado).
 
+## Lista de sistemas e capa
+
+Cada sistema aparece na lista como um card com **capa**, estado e duas ações: **Abrir app** (abre
+`/apps/<slug>` em nova aba; só funciona com o sistema ativo) e **Editar** (abre a tela do sistema;
+só para o dono e admins). Clicar no resto do card também abre a tela do sistema.
+
+- **Capa padrão**: sem imagem, o card mostra um gradiente suave na cor de destaque do tema (muda com o tema escolhido) com o nome do sistema ao centro.
+- **Imagem de capa**: em *Configurações* → "Capa do sistema", envie um PNG, JPEG ou WebP de até
+  2 MB (SVG não é aceito); "Remover capa" volta ao gradiente. A imagem só é entregue a quem
+  enxerga o sistema.
+
+## Navegação dentro do sistema
+
+As seções do sistema (Chat, Editor, Conexões, Domínios, Checkpoints, Repositório, Configurações e
+Auditoria; Implantação no lugar de Chat, Repositório e Checkpoints num sistema só implantação)
+ficam numa **barra lateral** à esquerda. O botão de hambúrguer na barra superior a recolhe numa
+coluna de ícones (o nome aparece ao passar o mouse) e a expande de volta; em telas estreitas ela abre
+sobre o conteúdo e fecha ao escolher uma seção. O estado recolhido fica salvo no navegador, e a seção
+aberta vai para o endereço (`?tab=`), então recarregar a página, ou trocar o tema, reabre a mesma seção.
+
 ## Bancos de dados (DB Manager)
 
 As conexões de banco ficam num **catálogo único**, gerido por quem tem a capacidade de **DB Manager**
@@ -125,6 +145,46 @@ Auditoria. Na aba **Implantação**:
    GitLab**, com o endereço e o segredo mostrados na aba (**Trocar segredo** invalida o anterior).
 6. **Histórico de implantações**: tag, commit, origem (manual, consulta periódica ou webhook),
    momento e resultado. Cada implantação também aparece na Auditoria.
+
+## Estados no portal
+
+Todo estado aparece como um **círculo colorido com a palavra ao lado**: verde para ativo, saudável,
+sincronizado, sucesso e chave configurada; âmbar para provisionando, em andamento e envio pendente;
+vermelho para erro, degradada e falha; cinza para neutro ou ainda não verificado; e um ícone amarelo
+para arquivado. A palavra sempre acompanha a cor. Tipo de banco, modo de acesso e capacidades de
+usuário continuam como etiquetas comuns.
+
+## Menu de Administração
+
+Para admins, "Administração" na barra superior é um botão dividido: o rótulo abre a Administração e a
+seta abre um menu com cada página (Usuários, Grupos, Provedores de LLM, Auditoria de gestão,
+Guidelines e Marca) e **Bancos de dados**, que fica só dentro desse menu. Um DB Manager que não é
+admin vê o botão "Bancos de dados" solto na barra e não vê a Administração. As páginas da
+Administração ficam numa barra lateral retrátil, igual à do sistema (mesmo hambúrguer, modo só
+ícones e preferência lembrada), e a página aberta vai para o endereço (`/admin?tab=<página>`).
+
+## Modelos de cada provedor de LLM
+
+Em **Administração → Provedores de LLM**, os modelos de cada provedor aparecem como uma lista, um por
+linha, numa área de altura fixa com rolagem; o título mostra o total e a **caixa de busca** filtra pelas
+palavras digitadas (todas ao mesmo tempo), com o contador "N de M".
+
+## Auditoria em formato de log
+
+A seção **Auditoria** do sistema (Gate de destrutivas e Ações de gestão) e a **Auditoria de gestão**
+da Administração mostram cada registro como uma linha de log: horário, etiqueta (`[bloqueada]`,
+`[system.rename]`…), descrição e autor ou origem, com uma marca lateral por gravidade. A lista rola
+numa área de altura fixa (a página não cresce) e a **caixa de busca** filtra pelas palavras digitadas,
+todas ao mesmo tempo, com o contador "N de M". Até 500 registros de gestão e 200 decisões do gate são
+carregados; o rodapé avisa quando o limite é atingido. A atualização automática não move a rolagem.
+
+## Marca do portal
+
+Em **Administração → Marca**, um admin define o **nome da marca** (até 40 caracteres; padrão
+"AIDB") e envia um **logo** (PNG, JPEG ou WebP de até 1 MB). Com logo, a imagem substitui o texto na
+barra superior e na tela de login (o nome vira o texto alternativo e o clique leva à lista de
+sistemas); sem logo, aparece o nome. A aba mostra o logo sobre fundo claro e escuro, porque a imagem
+não muda com o tema. O logo é servido sem sessão (a tela de login precisa dele); nada mais é público.
 
 ## Aparência
 

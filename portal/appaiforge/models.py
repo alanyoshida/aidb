@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -205,6 +206,34 @@ class System(Base):
     internet_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     restricted_network: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class PortalBranding(Base):
+    """Marca do portal: nome e logo (change logo-e-nome-do-portal, D1). Linha única (`id=1`); sem linha
+    vale o padrão ("AIDB", sem logo). `logo_data` é deferred: a barra lê nome e versão a cada página
+    e os bytes só saem pela rota do logo."""
+
+    __tablename__ = "portal_branding"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    brand_name: Mapped[str] = mapped_column(String(40), default="AIDB")
+    logo_content_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    logo_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    logo_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SystemCover(Base):
+    """Imagem de capa do sistema (change capa-e-acoes-no-card-de-sistema, D1).
+
+    Tabela própria para que `select(System)` nunca carregue os bytes da imagem."""
+
+    __tablename__ = "system_covers"
+
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(40))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

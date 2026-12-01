@@ -18,7 +18,7 @@ from nicegui import ui
 from ..auth_mode import is_oidc
 from ..auth_routes import safe_next
 from . import theme
-from .common import render_theme_css
+from .common import render_brand, render_theme_css
 
 _ERRORS = {
     "acesso_negado": "Acesso não concedido: sua conta não tem um papel válido no portal. "
@@ -41,7 +41,7 @@ return j.ok ? 'ok' : (j.error || 'falha');
 
 def _render_local_form(next_path: str, subtitle: str) -> None:
     with ui.card().classes("w-96 mx-auto mt-24"):
-        ui.label("AIDB").classes("text-2xl font-bold")
+        render_brand(height="48px", text_classes="text-2xl font-bold", link=False)
         ui.label(subtitle).classes("text-sm text-gray-500")
         email = ui.input("E-mail").classes("w-full").props("data-testid=login-email")
         password = ui.input("Senha", password=True, password_toggle_button=True).classes("w-full").props("data-testid=login-password")
@@ -76,7 +76,7 @@ def register() -> None:
             # veio de um link protegido (página ou app): segue direto para o IdP
             ui.navigate.to(sso_url)
         with ui.card().classes("w-96 mx-auto mt-24"):
-            ui.label("AIDB").classes("text-2xl font-bold")
+            render_brand(height="48px", text_classes="text-2xl font-bold", link=False)
             ui.label("Entre com a conta da sua organização").classes("text-sm text-gray-500")
             if error_key:
                 ui.label(_ERRORS.get(error_key, _ERRORS["falha"])).classes(

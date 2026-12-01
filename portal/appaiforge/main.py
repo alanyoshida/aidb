@@ -31,6 +31,12 @@ def create_app() -> FastAPI:
     from .deploy_routes import router as deploy_router
 
     application.include_router(deploy_router)
+    from .cover_routes import router as cover_router
+
+    application.include_router(cover_router)
+    from .branding_routes import router as branding_router
+
+    application.include_router(branding_router)
     telemetry.instrument_engine(get_engine())  # só o engine do portal (portal-observability-otel, D1)
     Base.metadata.create_all(get_engine())  # Alembic é o caminho normal; create_all garante dev/boot
     from .auth_mode import check_on_boot

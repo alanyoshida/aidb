@@ -11,6 +11,7 @@ from .. import deploy, git_sync
 from ..config import get_settings
 from ..services import git_remote
 from .common import notify
+from .status import render_dot
 
 _STATUS = {"running": "em andamento", "succeeded": "sucesso", "failed": "falha", "rolled_back": "voltou à anterior"}
 _TRIGGER = {"manual": "manual", "polling": "consulta periódica", "webhook": "webhook"}
@@ -170,9 +171,9 @@ def render_deploy_tab(system, user) -> None:
                     ui.label(version["tag"]).classes("font-mono w-32")
                     ui.label(version["sha"][:8]).classes("font-mono text-xs text-gray-500 w-20")
                     if version["current"]:
-                        ui.badge("atual", color="positive").props("data-testid=deploy-version-current")
+                        render_dot("atual", "ok").props("data-testid=deploy-version-current")
                     elif version["deployed"]:
-                        ui.badge("já implantada", color="grey")
+                        render_dot("já implantada", "neutral")
                     ui.space()
                     ui.button("Implantar", icon="rocket_launch",
                               on_click=lambda t=version["tag"]: do_deploy(t)).props(
@@ -242,9 +243,9 @@ def render_deploy_tab(system, user) -> None:
                     with ui.row().classes("items-center gap-3"):
                         ui.label(row["tag"]).classes("font-mono")
                         ui.label((row["commit_sha"] or "")[:8]).classes("font-mono text-xs text-gray-500")
-                        ui.badge(_STATUS.get(row["status"], row["status"]),
-                                 color={"succeeded": "positive", "running": "info"}.get(row["status"], "negative")
-                                 ).props(f"data-testid=deploy-history-status-{row['status']}")
+                        render_dot(_STATUS.get(row["status"], row["status"]),
+                                   {"succeeded": "ok", "running": "warn"}.get(row["status"], "danger")
+                                   ).props(f"data-testid=deploy-history-status-{row['status']}")
                         ui.label(_TRIGGER.get(row["trigger"], row["trigger"])).classes("text-xs text-gray-500")
                         ui.label((row["created_at"] or "")[:19].replace("T", " ")).classes("text-xs text-gray-500")
                     if row["detail"]:

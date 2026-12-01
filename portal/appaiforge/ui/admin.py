@@ -11,10 +11,25 @@ from ..auth_mode import is_oidc
 from ..config import get_settings
 from ..db import session_scope
 from ..models import System, User
-from ..services import audit, catalog, directory, provider_keys
-from .common import get_current_user, redirect_to_login, notify, render_header
+from ..services import audit, branding, catalog, directory, images, provider_keys
+from ..services.systems import NotPermitted
+from .common import ADMIN_PAGES, get_current_user, redirect_to_login, notify, render_header
+from .searchable_list import render_searchable_list
+from .status import render_dot
+from .sidebar import render_panels, render_sidebar
 
 _USER_TYPES = ["admin", "editor", "app_user"]
+AUDIT_LOG_LIMIT = 500
+
+# Subtítulo de cada página da Administração (change menu-de-administracao-no-topo, D6)
+ADMIN_PAGE_DESCRIPTIONS: dict[str, str] = {
+    "users": "Contas do portal: tipo de usuário, acesso e capacidade de DB Manager.",
+    "groups": "Agrupe usuários e vincule grupos a sistemas para controlar quem enxerga cada um.",
+    "keys": "Chaves e modelos dos provedores de LLM usados pelos agentes dos sistemas.",
+    "audit": "Registro das ações de escrita da gestão do portal.",
+    "guidelines": "Regras de geração aplicadas a todos os agentes a partir das próximas execuções.",
+    "brand": "Nome e logo exibidos na barra superior e na tela de login; sem logo, aparece o nome.",
+}
 
 
 def _system_slugs() -> list[str]:
@@ -34,25 +49,31 @@ def register() -> None:
             ui.label("Permissão insuficiente.").classes("text-red-600 text-lg m-8")
             return
 
-        render_header(user)
-        ui.label("Administração").classes("text-2xl font-bold m-4")
-        with ui.tabs().classes("w-full").props("align=left") as tabs:
-            usuarios_tab = ui.tab("Usuários", icon="people")
-            grupos_tab = ui.tab("Grupos", icon="group")
-            keys_tab = ui.tab("Provedores de LLM", icon="vpn_key")
-            audit_tab = ui.tab("Auditoria de gestão", icon="history")
-            guidelines_tab = ui.tab("Guidelines", icon="description")
-        with ui.tab_panels(tabs, value=usuarios_tab).classes("w-full"):
-            with ui.tab_panel(usuarios_tab):
-                _users_panel(user)
-            with ui.tab_panel(grupos_tab):
-                _groups_panel(user)
-            with ui.tab_panel(keys_tab):
-                _llm_keys_panel(user)
-            with ui.tab_panel(audit_tab):
-                _audit_panel()
-            with ui.tab_panel(guidelines_tab):
-                _guidelines_panel(user)
+        menu: dict = {"toggle": None}
+
+        async def toggle_menu() -> None:
+            if menu["toggle"] is not None:
+                await menu["toggle"]()
+
+        render_header(user, on_menu=toggle_menu)
+        builders = {
+            "users": lambda: _users_panel(user),
+            "groups": lambda: _groups_panel(user),
+            "keys": lambda: _llm_keys_panel(user),
+            "audit": _audit_panel,
+            "guidelines": lambda: _guidelines_panel(user),
+            "brand": lambda: _branding_panel(user),
+        }
+        sections = [
+            (page_id, label, icon, "tab-brand" if page_id == "brand" else None, builders[page_id])
+            for page_id, label, icon in ADMIN_PAGES
+        ]
+        with ui.column().classes("af-page w-full"):
+            ui.label("Administração").classes("text-2xl font-bold")
+            panels_slot = ui.element("div").classes("w-full")
+        tabs, initial = render_sidebar(sections, menu, aria_label="Páginas da Administração")
+        with panels_slot:
+            render_panels(tabs, sections, initial, ADMIN_PAGE_DESCRIPTIONS)
 
 
 def _users_panel(user: User) -> None:
@@ -74,9 +95,7 @@ def _users_panel(user: User) -> None:
                         ui.icon("person").classes("text-gray-500")
                         ui.label(email).classes("font-semibold")
                         ui.label(utype).classes("text-xs text-gray-500")
-                        ui.badge("Sim" if active else "Não").props(
-                            "color=positive" if active else "color=neutral text-color=neutraltext"
-                        )
+                        render_dot("Sim" if active else "Não", "ok" if active else "neutral")
                         if row["break_glass"]:
                             ui.badge("break-glass").props("color=negative data-testid=user-breakglass")
                         if row["db_manager"]:
@@ -415,12 +434,13 @@ def _llm_keys_panel(user: User) -> None:
                         ui.label(item["label"]).classes("font-semibold")
                         ui.label(provider).classes("text-xs text-gray-500")
                         ui.badge("preset" if definition.get("is_preset") else definition.get("kind", "")).props("color=neutral text-color=neutraltext")
-                        ui.badge("configurada" if item["configured"] else "sem chave").props(
-                            "color=positive" if item["configured"] else "color=neutral text-color=neutraltext"
-                        )
+                        render_dot("configurada" if item["configured"] else "sem chave", "ok" if item["configured"] else "neutral")
                     if definition.get("base_url"):
                         ui.label(definition["base_url"]).classes("text-xs text-gray-500")
-                    ui.label(f"modelos: {', '.join(models) or '—'}").classes("text-xs text-gray-500")
+                    render_searchable_list(
+                        models, title="Modelos", testid=f"models-list:{provider}",
+                        empty_text="Nenhum modelo cadastrado; use \"Buscar modelos\".",
+                    )
                     # Mesmo peso (dense outline) pros 5-6 botões, "Remover" logo
                     # depois do botão mais clicado: destrutivo não se destacava
                     # de ações seguras (achado do critique). Ações seguras/info
@@ -570,45 +590,40 @@ def _llm_keys_panel(user: User) -> None:
 
 
 def _audit_panel() -> None:
-    def refresh() -> None:
-        entries_box.clear()
-        with entries_box:
-            entries = audit.list_global(
-                limit=200,
-                actor_email=actor_filter.value or None,
-                resource_type=resource_filter.value if resource_filter.value else None,
-                action=action_filter.value or None,
-            )
-            if not entries:
-                ui.label("Nenhuma ação de gestão registrada ainda.").classes("text-gray-500 text-sm")
-            for entry in entries:
-                details = entry["details"] or {}
-                with ui.row().classes("w-full items-center gap-2 text-sm").props("data-testid=audit-entry"):
-                    ui.icon("history").classes("text-gray-500")
-                    ui.label(entry["action"]).classes("font-semibold")
-                    ui.label(f"{entry['resource_type']} {entry['resource_id'] or ''}").classes("text-gray-600")
-                    ui.label(entry["actor_email"] or "sistema").classes("text-xs text-gray-500")
-                    ui.label(entry["created_at"][:19].replace("T", " ")).classes("text-xs text-gray-400")
-                    if details:
-                        ui.label(str(details)).classes("text-xs text-gray-400")
+    """Auditoria de gestão global, em formato de log com busca e rolagem (change
+    auditoria-em-formato-de-log). Os filtros de autor, recurso e ação rodam no servidor, antes da busca."""
+    from .audit_log import management_line, render_log
+
+    def fetch() -> list:
+        entries = audit.list_global(
+            limit=AUDIT_LOG_LIMIT,
+            actor_email=actor_filter.value or None,
+            resource_type=resource_filter.value if resource_filter.value else None,
+            action=action_filter.value or None,
+        )
+        return [management_line(e) for e in entries]
 
     with ui.row().classes("w-full items-center gap-2 mb-3"):
         actor_filter = ui.input("Autor (e-mail)").classes("w-56").props("data-testid=audit-actor")
         resource_filter = ui.select(["", "user", "group", "system", "connection", "checkpoint", "provider_key", "guidelines"], value="", label="Recurso").classes("w-48").props("data-testid=audit-resource")
         action_filter = ui.input("Ação").classes("w-56").props("data-testid=audit-action")
-        actor_filter.on_value_change(refresh)
-        resource_filter.on_value_change(refresh)
-        action_filter.on_value_change(refresh)
 
-    entries_box = ui.column().classes("w-full max-w-4xl gap-1")
-    refresh()
+    log = render_log(
+        "Registros",
+        "Dos mais recentes aos mais antigos",
+        fetch,
+        limit=AUDIT_LOG_LIMIT,
+        empty_text="Nenhuma ação de gestão registrada ainda.",
+        interval=5.0,
+        testid="admin-audit-log",
+    )
+    actor_filter.on_value_change(log.refresh)
+    resource_filter.on_value_change(log.refresh)
+    action_filter.on_value_change(log.refresh)
+
 
 def _guidelines_panel(user: User) -> None:
     """Editor de guidelines de geração (somente admin; spec agent-harness)."""
-    ui.label("Guidelines de geração").classes("text-xl font-bold m-4")
-    ui.label("Aplicadas a todos os agentes a partir das próximas execuções.").classes(
-        "text-sm text-gray-500 m-4"
-    )
     editor = ui.textarea(value=guidelines.current_content()).classes(
         "w-full max-w-4xl mx-4"
     ).props("rows=20 data-testid=guidelines-editor")
@@ -619,3 +634,90 @@ def _guidelines_panel(user: User) -> None:
         feedback.classes("text-green-600 text-sm").set_text(f"guidelines v{version} salvas")
 
     ui.button("Salvar", icon="save", on_click=save).props("data-testid=save-guidelines mx-4")
+
+
+def _branding_panel(user: User) -> None:
+    """Nome e logo do portal (somente admin; change logo-e-nome-do-portal, D6).
+
+    O limite e o `accept` do upload são só conforto de UX; o serviço valida de novo. A
+    pré-visualização mostra o logo sobre fundo claro e escuro, porque a imagem não é tematizada."""
+
+    with ui.row().classes("items-end gap-2 m-4"):
+        name_input = ui.input("Nome da marca", value=branding.get_branding().name).props(
+            f"maxlength={branding.NAME_MAX} data-testid=brand-name-input"
+        ).classes("w-64")
+
+        def save_name() -> None:
+            try:
+                branding.set_brand_name(name_input.value, user)
+            except (branding.InvalidBrandName, NotPermitted) as exc:
+                notify(str(exc), kind="negative")
+                return
+            name_input.set_value(name_input.value.strip())
+            notify("Nome da marca salvo.", kind="positive")
+            refresh_preview()
+
+        ui.button("Salvar nome", icon="save", on_click=save_name).props("data-testid=brand-name-save")
+
+    ui.label("Logo").classes("font-semibold mx-4")
+    with ui.row().classes("items-start gap-4 mx-4"):
+        with ui.column().classes("gap-1"):
+            upload = ui.upload(
+                label="Enviar logo",
+                auto_upload=True,
+                max_files=1,
+                max_file_size=branding.LOGO_MAX_BYTES,
+                on_upload=lambda e: handle_upload(e),
+                on_rejected=lambda: (
+                    notify("Arquivo recusado: use PNG, JPEG ou WebP de até 1 MB.", kind="negative"),
+                    upload.reset(),
+                ),
+            ).classes("af-upload w-64").props(
+                'accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" flat bordered data-testid=brand-logo-upload'
+            )
+            remove_btn = ui.button("Remover logo", icon="delete", on_click=lambda: do_remove()).props(
+                "dense outline data-testid=brand-logo-remove"
+            )
+            ui.label("PNG, JPEG ou WebP, até 1 MB.").classes("text-xs text-gray-500")
+        preview = ui.row().classes("gap-3").props("data-testid=brand-preview")
+
+    def refresh_preview() -> None:
+        current = branding.get_branding()
+        preview.clear()
+        with preview:
+            for label, background, color in (("fundo claro", "#ffffff", "#111827"), ("fundo escuro", "#111827", "#f9fafb")):
+                with ui.column().classes("gap-1"):
+                    with ui.element("div").style(
+                        f"background: {background}; color: {color}; height: 3rem; min-width: 10rem; padding: 0 1rem;"
+                        " display: flex; align-items: center; border: 1px solid rgba(128,128,128,.4); border-radius: 8px"
+                    ):
+                        if current.logo_version is None:
+                            ui.label(current.name).classes("text-xl font-bold").style(f"color: {color}")
+                        else:
+                            img = ui.element("img").style("height: 32px; max-width: 14rem; object-fit: contain")
+                            img.props["src"] = f"/branding/logo?v={current.logo_version}"
+                            img.props["alt"] = current.name
+                    ui.label(label).classes("text-xs text-gray-500")
+        remove_btn.set_visibility(current.logo_version is not None)
+
+    async def handle_upload(e) -> None:
+        data = await e.file.read()
+        try:
+            branding.set_logo(data, user)
+        except (images.ImageTooLarge, images.InvalidImage, NotPermitted) as exc:
+            notify(str(exc), kind="negative")
+        else:
+            notify("Logo atualizado; a barra mostra o novo logo na próxima página aberta.", kind="positive")
+        upload.reset()
+        refresh_preview()
+
+    def do_remove() -> None:
+        try:
+            branding.remove_logo(user)
+        except NotPermitted as exc:
+            notify(str(exc), kind="negative")
+            return
+        notify("Logo removido; o portal volta a mostrar o nome da marca.", kind="positive")
+        refresh_preview()
+
+    refresh_preview()

@@ -50,6 +50,7 @@ _SEMANTIC_LIGHT: Final[dict[str, str]] = {
     "--ap-danger-border": "#fecaca",
     "--ap-success": "#15803d",
     "--ap-warning": "#b45309",
+    "--ap-archived": "#bb7f00",
     # nos fundos claros as cores semânticas são escuras, então texto branco serve
     "--ap-on-success": "#ffffff",
     "--ap-on-danger": "#ffffff",
@@ -78,6 +79,7 @@ def tokens(mode: str, accent_id: str) -> dict[str, str]:
             "--ap-danger-border": "#991b1b",
             "--ap-success": "#4ade80",
             "--ap-warning": "#fbbf24",
+            "--ap-archived": "#facc15",
             # no escuro as semânticas são claras: o texto por cima precisa ser escuro
             "--ap-on-success": "#0f172a",
             "--ap-on-danger": "#0f172a",
@@ -182,6 +184,119 @@ body, .nicegui-content, .q-layout, .q-page-container, .q-page {
 @media (max-width: 600px) {
   .af-systems-grid { grid-template-columns: 1fr; }
 }
+
+/* Card de sistema com capa (changes capa-e-acoes-no-card-de-sistema e status-e-capa-na-cor-do-tema, D1).
+   A capa padrão sai da cor de destaque do tema (tons suaves do destaque sobre a superfície) e o nome
+   usa o texto do tema: acompanha o modo e a cor escolhidos e não destoa da página. Contraste do
+   nome sobre os dois pontos do gradiente testado nas 12 combinações de tema. */
+.af-sys-card { padding: 0 !important; overflow: hidden; cursor: pointer; }
+.af-cover { height: 7.5rem; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.af-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.af-cover-default {
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--ap-accent) 30%, var(--ap-surface)),
+    color-mix(in srgb, var(--ap-accent) 12%, var(--ap-surface)));
+  color: var(--ap-text); font-weight: 700; font-size: 1.25rem; line-height: 1.3;
+  text-align: center; padding: 0 1rem;
+}
+.af-cover-default .af-cover-name {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.af-sys-body { padding: 0.75rem 1rem 1rem; gap: 0.5rem; }
+/* Barra lateral do sistema (change sidebar-lateral-do-sistema, D1/D2/D6). Só tokens --ap-*: o
+   contraste texto/fundo acompanha o tema. No modo mini (.q-drawer--mini) ficam só os ícones. */
+.af-page { max-width: 90rem; margin: 0 auto; padding: 1.25rem 1.5rem 0; gap: 0.5rem; }
+@media (max-width: 600px) { .af-page { padding: 1rem 0.75rem 0; } }
+.af-sidebar.q-drawer__content { background: var(--ap-surface) !important; }
+.af-sidebar-tabs { padding: 0.5rem 0; }
+.af-sidebar-tabs .q-tab { justify-content: flex-start; min-height: 2.75rem; padding: 0 1rem; margin: 2px 8px; border-radius: 8px; }
+.af-sidebar-tabs .q-tab__label { font-size: 0.8125rem; }
+.af-sidebar-tabs .q-tab__indicator { display: none; }
+.af-sidebar-tabs .q-tab:hover { background: color-mix(in srgb, var(--ap-accent) 8%, transparent); }
+.af-sidebar-tabs .q-tab--active { background: color-mix(in srgb, var(--ap-accent) 14%, transparent); color: var(--ap-text) !important; }
+.af-sidebar-tabs .q-tab--active .q-icon { color: var(--ap-accent); }
+.af-sidebar-tabs .q-tab:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: -2px; }
+.q-drawer--mini .af-sidebar-tabs .q-tab { justify-content: center; padding: 0; margin: 2px 6px; }
+.q-drawer--mini .af-sidebar-tabs .q-tab__label { display: none; }
+.af-section.q-tab-panels { background: transparent; }
+/* Botão dividido "Administração" (change menu-de-administracao-no-topo, D1): o rótulo e a seta
+   parecem um controle só — sem divisória, sem folga entre as partes e com o mesmo realce ao passar o
+   mouse ou focar em qualquer uma delas. O rótulo continua navegando e a seta abre o menu. */
+.af-nav-split { border-radius: 4px; transition: background-color 0.15s; }
+.af-nav-split:hover, .af-nav-split:focus-within { background: color-mix(in srgb, var(--ap-accent) 10%, transparent); }
+.af-nav-split .q-focus-helper { display: none; }
+.af-nav-split .q-btn { background: transparent !important; }
+.af-nav-split .q-btn:first-child { padding-right: 2px; }
+.af-nav-split .q-btn-dropdown__arrow-container { border-left: none !important; padding: 0 6px 0 0 !important; min-width: 0 !important; }
+.af-nav-split .q-btn:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: -2px; border-radius: 4px; }
+
+/* Cabeçalho de página (change menu-de-administracao-no-topo, D6): ícone no destaque, título e subtítulo em
+   --ap-muted (contraste testado nos 12 temas). */
+.af-page-header { gap: 0.75rem; margin-bottom: 1rem; }
+.af-page-header-icon { font-size: 2rem; color: var(--ap-accent); }
+.af-page-title { font-size: 1.25rem; font-weight: 700; line-height: 1.3; color: var(--ap-text); }
+.af-page-subtitle { font-size: 0.875rem; color: var(--ap-muted); }
+
+/* Log de auditoria (change auditoria-em-formato-de-log, D3/D4). Só tokens --ap-*: o texto usa
+   --ap-text/--ap-muted sobre --ap-surface-2 (contraste testado nos 12 temas); a gravidade vai na
+   barra lateral E no texto da etiqueta, nunca só na cor. O contêiner rola; título e busca, não. */
+.af-log {
+  width: 100%; max-width: 64rem; max-height: 28rem; overflow-y: auto;
+  background: var(--ap-surface-2); border: 1px solid var(--ap-border); border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.8125rem; line-height: 1.5;
+}
+.af-log:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: 2px; }
+.af-log-row {
+  display: flex; flex-wrap: wrap; gap: 0 0.75rem; padding: 0.25rem 0.75rem;
+  border-left: 3px solid var(--ap-border); color: var(--ap-text);
+}
+.af-log-row + .af-log-row { border-top: 1px solid color-mix(in srgb, var(--ap-border) 50%, transparent); }
+.af-log-row--info { border-left-color: var(--ap-accent); }
+.af-log-row--ok { border-left-color: var(--ap-success); }
+.af-log-row--warn { border-left-color: var(--ap-warning); }
+.af-log-row--danger { border-left-color: var(--ap-danger); }
+.af-log-ts { flex: 0 0 19ch; color: var(--ap-muted); }
+.af-log-tag { flex: 0 0 auto; min-width: 12ch; font-weight: 700; }
+.af-log-msg { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
+.af-log-meta { color: var(--ap-muted); }
+.af-log-empty { padding: 1rem 0.75rem; color: var(--ap-muted); }
+/* Lista com busca e rolagem de altura fixa (change lista-de-modelos-do-provedor, D2): modelos de um
+   provedor de LLM. Só tokens --ap-*; texto em --ap-text sobre --ap-surface-2 (contraste testado). */
+.af-list {
+  width: 100%; max-height: 14rem; overflow-y: auto;
+  background: var(--ap-surface-2); border: 1px solid var(--ap-border); border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.8125rem; line-height: 1.5;
+}
+.af-list:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: 2px; }
+.af-list-row { padding: 0.25rem 0.75rem; color: var(--ap-text); overflow-wrap: anywhere; }
+.af-list-row + .af-list-row { border-top: 1px solid color-mix(in srgb, var(--ap-border) 50%, transparent); }
+.af-list-row:hover { background: color-mix(in srgb, var(--ap-accent) 8%, transparent); }
+.af-list-empty { padding: 1rem 0.75rem; color: var(--ap-muted); }
+.af-upload { min-height: 0; max-height: 3rem; }
+.af-upload .q-uploader__list, .af-upload .q-uploader__subtitle { display: none; }
+/* Indicador de estado — círculo colorido com a palavra ao lado, em todo o portal (change status-e-capa-na-cor-do-tema, D2/D4): continua sendo um
+   .q-badge com o texto do estado, sem fundo; o círculo (ou o ícone de arquivado) vem de ::before. */
+.q-badge.af-status {
+  display: inline-flex !important; align-items: center; gap: 0.4rem;
+  background: transparent !important; color: var(--ap-text) !important;
+  padding: 0 !important; font-size: 0.8125rem; font-weight: 500;
+}
+.af-status::before {
+  content: ""; flex: 0 0 auto; width: 0.65rem; height: 0.65rem; border-radius: 50%;
+  background: var(--ap-muted);
+}
+.af-status--ok::before { background: var(--ap-success); }
+.af-status--warn::before { background: var(--ap-warning); }
+.af-status--danger::before { background: var(--ap-danger); }
+.af-status--archived::before {
+  width: 0.95rem; height: 0.95rem; border-radius: 0; background: var(--ap-archived);
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z'/></svg>") center / contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z'/></svg>") center / contain no-repeat;
+}
+.af-btn-off { opacity: 0.6; cursor: not-allowed !important; }
 
 /* Tabs: inativa usa o tom secundário, ativa o destaque. O Quasar aplica
    opacity:0.85 na aba inativa por cima da cor — suficiente pra derrubar
