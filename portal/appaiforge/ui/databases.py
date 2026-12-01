@@ -9,6 +9,7 @@ from nicegui import ui
 from ..rbac import can_manage_catalog
 from ..services import connections
 from .common import get_current_user, notify, redirect_to_login, render_header
+from .status import render_dot, tone_for_color
 
 KIND_OPTIONS = {"postgres": "PostgreSQL", "mysql": "MySQL", "bigquery": "BigQuery"}
 KIND_DEFAULT_PORT = {"postgres": 5432, "mysql": 3306, "bigquery": 0}
@@ -32,10 +33,10 @@ def date_label(iso: str | None) -> str:
 
 
 def status_badge(status: str) -> None:
-    color = STATUS_COLOR.get(status, "neutral")
-    # só o neutro precisa de texto próprio; os coloridos já vêm com o par "on-" do tema
-    extra = " text-color=neutraltext" if color == "neutral" else ""
-    ui.badge(STATUS_LABEL.get(status, status)).props(f"color={color}{extra} data-testid=conn-status-badge")
+    """Saúde da conexão: círculo colorido com a palavra ao lado (padrão de estado do portal)."""
+    render_dot(STATUS_LABEL.get(status, status), tone_for_color(STATUS_COLOR.get(status, "neutral"))).props(
+        "data-testid=conn-status-badge"
+    )
 
 
 def kind_label(kind: str) -> None:

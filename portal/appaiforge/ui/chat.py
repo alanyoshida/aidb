@@ -351,13 +351,16 @@ def render_chat(
         # uma conversa sempre derrubava a sessão ativa, e o Debug sempre
         # voltava desligado (achados do critique). json.dumps escapa o id
         # pra uso seguro dentro da JS string.
-        params = []
-        if active_session["id"]:
-            params.append(f"session={active_session['id']}")
-        if debug["on"]:
-            params.append("debug=1")
-        query = "?" + "&".join(params) if params else "?"
-        ui.run_javascript(f"history.replaceState(null, '', {json.dumps(query)})")
+        # só session/debug mudam; os demais parâmetros (ex.: `tab`, da barra lateral do
+        # sistema) ficam como estão — change sidebar-lateral-do-sistema, D5.
+        debug_js = 'u.searchParams.set("debug", "1")' if debug["on"] else 'u.searchParams.delete("debug")'
+        ui.run_javascript(
+            "const u = new URL(location.href);"
+            f"const sid = {json.dumps(active_session['id'] or '')};"
+            "if (sid) { u.searchParams.set('session', sid); } else { u.searchParams.delete('session'); }"
+            f"{debug_js};"
+            "history.replaceState(null, '', u);"
+        )
 
     def _update_input_blocked() -> None:
         # current_run["id"] também desabilita o envio: sem isto, mandar uma
@@ -465,10 +468,13 @@ def render_chat(
                         btn_classes + " grow af-session-btn"
                     ).style("min-width: 0")
                     if r.inference_revoked:
-                        # "block" (sólido) só aqui, como estado permanente — o botão de
-                        # ação usa um ícone diferente (achado do critique: o mesmo "block"
-                        # pros dois ficava sobrecarregado, só funcionava pelo contexto)
-                        ui.icon("block").classes("text-xs text-red-500").tooltip("Inferência revogada")
+                        # estado permanente: o ícone "block" (sólido, diferente do de ação) no mesmo
+                        # botão redondo dos demais, para alinhar com eles; sem ação, só a dica (um
+                        # ícone solto e minúsculo parecia quebrado e desalinhado)
+                        ui.button(icon="block", color="negative").props(
+                            'flat dense round tabindex=-1 aria-disabled=true '
+                            'aria-label="Inferência revogada nesta sessão" data-testid=session-revoked'
+                        ).classes("cursor-default").tooltip("Inferência revogada nesta sessão")
                     else:
                         # color=negative: sem isto, o mesmo bug de sempre do
                         # NiceGUI (color='primary' por padrão) pintava o ícone

@@ -5,6 +5,7 @@ from nicegui import ui
 from .. import auth
 from ..auth_routes import login_url
 from ..models import User
+from ..services.branding import get_branding
 from . import theme
 
 
@@ -135,8 +136,48 @@ def render_theme_css(theme_key: str) -> None:
     ui.add_head_html(theme.head_html(theme_key))
 
 
-def render_header(user: User) -> None:
-    """Header comum a todas as páginas autenticadas (navegação + menu do usuário)."""
+# Páginas da Administração (change menu-de-administracao-no-topo, D2): (id, rótulo, ícone). Usada pelo
+# menu da barra superior e pelas seções da barra lateral de `ui/admin.py`, para nunca divergirem.
+ADMIN_PAGES: list[tuple[str, str, str]] = [
+    ("users", "Usuários", "people"),
+    ("groups", "Grupos", "group"),
+    ("keys", "Provedores de LLM", "vpn_key"),
+    ("audit", "Auditoria de gestão", "history"),
+    ("guidelines", "Guidelines", "description"),
+    ("brand", "Marca", "palette"),
+]
+
+
+def header_nav_entries(is_admin: bool, can_manage_catalog: bool) -> dict:
+    """O que a barra superior oferece por permissão (change menu-de-administracao-no-topo, D3):
+    admin -> menu de Administração (as páginas e Bancos de dados); DB Manager que não é admin ->
+    só o botão Bancos de dados; os demais -> nada."""
+    return {
+        "admin_menu": is_admin,
+        "databases_button": can_manage_catalog and not is_admin,
+    }
+
+
+def render_brand(*, height: str, text_classes: str, link: bool) -> None:
+    """Marca do portal (change logo-e-nome-do-portal, D6): o logo, se houver, no lugar do texto;
+    sem logo, o nome da marca (padrão "AIDB") com as classes de sempre. `link` leva à lista de sistemas."""
+    branding = get_branding()
+    if branding.logo_version is not None:
+        brand = ui.element("img").style(f"height: {height}; max-width: 16rem; object-fit: contain")
+        brand.props["src"] = f"/branding/logo?v={branding.logo_version}"
+        brand.props["alt"] = branding.name
+        brand.props["data-testid"] = "brand-logo"
+    else:
+        brand = ui.label(branding.name).classes(text_classes).props("data-testid=brand-name")
+    if link:
+        brand.classes("cursor-pointer").on("click", lambda: ui.navigate.to("/"))
+
+
+def render_header(user: User, on_menu=None) -> None:
+    """Header comum a todas as páginas autenticadas (navegação + menu do usuário).
+
+    `on_menu`: quando dado, mostra o hambúrguer que recolhe/expande a barra lateral da página
+    (change sidebar-lateral-do-sistema, D3); as demais páginas não o passam e ficam iguais."""
     def do_logout() -> None:
         # rota HTTP: o cookie é HttpOnly e o logout oidc segue para o IdP
         ui.navigate.to("/auth/logout")
@@ -150,16 +191,38 @@ def render_header(user: User) -> None:
             ui.label("Sessão de emergência (break-glass) — toda ação fica registrada na auditoria.")
 
     with ui.header().classes("items-center justify-between"):
-        ui.label("AIDB").classes("text-xl font-bold cursor-pointer ap-brand").on("click", lambda: ui.navigate.to("/"))
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            if on_menu is not None:
+                ui.button(icon="menu", on_click=on_menu).props(
+                    'flat dense round aria-label="Alternar menu lateral" data-testid=sidebar-toggle'
+                )
+            render_brand(height="32px", text_classes="text-xl font-bold ap-brand", link=True)
         with ui.row().classes("items-center gap-2"):
             from ..rbac import can_manage_catalog
 
-            if can_manage_catalog(user):
+            nav = header_nav_entries(bool(user.is_admin), can_manage_catalog(user))
+            if nav["databases_button"]:
                 ui.button("Bancos de dados", on_click=lambda: ui.navigate.to("/databases")).props(
                     "flat dense data-testid=nav-databases"
                 )
-            if user.is_admin:
-                ui.button("Administração", on_click=lambda: ui.navigate.to("/admin")).props("flat dense")
+            if nav["admin_menu"]:
+                # botão dividido: o rótulo leva à Administração (como antes) e a seta abre o menu
+                # com cada página — `toggle-aria-label` sem a palavra "Administração" para não
+                # duplicar o nome do botão principal
+                with ui.dropdown_button("Administração", split=True, auto_close=True,
+                                        on_click=lambda: ui.navigate.to("/admin")).props(
+                    'flat dense toggle-aria-label="Abrir menu de páginas" data-testid=nav-admin'
+                ).classes("af-nav-split"):
+                    for page_id, label, icon in ADMIN_PAGES:
+                        with ui.menu_item(on_click=lambda pid=page_id: ui.navigate.to(f"/admin?tab={pid}")).props(
+                            f"data-testid=nav-admin-{page_id}"
+                        ):
+                            ui.icon(icon).classes("text-gray-500 mr-2")
+                            ui.label(label)
+                    ui.separator()
+                    with ui.menu_item(on_click=lambda: ui.navigate.to("/databases")).props("data-testid=nav-databases"):
+                        ui.icon("storage").classes("text-gray-500 mr-2")
+                        ui.label("Bancos de dados")
             render_theme_menu(user)
             with ui.dropdown_button(icon="account_circle").props(
                 "flat dense round data-testid=user-menu"

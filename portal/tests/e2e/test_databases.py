@@ -50,6 +50,8 @@ def test_db_manager_gere_o_catalogo_e_editor_nao_ve(page, suffix):
     logout(page)
 
     login(page, dba, "pw-dba")
+    # DB Manager que não é admin: botão Bancos de dados solto na barra, sem o menu de Administração
+    assert page.get_by_role("button", name="Administração").count() == 0
     page.locator('[data-testid=nav-databases]').click()
     page.locator('[data-testid=new-catalog-connection]').wait_for(timeout=30_000)
 

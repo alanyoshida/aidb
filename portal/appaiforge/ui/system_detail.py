@@ -8,9 +8,21 @@ from nicegui import ui
 
 from ..models import System
 from ..rbac import can_access_system, can_manage_system
-from ..services import catalog, connections, network_policy
-from ..services.systems import get_system, rename_system, revoke_inference_access, set_provider
+from ..services import catalog, connections, images, network_policy
+from ..services.systems import (
+    COVER_MAX_BYTES,
+    NotPermitted,
+    get_system,
+    list_cover_versions,
+    remove_system_cover,
+    rename_system,
+    revoke_inference_access,
+    set_provider,
+    set_system_cover,
+)
 from .common import get_current_user, redirect_to_login, notify, render_header
+from .sidebar import render_panels, render_sidebar
+from .status import render_dot, render_status, set_dot, set_status, status_label, tone_for_color
 
 
 def _stamp(iso: str) -> str:
@@ -28,8 +40,6 @@ def _stamp(iso: str) -> str:
         local = dt
     return local.strftime("%d/%m %H:%M")
 
-_STATUS_LABEL = {"provisioning": "provisionando", "active": "ativo", "error": "erro", "archived": "arquivado"}
-_STATUS_COLOR = {"active": "positive", "provisioning": "warning", "error": "negative"}
 
 
 def _catalog_provider_ids() -> list[str]:
@@ -60,118 +70,123 @@ def register() -> None:
             ui.label("Sistema não encontrado ou acesso negado.").classes("text-red-600 m-8")
             return
 
-        render_header(user)
-        with ui.row().classes("mx-4 mt-4 items-center gap-1 text-sm"):
-            ui.link("Sistemas", "/").classes("text-gray-500")
-            ui.icon("chevron_right").classes("text-gray-500 text-sm")
-            breadcrumb_label = ui.label(system.name).classes("text-gray-300")
-        # identidade à esquerda, ação principal à direita na mesma faixa — sem
-        # no-wrap: em telas estreitas o título já quebra em duas linhas, e o
-        # botão (size=lg, rótulo de duas palavras) virava um bloco alto e
-        # espremido do lado do título quebrado (achado do critique). Sem
-        # no-wrap, o botão desce pra própria linha quando não cabe ao lado.
-        with ui.row().classes("mx-4 mt-1 w-full items-center justify-between gap-2"):
-            with ui.column().classes("gap-1"):
-                name_label = ui.label(system.name).classes("text-2xl font-bold")
-                provider_label = None
-                with ui.row().classes("items-center"):
-                    ui.label(f"/{system.slug}").classes("text-gray-500")
-                    status_badge = ui.badge(_STATUS_LABEL.get(system.status.value, system.status.value))
-                    if system.kind == "deploy_only":
-                        ui.badge("só implantação", color="grey").props("data-testid=system-kind-badge")
-                    elif can_manage_system(user, system):
-                        provider_label = ui.label(f"provedor: {system.provider} / modelo: {system.model}").classes("text-sm text-gray-600")
-            open_btn = ui.button("Abrir app", icon="open_in_new", on_click=lambda: ui.navigate.to(f"/entry/{system.slug}", new_tab=True)).props("size=lg unelevated data-testid=open-app").classes("mr-8")
-        open_btn.set_visibility(system.status.value == "active")
+        managed = can_manage_system(user, system)
+        menu: dict = {"toggle": None}
+
+        async def toggle_menu() -> None:
+            if menu["toggle"] is not None:
+                await menu["toggle"]()
+
+        render_header(user, on_menu=toggle_menu if managed else None)
+        # cabeçalho do sistema numa faixa só (migalhas, nome, /slug, estado, ação) e conteúdo num
+        # container de largura máxima — change sidebar-lateral-do-sistema, D6. Sem no-wrap: em
+        # telas estreitas o título já quebra em duas linhas e o botão desce pra própria linha
+        # quando não cabe ao lado (achado do critique).
+        with ui.column().classes("af-page w-full"):
+            with ui.row().classes("items-center gap-1 text-sm"):
+                ui.link("Sistemas", "/").classes("text-gray-500")
+                ui.icon("chevron_right").classes("text-gray-500 text-sm")
+                breadcrumb_label = ui.label(system.name).classes("text-gray-300")
+            with ui.row().classes("w-full items-center justify-between gap-2"):
+                with ui.column().classes("gap-1"):
+                    name_label = ui.label(system.name).classes("text-2xl font-bold")
+                    provider_label = None
+                    with ui.row().classes("items-center"):
+                        ui.label(f"/{system.slug}").classes("text-gray-500")
+                        status_badge = render_status(system.status.value)
+                        if system.kind == "deploy_only":
+                            ui.badge("só implantação", color="grey").props("data-testid=system-kind-badge")
+                        elif managed:
+                            provider_label = ui.label(f"provedor: {system.provider} / modelo: {system.model}").classes("text-sm text-gray-600")
+                open_btn = ui.button("Abrir app", icon="open_in_new", on_click=lambda: ui.navigate.to(f"/entry/{system.slug}", new_tab=True)).props("unelevated data-testid=open-app")
+            open_btn.set_visibility(system.status.value == "active")
+            panels_slot = ui.element("div").classes("w-full")
 
         def refresh_status() -> None:
             fresh = get_system(system.id)
             if fresh is None:
                 return
-            label = _STATUS_LABEL.get(fresh.status.value, fresh.status.value)
-            if status_badge.text != label:
-                status_badge.set_text(label)
-                status_badge.props(f"color={_STATUS_COLOR.get(fresh.status.value, 'grey')}")
+            if status_badge.text != status_label(fresh.status.value):
+                set_status(status_badge, fresh.status.value)
             open_btn.set_visibility(fresh.status.value == "active")
 
         ui.timer(2.0, refresh_status)
 
-        if not can_manage_system(user, system):
+        if not managed:
             return
 
-        # outside-arrows/mobile-arrows: em telas estreitas as 7 abas não cabem
-        # e 3 delas (Checkpoints/Configurações/Auditoria) ficavam fora da
-        # viewport sem nenhuma pista de que existiam mais abas — só rolagem
-        # horizontal não-descoberta (achado do critique).
+        # barra lateral no lugar das abas horizontais (change sidebar-lateral-do-sistema): as 8
+        # seções não cabiam em telas estreitas e 3 delas ficavam fora da viewport sem pista de que
+        # existiam (achado do critique). O drawer é criado no topo da página; os painéis, no slot.
         if system.kind == "deploy_only":
-            _render_deploy_only_tabs(system, user, name_label, breadcrumb_label)
-            return
-
-        with ui.tabs().classes("mx-4 w-full").props("outside-arrows mobile-arrows") as tabs:
-            chat_tab = ui.tab("chat", label="Chat", icon="chat")
-            editor_tab = ui.tab("editor", label="Editor", icon="code").props("data-testid=tab-editor")
-            conn_tab = ui.tab("conn", label="Conexões", icon="storage")
-            net_tab = ui.tab("net", label="Domínios", icon="public").props("data-testid=tab-domains")
-            ckpt_tab = ui.tab("ckpt", label="Checkpoints", icon="history")
-            repo_tab = ui.tab("repo", label="Repositório", icon="cloud_upload").props("data-testid=tab-repository")
-            cfg_tab = ui.tab("cfg", label="Configurações", icon="settings")
-            audit_tab = ui.tab("audit", label="Auditoria", icon="shield")
-
-        with ui.tab_panels(tabs, value=chat_tab).classes("mx-4 w-full"):
-            with ui.tab_panel(chat_tab):
-                from .chat import render_chat
-
-                # sessão e estado do Debug gravados na URL por _sync_url (ver chat.py)
-                # — sobrevivem ao reload que trocar de tema força, que senão sempre
-                # derrubava a sessão ativa e desligava o Debug no meio de uma
-                # conversa (achados do critique)
-                initial_session_id = ui.context.client.request.query_params.get("session")
-                initial_debug_on = ui.context.client.request.query_params.get("debug") == "1"
-                render_chat(system, user, initial_session_id, initial_debug_on)
-            with ui.tab_panel(editor_tab):
-                _render_editor(system, user)
-            with ui.tab_panel(conn_tab):
-                _render_connections(system, user)
-            with ui.tab_panel(net_tab):
-                _render_network(system, user)
-            with ui.tab_panel(ckpt_tab):
-                _render_checkpoints(system, user)
-            with ui.tab_panel(repo_tab):
-                _render_repository(system, user)
-            with ui.tab_panel(cfg_tab):
-                _render_configuration(system, user, name_label, breadcrumb_label, provider_label)
-            with ui.tab_panel(audit_tab):
-                _render_gate_history(system)
-                _render_management_audit(system)
-                _render_usage(system)
+            sections = _deploy_only_sections(system, user, name_label, breadcrumb_label)
+        else:
+            sections = _agent_sections(system, user, name_label, breadcrumb_label, provider_label)
+        tabs, initial = render_sidebar(sections, menu, aria_label="Seções do sistema")
+        with panels_slot:
+            render_panels(tabs, sections, initial, SECTION_DESCRIPTIONS)
 
 
-def _render_deploy_only_tabs(system, user, name_label, breadcrumb_label) -> None:
-    """Sistema só implantação (change add-deploy-only-system, D9): sem Chat nem Checkpoints; a aba
+# Subtítulo de cada seção (change menu-de-administracao-no-topo, D6)
+SECTION_DESCRIPTIONS: dict[str, str] = {
+    "chat": "Converse com o agente para gerar e alterar a app deste sistema.",
+    "editor": "Veja os arquivos do workspace do sistema e o que o agente gerou.",
+    "conn": "Bancos de dados autorizados para este sistema e o modo de acesso de cada um.",
+    "net": "Destinos externos que o agente e a app deste sistema podem acessar.",
+    "ckpt": "Versões do código geradas a cada execução; restaure uma para voltar no tempo.",
+    "repo": "Vínculo do sistema com um repositório git remoto e envio das alterações.",
+    "cfg": "Capa, nome, provedor de LLM, rede de saída e ciclo de vida do sistema.",
+    "audit": "Comandos SQL bloqueados ou aprovados, alterações registradas e uso de tokens deste sistema.",
+    "deploy": "Versões do repositório GitLab implantadas neste sistema.",
+}
+
+
+def _agent_sections(system, user, name_label, breadcrumb_label, provider_label) -> list[tuple]:
+    """Seções do sistema com agente: (id, rótulo, ícone, data-testid, construtor do conteúdo)."""
+
+    def chat_section() -> None:
+        from .chat import render_chat
+
+        # sessão e estado do Debug gravados na URL por _sync_url (ver chat.py)
+        # — sobrevivem ao reload que trocar de tema força, que senão sempre
+        # derrubava a sessão ativa e desligava o Debug no meio de uma
+        # conversa (achados do critique)
+        initial_session_id = ui.context.client.request.query_params.get("session")
+        initial_debug_on = ui.context.client.request.query_params.get("debug") == "1"
+        render_chat(system, user, initial_session_id, initial_debug_on)
+
+    def audit_section() -> None:
+        _render_gate_history(system)
+        _render_management_audit(system)
+        _render_usage(system)
+
+    return [
+        ("chat", "Chat", "chat", None, chat_section),
+        ("editor", "Editor", "code", "tab-editor", lambda: _render_editor(system, user)),
+        ("conn", "Conexões", "storage", None, lambda: _render_connections(system, user)),
+        ("net", "Domínios", "public", "tab-domains", lambda: _render_network(system, user)),
+        ("ckpt", "Checkpoints", "history", None, lambda: _render_checkpoints(system, user)),
+        ("repo", "Repositório", "cloud_upload", "tab-repository", lambda: _render_repository(system, user)),
+        ("cfg", "Configurações", "settings", None,
+         lambda: _render_configuration(system, user, name_label, breadcrumb_label, provider_label)),
+        ("audit", "Auditoria", "shield", None, audit_section),
+    ]
+
+
+def _deploy_only_sections(system, user, name_label, breadcrumb_label) -> list[tuple]:
+    """Sistema só implantação (change add-deploy-only-system, D9): sem Chat nem Checkpoints; a seção
     Implantação substitui a Repositório. O tipo do sistema não aparece como editável em lugar nenhum."""
     from .deploy_tab import render_deploy_tab
 
-    with ui.tabs().classes("mx-4 w-full").props("outside-arrows mobile-arrows") as tabs:
-        deploy_tab = ui.tab("deploy", label="Implantação", icon="rocket_launch").props("data-testid=tab-deploy")
-        editor_tab = ui.tab("editor", label="Editor", icon="code").props("data-testid=tab-editor")
-        conn_tab = ui.tab("conn", label="Conexões", icon="storage")
-        net_tab = ui.tab("net", label="Domínios", icon="public").props("data-testid=tab-domains")
-        cfg_tab = ui.tab("cfg", label="Configurações", icon="settings")
-        audit_tab = ui.tab("audit", label="Auditoria", icon="shield")
-
-    with ui.tab_panels(tabs, value=deploy_tab).classes("mx-4 w-full"):
-        with ui.tab_panel(deploy_tab):
-            render_deploy_tab(system, user)
-        with ui.tab_panel(editor_tab):
-            _render_editor(system, user)
-        with ui.tab_panel(conn_tab):
-            _render_connections(system, user)
-        with ui.tab_panel(net_tab):
-            _render_network(system, user)
-        with ui.tab_panel(cfg_tab):
-            _render_configuration(system, user, name_label, breadcrumb_label, None)
-        with ui.tab_panel(audit_tab):
-            _render_management_audit(system)
+    return [
+        ("deploy", "Implantação", "rocket_launch", "tab-deploy", lambda: render_deploy_tab(system, user)),
+        ("editor", "Editor", "code", "tab-editor", lambda: _render_editor(system, user)),
+        ("conn", "Conexões", "storage", None, lambda: _render_connections(system, user)),
+        ("net", "Domínios", "public", "tab-domains", lambda: _render_network(system, user)),
+        ("cfg", "Configurações", "settings", None,
+         lambda: _render_configuration(system, user, name_label, breadcrumb_label, None)),
+        ("audit", "Auditoria", "shield", None, lambda: _render_management_audit(system)),
+    ]
 
 
 def _render_configuration(system, user, name_label, breadcrumb_label, provider_label) -> None:
@@ -201,6 +216,8 @@ def _render_configuration(system, user, name_label, breadcrumb_label, provider_l
             "Ligado, substitui a allow-list padrão (provedor de LLM/broker + registros de pacote) "
             "pela lista cadastrada na aba \"Domínios\" — só ela passa a valer."
         )
+    _render_cover_section(system, user)
+
     ui.label("Rede de saída da app" if deploy_only else "Rede de saída do agente").classes("font-semibold mt-2")
     with ui.row().classes("items-center gap-6 mb-2"):
         with ui.column().classes("gap-0"):
@@ -332,6 +349,75 @@ def _render_configuration(system, user, name_label, breadcrumb_label, provider_l
                     ui.navigate.to("/")
 
                 ui.button("Excluir definitivamente", icon="delete_forever", on_click=delete).props("color=negative data-testid=delete-system")
+
+
+def _render_cover_section(system, user) -> None:
+    """Capa do sistema: pré-visualização, envio e remoção (change capa-e-acoes-no-card-de-sistema, D5).
+
+    O limite e o `accept` do componente são só conforto de UX; o serviço valida de novo."""
+    ui.label("Capa do sistema").classes("font-semibold mt-2")
+    ui.label(
+        "Aparece no card da lista de sistemas. Sem imagem, o card mostra o gradiente padrão com o nome do sistema."
+    ).classes("text-xs text-gray-500")
+
+    with ui.row().classes("items-start gap-4 mb-4"):
+        preview = ui.element("div").classes("af-cover").style("width: 16rem; height: 6rem; border-radius: 8px").props(
+            "data-testid=cover-preview"
+        )
+        with ui.column().classes("gap-1"):
+            upload = ui.upload(
+                label="Enviar imagem",
+                auto_upload=True,
+                max_files=1,
+                max_file_size=COVER_MAX_BYTES,
+                on_upload=lambda e: handle_upload(e),
+                on_rejected=lambda: (
+                    notify("Arquivo recusado: use PNG, JPEG ou WebP de até 2 MB.", kind="negative"),
+                    upload.reset(),
+                ),
+            ).classes("af-upload w-64").props(
+                'accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" flat bordered data-testid=cover-upload'
+            )
+            remove_btn = ui.button("Remover capa", icon="delete", on_click=lambda: do_remove()).props(
+                "dense outline data-testid=cover-remove"
+            )
+            ui.label("PNG, JPEG ou WebP, até 2 MB.").classes("text-xs text-gray-500")
+
+    def refresh_preview() -> None:
+        version = list_cover_versions([system.id]).get(system.id)
+        preview.clear()
+        with preview:
+            if version is None:
+                preview.classes(add="af-cover-default")
+                ui.label(system.name).classes("af-cover-name")
+            else:
+                preview.classes(remove="af-cover-default")
+                img = ui.element("img")
+                img.props["src"] = f"/systems/{system.id}/cover?v={version}"
+                img.props["alt"] = f"Capa de {system.name}"
+        remove_btn.set_visibility(version is not None)
+
+    async def handle_upload(e) -> None:
+        data = await e.file.read()
+        try:
+            set_system_cover(system, data, user)
+        except (images.ImageTooLarge, images.InvalidImage, NotPermitted) as exc:
+            notify(str(exc), kind="negative")
+        else:
+            notify("Capa atualizada.", kind="positive")
+        upload.reset()
+        refresh_preview()
+
+    def do_remove() -> None:
+        try:
+            remove_system_cover(system, user)
+        except NotPermitted as exc:
+            notify(str(exc), kind="negative")
+            return
+        notify("Capa removida; o card volta ao gradiente padrão.", kind="positive")
+        refresh_preview()
+
+    refresh_preview()
 
 
 def _render_connections(system, user) -> None:
@@ -489,9 +575,7 @@ def _render_connections(system, user) -> None:
                         if c["active"]:
                             ui.badge(MODE_LABELS[c["mode"]]).props("color=primary data-testid=conn-mode-badge")
                         else:
-                            ui.badge("inativa").props(
-                                "color=neutral text-color=neutraltext data-testid=conn-inactive-badge"
-                            )
+                            render_dot("inativa", "neutral").props("data-testid=conn-inactive-badge")
                         ddl_badge(c["schema_admin_since"])
                     if c["active"]:
                         ui.label(f"{c['name']} · DATABASE_URL_{connections.env_key(c['alias'])}").classes(
@@ -595,7 +679,9 @@ def _render_editor(system, user) -> None:
         with splitter.before:
             tree_box = ui.column().classes("w-full h-full overflow-auto")
         with splitter.after:
-            content_box = ui.column().classes("w-full h-full pl-4")
+            # no-wrap + overflow oculto: o cabeçalho do arquivo mais o editor (antes h-full) passavam da
+            # altura do painel e a rolagem do painel se somava à do CodeMirror (barra dupla)
+            content_box = ui.column().classes("w-full h-full pl-4 no-wrap").style("overflow: hidden")
 
     def render_content() -> None:
         content_box.clear()
@@ -618,7 +704,7 @@ def _render_editor(system, user) -> None:
                 ui.label(workspace_files.display_path(rel_path)).classes("text-sm font-medium")
                 if content.language:
                     ui.badge(content.language, color="grey-6").props("data-testid=editor-file-language")
-            ui.codemirror(content.text or "", language=content.language, theme=cm_theme).props("data-testid=editor-content").classes("w-full h-full").disable()
+            ui.codemirror(content.text or "", language=content.language, theme=cm_theme).props("data-testid=editor-content").classes("w-full").style("flex: 1 1 0; min-height: 0").disable()
 
     def select_file(e) -> None:
         # clicar no nome de uma pasta abre ou fecha a pasta, em vez de "selecionar" algo que
@@ -994,7 +1080,7 @@ def _render_repository(system, user) -> None:
     with ui.card().classes("w-full max-w-3xl mt-2"):
         ui.label("Estado").classes("font-semibold")
         with ui.row().classes("items-center gap-2"):
-            state_badge = ui.badge("").props("data-testid=repo-state")
+            state_badge = render_dot("", "neutral").props("data-testid=repo-state")
             state_detail = ui.label("").classes("text-sm").props("data-testid=repo-state-detail")
         last_sent = ui.label("").classes("text-xs text-gray-500 font-mono").props("data-testid=repo-last-sent")
         with ui.row().classes("gap-2 mt-1"):
@@ -1103,13 +1189,11 @@ def _render_repository(system, user) -> None:
         test_token_btn.set_visibility(current["has_api_token"])
         promote_card.set_visibility(current["enabled"])
         if not current["enabled"]:
-            state_badge.set_text("desativado")
-            state_badge.props("color=grey")
+            set_dot(state_badge, "desativado", "neutral")
             state_detail.set_text("" if current["url"] else "Configure o endereço do repositório.")
         else:
             label, color = _REPO_STATES.get(current["state"], (current["state"], "grey"))
-            state_badge.set_text(label)
-            state_badge.props(f"color={color}")
+            set_dot(state_badge, label, tone_for_color(color))
             state_detail.set_text(current["state_detail"])
         last_sent.set_text(f"Último commit enviado: {current['last_pushed_sha'][:12]}" if current["last_pushed_sha"] else "")
         enable_btn.set_visibility(not current["enabled"] and bool(current["url"]))
@@ -1134,29 +1218,20 @@ def _render_repository(system, user) -> None:
 
 
 def _render_management_audit(system) -> None:
-    """Ações de gestão deste sistema (capability management-audit)."""
+    """Ações de gestão deste sistema (capability management-audit), em formato de log com busca
+    e rolagem (change auditoria-em-formato-de-log)."""
     from ..services import audit
+    from .audit_log import management_line, render_log
 
-    ui.label("Ações de gestão").classes("text-lg font-semibold mt-6")
-    ui.label("Alterações de conexões, provedor, nome e checkpoints deste sistema").classes("text-sm text-gray-500 mb-2")
-    box = ui.column().classes("w-full max-w-3xl gap-1")
-
-    def refresh() -> None:
-        entries = audit.list_by_system(system.id, limit=30)
-        box.clear()
-        with box:
-            if not entries:
-                ui.label("Nenhuma ação de gestão ainda.").classes("text-gray-500 text-sm")
-            for e in entries:
-                with ui.row().classes("w-full items-center gap-2 text-sm"):
-                    ui.icon("history").classes("text-gray-500")
-                    ui.label(e["action"]).classes("font-semibold")
-                    ui.label(f"{e['resource_type']} {e['resource_id'] or ''}").classes("text-gray-600")
-                    ui.label(e["actor_email"] or "sistema").classes("text-xs text-gray-500")
-                    ui.label(e["created_at"][:19].replace("T", " ")).classes("text-xs text-gray-400")
-
-    refresh()
-    ui.timer(2.0, refresh)
+    ui.element("div").classes("mt-6")
+    render_log(
+        "Ações de gestão",
+        "Alterações de conexões, provedor, nome e checkpoints deste sistema",
+        lambda: [management_line(e) for e in audit.list_by_system(system.id, limit=MANAGEMENT_LOG_LIMIT)],
+        limit=MANAGEMENT_LOG_LIMIT,
+        empty_text="Nenhuma ação de gestão ainda.",
+        testid="management-log",
+    )
 
 
 def _render_usage(system) -> None:
@@ -1216,28 +1291,40 @@ def _render_usage(system) -> None:
     ui.timer(2.0, refresh_usage)
 
 
+_GATE_SEVERITY = {"bloqueada": "danger", "recusada": "warn", "aprovada": "ok", "liberada": "warn"}
+GATE_LOG_LIMIT = 200
+MANAGEMENT_LOG_LIMIT = 500
+
+
 def _render_gate_history(system) -> None:
-    """Histórico de decisões do gate (spec destructive-gate: auditoria)."""
+    """Histórico de decisões do gate (spec destructive-gate: auditoria), em formato de log com busca
+    e rolagem (change auditoria-em-formato-de-log). O `data-testid` de cada linha segue
+    `gate-decision:<decisão>`."""
     from .. import gate as gate_service
+    from .audit_log import LogLine, format_time, render_log
 
-    ui.label("Gate de destrutivas").classes("text-lg font-semibold")
-    ui.label("Decisões sobre comandos SQL que alteram ou apagam dados").classes("text-sm text-gray-500 mb-2")
-    rows_box = ui.column().classes("w-full max-w-3xl")
+    def fetch() -> list:
+        lines = []
+        for d in gate_service.list_decisions(system.id, limit=GATE_LOG_LIMIT):
+            tag = "liberada (schema_admin)" if d["decision"] == "liberada" else d["decision"]
+            sql = " ".join(d["sql"].split())
+            if len(sql) > 400:
+                sql = sql[:400] + "…"
+            lines.append(LogLine(
+                time=format_time(d["created_at"]),
+                tag=tag,
+                text=sql,
+                meta=f"{d['origin']} · autor: {d['author_email'] or 'sistema'}",
+                severity=_GATE_SEVERITY.get(d["decision"], "neutral"),
+                testid=f"gate-decision:{d['decision']}",
+            ))
+        return lines
 
-    def refresh_gate() -> None:
-        decisions = gate_service.list_decisions(system.id, limit=20)
-        rows_box.clear()
-        with rows_box:
-            if not decisions:
-                ui.label("Nenhuma decisão do gate ainda.").classes("text-gray-500 text-sm")
-            for d in decisions:
-                color = {"bloqueada": "text-red-600", "recusada": "text-orange-600", "aprovada": "text-green-700",
-                         "liberada": "text-amber-700"}.get(d["decision"], "")
-                autor = d["author_email"] or "sistema"
-                tag = "liberada (schema_admin)" if d["decision"] == "liberada" else d["decision"]
-                with ui.row().classes("w-full items-center").props(f"data-testid=gate-decision:{d['decision']}"):
-                    ui.label(f"[{tag}] {d['sql'][:70]}").classes(f"text-sm {color}")
-                    ui.label(f"({d['origin']} · autor: {autor} · {_stamp(d['created_at'])})").classes("text-xs text-gray-500")
-
-    refresh_gate()
-    ui.timer(2.0, refresh_gate)
+    render_log(
+        "Gate de destrutivas",
+        "Decisões sobre comandos SQL que alteram ou apagam dados",
+        fetch,
+        limit=GATE_LOG_LIMIT,
+        empty_text="Nenhuma decisão do gate ainda.",
+        testid="gate-log",
+    )

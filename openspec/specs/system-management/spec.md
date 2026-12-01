@@ -67,3 +67,52 @@ O portal SHALL transferir a posse dos sistemas de um usuário excluído para o a
 #### Scenario: Sistemas do usuário excluído são transferidos
 - **WHEN** um admin exclui um usuário que possui sistemas
 - **THEN** esses sistemas passam a ter o admin executor como dono
+
+### Requirement: Ações no card da lista de sistemas
+O portal SHALL exibir, em cada card da lista de sistemas, o botão "Abrir app", que abre a app do sistema em nova aba, e, para o dono e admins, o botão "Editar", que leva à tela do sistema. "Abrir app" SHALL ficar indisponível, com a explicação visível, enquanto o sistema não estiver ativo. Acionar um botão SHALL executar só a ação dele, sem abrir também a tela do sistema pelo clique no card.
+
+#### Scenario: Abrir a app pelo card
+- **WHEN** o usuário clica em "Abrir app" no card de um sistema ativo
+- **THEN** a app do sistema abre em nova aba e a lista continua aberta
+
+#### Scenario: Editar pelo card
+- **WHEN** o dono clica em "Editar" no card de um sistema
+- **THEN** o portal abre a tela do sistema, onde nome, provedor, rede e capa podem ser alterados
+
+#### Scenario: Sistema que ainda não está ativo
+- **WHEN** o sistema está provisionando, em erro ou arquivado
+- **THEN** o botão "Abrir app" aparece indisponível e informa que só funciona com o sistema ativo
+
+#### Scenario: Usuário que só tem acesso por grupo
+- **WHEN** um usuário que não é dono nem admin vê o card de um sistema do seu grupo
+- **THEN** o card mostra "Abrir app" e não mostra "Editar"
+
+#### Scenario: Clique no card continua abrindo o sistema
+- **WHEN** o usuário clica numa área do card fora dos botões
+- **THEN** o portal abre a tela do sistema, como antes
+
+### Requirement: Ícones nos botões do card
+Cada botão de ação do card SHALL mostrar um ícone junto ao texto: o de abrir em nova aba em "Abrir app" e o de edição em "Editar".
+
+#### Scenario: Botões com ícone
+- **WHEN** a lista de sistemas é aberta
+- **THEN** "Abrir app" aparece com o ícone de abrir em nova aba e "Editar" com o ícone de edição, ambos ao lado do texto
+
+### Requirement: Indicador visual do estado do sistema
+O portal SHALL exibir o estado do sistema, na lista de sistemas e no cabeçalho da tela do sistema, como um indicador com o texto do estado ao lado: um círculo verde com "ativo"; um ícone amarelo com "arquivado"; um círculo âmbar com "provisionando"; um círculo vermelho com "erro". O estado SHALL ser dado também pelo texto, nunca só pela cor, e o indicador SHALL ter contraste legível nos temas do portal.
+
+#### Scenario: Sistema ativo
+- **WHEN** um sistema está ativo
+- **THEN** a lista e a tela do sistema mostram um círculo verde e o texto "ativo" ao lado
+
+#### Scenario: Sistema arquivado
+- **WHEN** um sistema está arquivado
+- **THEN** a lista mostra um ícone amarelo e o texto "arquivado" ao lado
+
+#### Scenario: Sistema em erro ou provisionando
+- **WHEN** um sistema está em erro ou provisionando
+- **THEN** o indicador mostra um círculo vermelho com "erro" ou um círculo âmbar com "provisionando", respectivamente
+
+#### Scenario: Estado muda com a tela aberta
+- **WHEN** o estado do sistema muda enquanto a tela do sistema está aberta
+- **THEN** o indicador e o texto passam ao novo estado sem recarregar a página

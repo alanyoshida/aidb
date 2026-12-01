@@ -9,12 +9,12 @@ from .. import inference_token, telemetry
 from ..agent_profiles import DEFAULT_PROFILE, get_profile
 from ..db import session_scope
 from ..edge import publish_app, unpublish_app
-from ..models import AgentRun, ChatSession, DeploySettings, RunStatus, System, SystemStatus, User
+from ..models import AgentRun, ChatSession, DeploySettings, RunStatus, System, SystemCover, SystemStatus, User, utcnow
 from ..provisioning import decide_execution_mode
 from ..rbac import can_create_systems, can_manage_system
 from ..security import generate_secret
 from ..config import get_settings
-from . import audit, network_policy
+from . import audit, images, network_policy
 
 log = logging.getLogger(__name__)
 _telemetry_log = telemetry.get_logger()
@@ -148,6 +148,63 @@ def rename_system(system: System, name: str, actor: User) -> None:
         actor_id=actor.id, actor_email=actor.email, action="system.rename", resource_type="system",
         resource_id=system.id, system_id=system.id, details={"old": old, "new": new_name},
     )
+
+
+COVER_MAX_BYTES = 2 * 1024 * 1024
+
+
+def set_system_cover(system: System, data: bytes, actor: User) -> None:
+    """Grava (ou substitui) a capa do sistema; só dono ou admin (change capa-e-acoes-no-card-de-sistema).
+
+    Levanta `images.ImageTooLarge`/`images.InvalidImage` para arquivo fora do limite/formato."""
+    if not can_manage_system(actor, system):
+        raise NotPermitted("somente o dono ou um admin podem alterar a capa do sistema")
+    content_type = images.validate_image(data, COVER_MAX_BYTES)
+    with session_scope() as s:
+        row = s.get(SystemCover, system.id)
+        if row is None:
+            s.add(SystemCover(system_id=system.id, content_type=content_type, data=data))
+        else:
+            row.content_type = content_type
+            row.data = data
+            row.updated_at = utcnow()
+    audit.record(
+        actor_id=actor.id, actor_email=actor.email, action="system.cover.set", resource_type="system",
+        resource_id=system.id, system_id=system.id, details={"content_type": content_type, "bytes": len(data)},
+    )
+
+
+def remove_system_cover(system: System, actor: User) -> None:
+    if not can_manage_system(actor, system):
+        raise NotPermitted("somente o dono ou um admin podem alterar a capa do sistema")
+    with session_scope() as s:
+        row = s.get(SystemCover, system.id)
+        if row is not None:
+            s.delete(row)
+    audit.record(
+        actor_id=actor.id, actor_email=actor.email, action="system.cover.remove", resource_type="system",
+        resource_id=system.id, system_id=system.id,
+    )
+
+
+def get_system_cover(system_id: str) -> tuple[str, bytes] | None:
+    """(tipo, bytes) da capa, ou None se o sistema não tem capa."""
+    with session_scope() as s:
+        row = s.get(SystemCover, system_id)
+        return (row.content_type, row.data) if row is not None else None
+
+
+def list_cover_versions(system_ids: list[str]) -> dict[str, int]:
+    """`{system_id: versão}` dos sistemas que têm capa, sem carregar os bytes.
+
+    A versão (timestamp da última troca) vai na URL da imagem para invalidar o cache."""
+    if not system_ids:
+        return {}
+    with session_scope() as s:
+        rows = s.execute(
+            select(SystemCover.system_id, SystemCover.updated_at).where(SystemCover.system_id.in_(system_ids))
+        ).all()
+    return {sid: int(updated.timestamp() * 1000) for sid, updated in rows}
 
 
 def get_system(system_id: str) -> System | None:
