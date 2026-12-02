@@ -34,10 +34,13 @@ def remove_system_containers(slug: str) -> None:
     import docker as docker_sdk
 
     from appaiforge.edge import system_container_name
-    from appaiforge.provisioning import dbgate_sidecar_name, httpsproxy_sidecar_name
+    from appaiforge.provisioning import apigateway_sidecar_name, dbgate_sidecar_name, httpsproxy_sidecar_name
 
     client = docker_sdk.from_env()
-    for name in (httpsproxy_sidecar_name(slug), dbgate_sidecar_name(slug), system_container_name(slug)):
+    for name in (
+        apigateway_sidecar_name(slug), httpsproxy_sidecar_name(slug), dbgate_sidecar_name(slug),
+        system_container_name(slug),
+    ):
         try:
             client.containers.get(name).remove(force=True)
         except docker_sdk.errors.NotFound:

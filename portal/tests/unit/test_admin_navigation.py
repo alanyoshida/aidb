@@ -8,9 +8,9 @@ from appaiforge.ui.common import ADMIN_PAGES, header_nav_entries
 
 
 def test_paginas_da_administracao_na_ordem_esperada():
-    assert [p[0] for p in ADMIN_PAGES] == ["users", "groups", "keys", "audit", "guidelines", "brand"]
+    assert [p[0] for p in ADMIN_PAGES] == ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
     assert [p[1] for p in ADMIN_PAGES] == [
-        "Usuários", "Grupos", "Provedores de LLM", "Auditoria de gestão", "Guidelines", "Marca",
+        "Usuários", "Grupos", "Provedores de LLM", "Segredos externos", "Auditoria de gestão", "Guidelines", "Marca",
     ]
     assert len({p[0] for p in ADMIN_PAGES}) == len(ADMIN_PAGES)  # ids únicos
     assert all(icon for _, _, icon in ADMIN_PAGES)

@@ -87,7 +87,7 @@ jobs:
           sudo -u "$TEST_USER" env -i HOME="$TEST_HOME" USER="$TEST_USER" LANG=C.UTF-8 \
             CI=true PATH=/usr/local/bin:/usr/bin:/bin bash -c '
             cd /opt/aidb-tests
-            for d in claude-code-shim dbproxy gated-mcp httpproxy; do
+            for d in apigateway claude-code-shim dbproxy gated-mcp httpproxy; do
               echo "== base-image/$d"
               (cd "base-image/$d" && ../../portal/.venv/bin/python -m pytest -q -p no:cacheprovider) || exit 1
             done'

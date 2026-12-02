@@ -40,14 +40,23 @@ def test_glm_preset_mantem_comportamento(editor, tmp_path):
     system = create_system(editor, "G", "prov-glm")
     config = _config(tmp_path, system)
     assert config["model"] == "zhipuai/glm-4.6"
-    assert config["provider"] == {"zhipuai": {"options": {"baseURL": GLM_BASE}}}
+    assert config["provider"] == {"zhipuai": {"options": {"baseURL": GLM_BASE}, "models": {"glm-4.6": {}}}}
 
 
-def test_openrouter_preset_sem_bloco_de_provider(editor, tmp_path):
+def test_openrouter_preset_declara_so_o_modelo(editor, tmp_path):
     system = create_system(editor, "OR", "prov-or", provider="openrouter", model="openai/gpt-4o")
     config = _config(tmp_path, system)
     assert config["model"] == "openrouter/openai/gpt-4o"
-    assert "provider" not in config
+    assert config["provider"] == {"openrouter": {"models": {"openai/gpt-4o": {}}}}
+
+
+def test_modelo_fora_do_catalogo_do_opencode_fica_declarado(editor, tmp_path):
+    """O catálogo embutido do opencode não conhece modelos novos da lista ao vivo do provedor (e não
+    se atualiza atrás do proxy de saída): sem a declaração o agente recusava com "Model not found"."""
+    system = create_system(editor, "OR", "prov-or-novo", provider="openrouter", model="z-ai/glm-5.3-flashx-legal")
+    config = _config(tmp_path, system)
+    assert config["model"] == "openrouter/z-ai/glm-5.3-flashx-legal"
+    assert "z-ai/glm-5.3-flashx-legal" in config["provider"]["openrouter"]["models"]
 
 
 def test_provedor_openai_compatible(editor, tmp_path):

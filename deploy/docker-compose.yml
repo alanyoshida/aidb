@@ -73,6 +73,9 @@ services:
       # a decisão (etapa 7). Mesmo padrão de segredo compartilhado do broker.
       APPAIFORGE_DB_GATE_MODE: ${APPAIFORGE_DB_GATE_MODE:-enforce}
       APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN: ${APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN:-troque-este-token}
+      # Gateway de saída para segredos externos: segredo compartilhado com o sidecar <slug>-apigw
+      # para o registro das chamadas (change gateway-de-segredos-externos).
+      APPAIFORGE_API_GATEWAY_SERVICE_TOKEN: ${APPAIFORGE_API_GATEWAY_SERVICE_TOKEN:-troque-este-token}
       APPAIFORGE_FAKE_DELAY: ${APPAIFORGE_FAKE_DELAY:-1.5}
       APPAIFORGE_MAX_SYSTEMS: ${APPAIFORGE_MAX_SYSTEMS:-50}
       APPAIFORGE_SEED_DEMO_ADMIN: "1"

@@ -1,0 +1,465 @@
+"""Gateway de saída para segredos externos (change gateway-de-segredos-externos, D3-D9).
+
+Um processo por sistema, no sidecar `<slug>-apigw` (`network_mode: container:<id>` do sistema).
+Escuta só em loopback; a app chama `http://127.0.0.1:<porta>/<alias>/<caminho>` e o gateway:
+
+1. acha a rota do alias (destino, cabeçalho de autenticação já montado, limite por minuto);
+2. monta a URL presa ao destino cadastrado (host, porta e prefixo; sem `..`, sem trocar de host);
+3. descarta cabeçalhos hop-by-hop e o cabeçalho de autenticação vindo da app, acrescenta o do
+   segredo e chama o destino por HTTPS com o certificado verificado, sem seguir redirecionamentos;
+4. devolve a resposta em fluxo, sem acumular o corpo, e cancela a chamada se a app desconectar;
+5. registra a chamada (método, caminho sem query, status, tamanhos, duração), nunca corpo,
+   cabeçalhos nem o valor.
+
+O valor do segredo nunca aparece em log, erro ou registro; se o destino o ecoar num cabeçalho, o
+cabeçalho é descartado, e se o ecoar no corpo, a resposta é interrompida.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import socket
+import ssl
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from urllib.parse import unquote, urlsplit
+
+import httpx
+
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te",
+    "trailer", "transfer-encoding", "upgrade",
+}
+MAX_HEAD_BYTES = 64 * 1024
+MAX_BODY_BYTES = 20 * 1024 * 1024
+CONNECT_TIMEOUT = 10.0
+IDLE_TIMEOUT = 300.0
+_REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large",
+            429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway",
+            503: "Service Unavailable", 504: "Gateway Timeout"}
+
+
+class GatewayError(Exception):
+    """Recusa com status, mensagem para a app e desfecho para o registro."""
+
+    def __init__(self, status: int, message: str, outcome: str, headers: dict[str, str] | None = None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.outcome = outcome
+        self.headers = headers or {}
+
+
+@dataclass(frozen=True)
+class Route:
+    alias: str
+    secret_name: str
+    base_url: str
+    header_name: str
+    header_value: str
+    max_rpm: int
+    host: str = field(init=False)
+    port: int = field(init=False)
+    prefix: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        parts = urlsplit(self.base_url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError(f"destino inválido para o alias {self.alias}")
+        object.__setattr__(self, "host", parts.hostname)
+        object.__setattr__(self, "port", parts.port or 443)
+        object.__setattr__(self, "prefix", parts.path.rstrip("/"))
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Route":
+        return cls(
+            alias=str(data["alias"]).lower(), secret_name=str(data.get("secret_name", "")),
+            base_url=str(data["base_url"]), header_name=str(data["header_name"]),
+            header_value=str(data["header_value"]), max_rpm=int(data["max_rpm"]),
+        )
+
+    @property
+    def netloc(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return host if self.port == 443 else f"{host}:{self.port}"
+
+    def secret_markers(self) -> list[bytes]:
+        """Trechos que identificam o valor (o cabeçalho inteiro e o que vem depois do prefixo)."""
+        candidates = {self.header_value, self.header_value.split(" ")[-1]}
+        return [c.encode() for c in candidates if len(c) >= 8]
+
+
+def build_target(route: Route, rest: str, query: str) -> str:
+    """URL final presa ao destino: `rest` é o caminho depois do alias ('' ou '/...')."""
+    if any(ch in rest for ch in ("\\", "\r", "\n", "\t", " ", "#")):
+        raise GatewayError(400, "caminho inválido", "bad_request")
+    for segment in rest.split("/"):
+        decoded = unquote(segment)
+        if decoded in (".", "..") or "/" in decoded or "\\" in decoded:
+            raise GatewayError(400, "caminho inválido", "bad_request")
+    path = (route.prefix + rest) or "/"
+    url = f"https://{route.netloc}{path}" + (f"?{query}" if query else "")
+    parts = urlsplit(url)
+    if parts.hostname != route.host or (parts.port or 443) != route.port or not parts.path.startswith(route.prefix):
+        raise GatewayError(400, "caminho inválido", "bad_request")
+    return url
+
+
+class TokenBucket:
+    """Limite por minuto (D7): capacidade e reposição de `rpm` fichas por minuto."""
+
+    def __init__(self, rpm: int, clock: Callable[[], float] = time.monotonic):
+        self.capacity = float(max(1, rpm))
+        self.tokens = self.capacity
+        self.rate = self.capacity / 60.0
+        self.clock = clock
+        self.last = clock()
+
+    def take(self) -> float | None:
+        """None quando há ficha; senão, segundos até a próxima."""
+        now = self.clock()
+        self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        if self.tokens >= 1:
+            self.tokens -= 1
+            return None
+        return (1 - self.tokens) / self.rate
+
+
+def _ip_blocked(ip: ipaddress._BaseAddress, allow_private: bool) -> bool:
+    if allow_private:
+        return ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local
+    return not ip.is_global
+
+
+async def check_destination(host: str, port: int, allow_private: bool) -> None:
+    """Confere o IP resolvido a cada chamada (D4): um DNS que passe a apontar para dentro não vira
+    ponte para a rede interna."""
+    try:
+        ips = [ipaddress.ip_address(host)]
+    except ValueError:
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            raise GatewayError(502, "o destino não pôde ser resolvido", "upstream_failure") from None
+        ips = [ipaddress.ip_address(info[4][0]) for info in infos]
+    if not ips or any(_ip_blocked(ip, allow_private) for ip in ips):
+        raise GatewayError(502, "o destino resolve para um endereço não permitido", "blocked_destination")
+
+
+def make_ssl_context(extra_ca_pem: str = "") -> ssl.SSLContext:
+    import certifi
+
+    context = ssl.create_default_context(cafile=certifi.where())
+    if extra_ca_pem.strip():
+        context.load_verify_locations(cadata=extra_ca_pem)
+    return context
+
+
+Recorder = Callable[[dict], None]
+DestinationCheck = Callable[[str, int, bool], Awaitable[None]]
+
+
+class Gateway:
+    def __init__(
+        self,
+        routes: list[Route],
+        *,
+        internet_enabled: bool = True,
+        allow_private: bool = False,
+        ssl_context: ssl.SSLContext | None = None,
+        recorder: Recorder | None = None,
+        destination_check: DestinationCheck = check_destination,
+        clock: Callable[[], float] = time.monotonic,
+        connect_timeout: float = CONNECT_TIMEOUT,
+        idle_timeout: float = IDLE_TIMEOUT,
+        max_body: int = MAX_BODY_BYTES,
+        log: Callable[..., None] = lambda *a: None,
+    ):
+        self.routes = {r.alias: r for r in routes}
+        self.buckets = {r.alias: TokenBucket(r.max_rpm, clock) for r in routes}
+        self.internet_enabled = internet_enabled
+        self.allow_private = allow_private
+        self.recorder = recorder or (lambda entry: None)
+        self.destination_check = destination_check
+        self.max_body = max_body
+        self.log = log
+        self.client = httpx.AsyncClient(
+            verify=ssl_context or make_ssl_context(), follow_redirects=False, trust_env=False,
+            timeout=httpx.Timeout(connect=connect_timeout, read=idle_timeout, write=idle_timeout, pool=connect_timeout),
+        )
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
+    # -- protocolo -----------------------------------------------------------------------------
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        started = time.monotonic()
+        entry = {"alias": "", "secret_name": "", "method": "", "path": "", "status": None, "outcome": "bad_request",
+                 "request_bytes": 0, "response_bytes": 0}
+        try:
+            await self._serve(reader, writer, entry)
+        except GatewayError as exc:
+            entry["status"], entry["outcome"] = exc.status, exc.outcome
+            await self._send_error(writer, exc)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        except Exception as exc:  # noqa: BLE001 - nunca derrubar o gateway; nunca logar o valor
+            self.log("erro inesperado:", type(exc).__name__)
+            entry["outcome"] = entry["outcome"] if entry["outcome"] != "ok" else "upstream_failure"
+        finally:
+            entry["duration_ms"] = int((time.monotonic() - started) * 1000)
+            if entry["method"]:
+                self.recorder(entry)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _serve(self, reader, writer, entry: dict) -> None:
+        method, target, headers = await self._read_head(reader)
+        entry["method"] = method
+        if not target.startswith("/"):
+            raise GatewayError(400, "use o endereço local do gateway com caminho relativo", "bad_request")
+        raw_path, _, query = target.partition("?")
+        alias, slash, rest = raw_path.lstrip("/").partition("/")
+        alias = alias.lower()
+        entry["alias"] = alias[:120]
+        entry["path"] = (raw_path or "/")[:300]
+        route = self.routes.get(alias)
+        if route is None:
+            raise GatewayError(404, "API externa não disponível neste sistema", "unavailable")
+        entry["secret_name"] = route.secret_name
+        url = build_target(route, (slash + rest) if slash else "", query)
+        entry["path"] = urlsplit(url).path[:300]
+        if not self.internet_enabled:
+            raise GatewayError(503, "o acesso à internet deste sistema está desligado", "internet_off")
+        wait = self.buckets[alias].take()
+        if wait is not None:
+            raise GatewayError(429, "limite de chamadas por minuto atingido", "rate_limited",
+                               {"retry-after": str(max(1, int(wait + 0.999)))})
+        await self.destination_check(route.host, route.port, self.allow_private)
+
+        upstream_headers, body = self._prepare_request(route, headers, reader, entry)
+        request = self.client.build_request(method, url, headers=upstream_headers, content=body)
+        try:
+            response = await self.client.send(request, stream=True)
+        except httpx.TimeoutException:
+            raise GatewayError(504, "o destino não respondeu a tempo", "upstream_failure") from None
+        except httpx.HTTPError:
+            raise GatewayError(502, "não foi possível falar com o destino", "upstream_failure") from None
+        try:
+            await self._relay(route, method, response, reader, writer, entry)
+        finally:
+            await response.aclose()
+
+    async def _read_head(self, reader: asyncio.StreamReader) -> tuple[str, str, list[tuple[str, str]]]:
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+        except asyncio.LimitOverrunError:
+            raise GatewayError(431, "cabeçalhos grandes demais", "bad_request") from None
+        if len(head) > MAX_HEAD_BYTES:
+            raise GatewayError(431, "cabeçalhos grandes demais", "bad_request")
+        lines = head.decode("latin-1").split("\r\n")
+        try:
+            method, target, version = lines[0].split(" ")
+        except ValueError:
+            raise GatewayError(400, "requisição malformada", "bad_request") from None
+        if not version.startswith("HTTP/1.") or not method.isalpha():
+            raise GatewayError(400, "requisição malformada", "bad_request")
+        headers = []
+        for line in lines[1:]:
+            if not line:
+                continue
+            name, sep, value = line.partition(":")
+            if not sep or not name or name != name.strip():
+                raise GatewayError(400, "cabeçalho malformado", "bad_request")
+            headers.append((name, value.strip()))
+        return method.upper(), target, headers
+
+    def _prepare_request(self, route: Route, headers: list[tuple[str, str]], reader, entry: dict):
+        lower = [(n.lower(), v) for n, v in headers]
+        te = ",".join(v for n, v in lower if n == "transfer-encoding").lower()
+        lengths = [v for n, v in lower if n == "content-length"]
+        if te and lengths:
+            raise GatewayError(400, "requisição ambígua (Content-Length e Transfer-Encoding)", "bad_request")
+        connection_tokens = {t.strip().lower() for n, v in lower if n == "connection" for t in v.split(",")}
+        drop = HOP_BY_HOP | connection_tokens | {"host", "content-length", "accept-encoding", route.header_name.lower()}
+        out = [(n, v) for n, v in headers if n.lower() not in drop]
+        # identidade: o corpo volta sem compressão, para o gateway conferir que o valor não vaza
+        out.append(("accept-encoding", "identity"))
+        out.append((route.header_name, route.header_value))
+
+        body = None
+        if "chunked" in te:
+            body = self._chunked_body(reader, entry)
+        elif te:
+            raise GatewayError(400, "Transfer-Encoding não suportado", "bad_request")
+        elif lengths:
+            try:
+                length = int(lengths[0])
+            except ValueError:
+                raise GatewayError(400, "Content-Length inválido", "bad_request") from None
+            if len(set(lengths)) > 1 or length < 0:
+                raise GatewayError(400, "Content-Length inválido", "bad_request")
+            if length > self.max_body:
+                raise GatewayError(413, "corpo da requisição grande demais", "bad_request")
+            if length:
+                out.append(("content-length", str(length)))
+                body = self._fixed_body(reader, length, entry)
+        return out, body
+
+    async def _fixed_body(self, reader, length: int, entry: dict) -> AsyncIterator[bytes]:
+        remaining = length
+        while remaining:
+            chunk = await reader.read(min(65536, remaining))
+            if not chunk:
+                raise ConnectionError("corpo incompleto")
+            remaining -= len(chunk)
+            entry["request_bytes"] += len(chunk)
+            yield chunk
+
+    async def _chunked_body(self, reader, entry: dict) -> AsyncIterator[bytes]:
+        total = 0
+        while True:
+            size_line = await reader.readuntil(b"\r\n")
+            try:
+                size = int(size_line.split(b";", 1)[0].strip(), 16)
+            except ValueError:
+                raise ConnectionError("chunk malformado") from None
+            if size == 0:
+                while (await reader.readuntil(b"\r\n")) != b"\r\n":
+                    pass  # trailers descartados
+                return
+            total += size
+            if total > self.max_body:
+                raise ConnectionError("corpo grande demais")
+            data = await reader.readexactly(size)
+            await reader.readexactly(2)
+            entry["request_bytes"] += size
+            yield data
+
+    async def _relay(self, route: Route, method: str, response: httpx.Response, reader, writer, entry: dict) -> None:
+        status = response.status_code
+        entry["status"] = status
+        entry["outcome"] = "ok" if status < 400 else "upstream_error"
+        markers = route.secret_markers()
+        no_body = method == "HEAD" or status in (204, 304) or 100 <= status < 200
+        length = response.headers.get("content-length")
+        chunked = not no_body and (length is None or "transfer-encoding" in response.headers)
+        lines = [f"HTTP/1.1 {status} {response.reason_phrase or _REASONS.get(status, '')}"]
+        for name, value in response.headers.multi_items():
+            lname = name.lower()
+            if lname in HOP_BY_HOP or (lname == "content-length" and chunked):
+                continue
+            if any(m in value.encode("latin-1", "ignore") for m in markers):
+                continue  # o destino ecoou a credencial num cabeçalho: não chega à app
+            lines.append(f"{name}: {value}")
+        if chunked:
+            lines.append("transfer-encoding: chunked")
+        lines.append("connection: close")
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace"))
+        await writer.drain()
+        if no_body:
+            return
+
+        disconnected = asyncio.ensure_future(reader.read(1))
+        iterator = response.aiter_raw().__aiter__()
+        window = b""
+        keep = max((len(m) for m in markers), default=1) - 1
+        try:
+            while True:
+                next_chunk = asyncio.ensure_future(iterator.__anext__())
+                done, _ = await asyncio.wait({next_chunk, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+                if next_chunk not in done:
+                    next_chunk.cancel()
+                    entry["outcome"] = "ok" if status < 400 else "upstream_error"
+                    return  # a app desconectou: encerra a chamada ao destino (response.aclose no chamador)
+                try:
+                    chunk = next_chunk.result()
+                except StopAsyncIteration:
+                    break
+                except httpx.TimeoutException:
+                    entry["outcome"] = "upstream_failure"
+                    return
+                if not chunk:
+                    continue
+                scan = window + chunk
+                if any(m in scan for m in markers):
+                    entry["outcome"] = "leak_blocked"
+                    self.log("resposta interrompida: o destino ecoou a credencial (alias", route.alias + ")")
+                    return  # fecha sem terminar a resposta: a app vê erro, nunca o valor
+                window = scan[-keep:] if keep > 0 else b""
+                entry["response_bytes"] += len(chunk)
+                writer.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
+                await writer.drain()
+            if chunked:
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        finally:
+            if not disconnected.done():
+                disconnected.cancel()
+
+    async def _send_error(self, writer, exc: GatewayError) -> None:
+        body = json.dumps({"erro": exc.message}, ensure_ascii=False).encode()
+        lines = [f"HTTP/1.1 {exc.status} {_REASONS.get(exc.status, '')}",
+                 "content-type: application/json; charset=utf-8", f"content-length: {len(body)}",
+                 "connection: close", *[f"{k}: {v}" for k, v in exc.headers.items()]]
+        try:
+            writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
+            await writer.drain()
+        except Exception:  # noqa: BLE001 - a app já pode ter ido embora
+            pass
+
+
+async def serve(host: str, port: int, gateway: Gateway) -> asyncio.base_events.Server:
+    return await asyncio.start_server(gateway.handle, host, port, limit=MAX_HEAD_BYTES)
+
+
+class PortalRecorder:
+    """Envia o registro das chamadas ao portal em lote (D9), desacoplado das chamadas: se o portal
+    estiver fora, perde-se só o registro."""
+
+    def __init__(self, portal_url: str, token: str, system_id: str, *, interval: float = 2.0, batch: int = 50,
+                 log: Callable[..., None] = lambda *a: None):
+        self.url = portal_url.rstrip("/") + "/internal/api-gateway/calls"
+        self.token = token
+        self.system_id = system_id
+        self.interval = interval
+        self.batch = batch
+        self.log = log
+        self.pending: list[dict] = []
+        self.wakeup = asyncio.Event()
+
+    def record(self, entry: dict) -> None:
+        self.pending.append(dict(entry))
+        if len(self.pending) > 1000:
+            del self.pending[: len(self.pending) - 1000]
+        if len(self.pending) >= self.batch:
+            self.wakeup.set()
+
+    async def flush(self, client: httpx.AsyncClient) -> None:
+        if not self.pending or not self.token:
+            return
+        calls, self.pending = self.pending[:500], self.pending[500:]
+        try:
+            await client.post(self.url, json={"system_id": self.system_id, "calls": calls},
+                              headers={"x-aidb-apigw-token": self.token})
+        except httpx.HTTPError as exc:
+            self.log("registro de chamadas não enviado ao portal:", type(exc).__name__)
+
+    async def run(self) -> None:
+        async with httpx.AsyncClient(trust_env=False, timeout=5.0) as client:
+            while True:
+                try:
+                    await asyncio.wait_for(self.wakeup.wait(), timeout=self.interval)
+                except asyncio.TimeoutError:
+                    pass
+                self.wakeup.clear()
+                await self.flush(client)

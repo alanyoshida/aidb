@@ -224,6 +224,86 @@ class PortalBranding(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class ExternalSecret(Base):
+    """Segredo externo do catálogo (change gateway-de-segredos-externos, D1): credencial de uma API de
+    terceiros que a app usa pelo gateway de saída. O valor só sai cifrado do portal para o sidecar."""
+
+    __tablename__ = "external_secrets"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_url: Mapped[str] = mapped_column(String(500))
+    header_name: Mapped[str] = mapped_column(String(100))
+    header_prefix: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    value_encrypted: Mapped[str] = mapped_column(Text)
+    value_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ExternalSecretGrant(Base):
+    """Autorização de um segredo para um sistema (D1). `max_rpm` é do admin; `active` e `alias`, do
+    dono. `alias_key` é o alias normalizado para `EXTERNAL_API_<...>`, único entre os ativos."""
+
+    __tablename__ = "external_secret_grants"
+    __table_args__ = (
+        UniqueConstraint("secret_id", "system_id", name="uq_ext_grant_secret_system"),
+        Index(
+            "uq_ext_grant_active_alias", "system_id", "alias_key", unique=True,
+            postgresql_where=text("active"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    secret_id: Mapped[str] = mapped_column(ForeignKey("external_secrets.id"), index=True)
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), index=True)
+    max_rpm: Mapped[int] = mapped_column(Integer, default=60)
+    active: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    alias: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    alias_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    granted_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExternalSecretNotice(Base):
+    """Aviso ao dono sobre uma ação do admin que mudou o que o sistema alcança (D1). Guarda nome e
+    alias como texto: a autorização e o segredo podem não existir mais."""
+
+    __tablename__ = "external_secret_notices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    secret_name: Mapped[str] = mapped_column(String(120))
+    alias: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    actor_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ExternalApiCall(Base):
+    """Registro de uma chamada feita pelo gateway (D9): sem corpo, sem cabeçalhos, sem o valor.
+    `system_id` sem chave estrangeira: o registro chega do sidecar e não pode falhar por isso."""
+
+    __tablename__ = "external_api_calls"
+    __table_args__ = (Index("ix_ext_calls_system_created", "system_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    system_id: Mapped[str] = mapped_column(String(32))
+    alias: Mapped[str] = mapped_column(String(120))
+    secret_name: Mapped[str] = mapped_column(String(120), default="")
+    method: Mapped[str] = mapped_column(String(10))
+    path: Mapped[str] = mapped_column(String(300))
+    status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    outcome: Mapped[str] = mapped_column(String(30))
+    request_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    response_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SystemCover(Base):
     """Imagem de capa do sistema (change capa-e-acoes-no-card-de-sistema, D1).
 

@@ -84,6 +84,14 @@ class ProvisioningDriver(Protocol):
         """Recria só o sidecar do proxy HTTP(S) de saída, com a allow-list recalculada."""
         ...
 
+    # Oferece o gateway de saída para segredos externos (change gateway-de-segredos-externos, D13).
+    # Sem ele, o portal recusa ativar segredos em vez de ativar sem gateway.
+    supports_api_gateway: bool
+
+    def refresh_api_gateway(self, system: System) -> None:
+        """Recria só o sidecar do gateway de saída com as rotas vigentes (ou o remove sem nenhuma)."""
+        ...
+
     def publish(self, system: System) -> None:
         """Garante que `/apps/{slug}` roteia até a unidade de execução do sistema (idempotente).
         Chamado sempre depois de `provision()` ter sucesso — nunca antes."""

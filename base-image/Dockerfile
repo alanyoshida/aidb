@@ -74,6 +74,9 @@ RUN pip install --no-cache-dir httpx==0.28.1
 # Proxy HTTP(S) de saída (change agent-https-forward-proxy, etapa 5): só
 # stdlib (asyncio), nenhuma dependência nova.
 COPY httpproxy /opt/httpproxy
+# Gateway de saída para segredos externos (change gateway-de-segredos-externos): roda no sidecar
+# `<slug>-apigw`, com o httpx já instalado acima; nunca no container do sistema.
+COPY apigateway /opt/apigateway
 
 # supervisor como PID 1
 COPY afsupervisor /opt/afsupervisor/afsupervisor

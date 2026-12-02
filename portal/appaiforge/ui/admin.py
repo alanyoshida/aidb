@@ -14,6 +14,7 @@ from ..models import System, User
 from ..services import audit, branding, catalog, directory, images, provider_keys
 from ..services.systems import NotPermitted
 from .common import ADMIN_PAGES, get_current_user, redirect_to_login, notify, render_header
+from .external_secrets_admin import render_external_secrets_panel
 from .searchable_list import render_searchable_list
 from .status import render_dot
 from .sidebar import render_panels, render_sidebar
@@ -26,6 +27,7 @@ ADMIN_PAGE_DESCRIPTIONS: dict[str, str] = {
     "users": "Contas do portal: tipo de usuário, acesso e capacidade de DB Manager.",
     "groups": "Agrupe usuários e vincule grupos a sistemas para controlar quem enxerga cada um.",
     "keys": "Chaves e modelos dos provedores de LLM usados pelos agentes dos sistemas.",
+    "secrets": "Chaves de APIs externas que as apps usam pelo gateway de saída, sem que entrem no container.",
     "audit": "Registro das ações de escrita da gestão do portal.",
     "guidelines": "Regras de geração aplicadas a todos os agentes a partir das próximas execuções.",
     "brand": "Nome e logo exibidos na barra superior e na tela de login; sem logo, aparece o nome.",
@@ -60,6 +62,7 @@ def register() -> None:
             "users": lambda: _users_panel(user),
             "groups": lambda: _groups_panel(user),
             "keys": lambda: _llm_keys_panel(user),
+            "secrets": lambda: render_external_secrets_panel(user),
             "audit": _audit_panel,
             "guidelines": lambda: _guidelines_panel(user),
             "brand": lambda: _branding_panel(user),

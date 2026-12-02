@@ -56,13 +56,17 @@ class DockerProvisioningDriver:
         client = _docker()
         container_name = _p.system_container_name(system.slug)
         # nunca remover nem reaproveitar container de outro dono (add-production-portal-install, D2)
-        for name in (container_name, _p.dbgate_sidecar_name(system.slug), _p.httpsproxy_sidecar_name(system.slug)):
+        for name in (
+            container_name, _p.dbgate_sidecar_name(system.slug), _p.httpsproxy_sidecar_name(system.slug),
+            _p.apigateway_sidecar_name(system.slug),
+        ):
             _ensure_ours(client, name, system.id)
         # os sidecars dependem do netns do sistema (`network_mode: container:<id>`,
         # D1) — remover primeiro evita um sidecar órfão apontando pra um
         # container que já não existe mais (achado ao recriar via reconciliação)
         _remove_container_if_exists(client, _p.dbgate_sidecar_name(system.slug))
         _remove_container_if_exists(client, _p.httpsproxy_sidecar_name(system.slug))
+        _remove_container_if_exists(client, _p.apigateway_sidecar_name(system.slug))
         # container antigo com mesma identidade é substituído
         _remove_container_if_exists(client, container_name)
 
@@ -122,6 +126,7 @@ class DockerProvisioningDriver:
 
         self._provision_dbgate_sidecar(system, container.id, manifest)
         self._provision_httpsproxy_sidecar(system, container.id)
+        self._provision_apigateway_sidecar(system, container.id)
         return container.id
 
     def remove(self, system: System) -> None:
@@ -131,6 +136,7 @@ class DockerProvisioningDriver:
         for name in (
             _p.dbgate_sidecar_name(system.slug),
             _p.httpsproxy_sidecar_name(system.slug),
+            _p.apigateway_sidecar_name(system.slug),
             _p.system_container_name(system.slug),
         ):
             try:
@@ -162,9 +168,16 @@ class DockerProvisioningDriver:
             system_container.start()
         self._reconcile_dbgate_sidecar(system_id, slug, system_container.id, system_restarted)
         self._reconcile_httpsproxy_sidecar(system_id, slug, system_container.id, system_restarted)
+        self._reconcile_apigateway_sidecar(system_id, slug, system_container.id, system_restarted)
 
     def refresh_https_allowlist(self, system: System) -> None:
         self._provision_httpsproxy_sidecar(system, system.container_id)
+
+    # gateway de saída para segredos externos (change gateway-de-segredos-externos, D2/D6)
+    supports_api_gateway = True
+
+    def refresh_api_gateway(self, system: System) -> None:
+        self._provision_apigateway_sidecar(system, system.container_id)
 
     def publish(self, system: System) -> None:
         from .. import edge
@@ -291,6 +304,60 @@ class DockerProvisioningDriver:
             },
             restart_policy={"Name": "unless-stopped"},
         )
+
+    def _provision_apigateway_sidecar(self, system: System, system_container_id: str) -> None:
+        """Gateway de saída: container próprio, `network_mode: container:<id>` do sistema (mesmo padrão
+        dos outros sidecars). Único lugar fora do portal onde o valor dos segredos existe, no ambiente
+        deste container — nunca no do sistema. Sem API externa ativa, não sobe."""
+        from .. import provisioning as _p
+
+        client = _docker()
+        name = _p.apigateway_sidecar_name(system.slug)
+        _ensure_ours(client, name, system.id)
+        _remove_container_if_exists(client, name)
+        env = _p.api_gateway_sidecar_env(system)
+        if env is None:
+            return
+        client.containers.run(
+            detach=True,
+            image=_p.get_settings().base_image,
+            name=name,
+            command=["python", "/opt/apigateway/sidecar.py"],
+            network_mode=f"container:{system_container_id}",
+            environment=env,
+            labels={
+                "appaiforge.system_id": system.id,
+                "appaiforge.slug": system.slug,
+                "appaiforge.managed": "true",
+                INSTALLATION_LABEL: installation_id(),
+                "appaiforge.role": "apigateway-sidecar",
+            },
+            restart_policy={"Name": "unless-stopped"},
+        )
+
+    def _reconcile_apigateway_sidecar(
+        self, system_id: str, slug: str, system_container_id: str, system_restarted: bool = False
+    ) -> None:
+        """Mesmo racional do `_reconcile_dbgate_sidecar`: só existe com API externa ativa."""
+        from .. import provisioning as _p
+        from ..services.external_secrets import has_active_apis
+
+        if not has_active_apis(system_id):
+            return
+        client = _docker()
+        try:
+            sidecar = client.containers.get(_p.apigateway_sidecar_name(slug))
+        except docker.errors.NotFound:
+            pass
+        else:
+            _revive_sidecar(sidecar, system_id, slug, system_restarted)
+            return
+        log.warning("reconciliação: sidecar do gateway de saída ausente para %s; recriando", slug)
+        from ..services.systems import get_system
+
+        system = get_system(system_id)
+        if system is not None:
+            self._provision_apigateway_sidecar(system, system_container_id)
 
     def _reconcile_dbgate_sidecar(
         self, system_id: str, slug: str, system_container_id: str, system_restarted: bool = False

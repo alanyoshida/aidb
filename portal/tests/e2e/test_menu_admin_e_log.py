@@ -17,7 +17,7 @@ ADMIN_EMAIL = "admin@appaiforge.local"
 ADMIN_PASSWORD = "admin123"
 PG_CONTAINER = os.environ.get("APPAIFORGE_E2E_PG_CONTAINER", "appaiforge-e2e-postgres-1")
 
-ADMIN_PAGES = ["Usuários", "Grupos", "Provedores de LLM", "Auditoria de gestão", "Guidelines", "Marca"]
+ADMIN_PAGES = ["Usuários", "Grupos", "Provedores de LLM", "Segredos externos", "Auditoria de gestão", "Guidelines", "Marca"]
 
 
 @pytest.fixture()
@@ -56,7 +56,7 @@ def test_menu_de_administracao_leva_a_cada_pagina_e_a_bancos_de_dados(page):
     page.goto("/")
     assert page.locator('[data-testid=nav-databases]').count() == 0
     _open_admin_menu(page)
-    ids = ["users", "groups", "keys", "audit", "guidelines", "brand"]
+    ids = ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
     for page_id, label in zip(ids, ADMIN_PAGES):
         assert page.locator(f'[data-testid=nav-admin-{page_id}]').inner_text().strip().endswith(label)
     assert page.locator('[data-testid=nav-databases]').inner_text().strip().endswith("Bancos de dados")

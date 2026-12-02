@@ -219,6 +219,34 @@ Recriar o container invalida qualquer sessão de chat aberta nesse sistema (reab
 próxima mensagem). Confirme depois: `docker inspect appaiforge-sys-<slug> --format '{{.Config.User}}'`
 deve mostrar `1000:1000`, e `docker exec appaiforge-sys-<slug> id` deve mostrar o usuário `agent`.
 
+## Gateway de saída para segredos externos
+
+Chaves de APIs de terceiros que as apps usam (inferência de LLM, por exemplo) ficam num catálogo
+gerido só por admins (Administração → Segredos externos), cifradas como as demais credenciais
+([ADR 0037](adr/0037-gateway-de-saida-para-segredos-externos.md)). O admin autoriza um segredo para um
+sistema com um limite de chamadas por minuto; o dono ativa com um alias.
+
+- **O valor nunca entra no container do sistema.** A app recebe `EXTERNAL_API_<ALIAS>` com um endereço
+  de loopback; o sidecar `<slug>-apigw` (mesmo netns do sistema, container próprio) acrescenta o
+  cabeçalho e repassa ao destino. O valor só existe no ambiente desse sidecar.
+- **Só a app alcança o gateway.** A porta dele não está entre as liberadas ao agente pelo Landlock;
+  por isso a ativação exige `sandboxed` (ou sistema só implantação). No driver Kubernetes a ativação
+  é recusada até o gateway existir lá.
+- **Preso ao destino.** A URL é montada a partir do destino cadastrado; caminhos com `..` ou que
+  tentam outro host são recusados, redirecionamentos voltam à app sem ser seguidos, o TLS é sempre
+  verificado e o IP resolvido é conferido a cada chamada (loopback, rede privada e metadados de nuvem
+  são recusados, salvo `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`). Se o destino ecoar a credencial, o
+  cabeçalho some ou a resposta é interrompida.
+- **Registro sem conteúdo.** Cada chamada (método, caminho sem query, status, tamanhos, duração,
+  desfecho) aparece na Auditoria do sistema; corpo, cabeçalhos e o valor nunca são registrados.
+- **Efeito imediato.** Revogar, trocar o valor, mudar o limite ou desligar o acesso à internet do
+  sistema recria só o sidecar; a chamada seguinte já segue a regra nova.
+
+**Limite aceito**: a app, cujo código o agente escreve, usa a chave à vontade e pode repassar as
+respostas para qualquer lugar, porque a rede da app não é confinada. O gateway impede que o valor
+seja lido ou mandado a outro destino; o uso indevido é contido pelo limite por minuto, pelo registro
+e pela revogação.
+
 ## Nenhum segredo nas imagens
 
 Nenhuma imagem do projeto (portal, base e claude-code) chega ao registry com um segredo dentro. São três camadas: as duas primeiras evitam que o segredo entre, e a terceira bloqueia a imagem que o tenha mesmo assim.

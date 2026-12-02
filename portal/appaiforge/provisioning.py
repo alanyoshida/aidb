@@ -266,6 +266,12 @@ def _connection_env(system_id: str, manifest: list[dict]) -> dict[str, str]:
     return env
 
 
+def _external_api_env(system_id: str) -> dict[str, str]:
+    from .services.external_secrets import app_env
+
+    return app_env(system_id)
+
+
 def _env_name(name: str) -> str:
     return re.sub(r"[^A-Z0-9]", "_", name.upper())
 
@@ -374,8 +380,18 @@ def write_opencode_config(system: System, config_dir: str, manifest: list[dict])
             base_url = provider["base_url"] if provider else None
             if not base_url and provider_id == "zhipuai":
                 base_url = get_settings().glm_base_url
+        block: dict = {}
         if base_url:
-            config["provider"] = {provider_id: {"options": {"baseURL": base_url}}}
+            block["options"] = {"baseURL": base_url}
+        # O opencode só aceita modelos do catálogo embutido dele (models.dev), que não se
+        # atualiza aqui porque o proxy de saída bloqueia o models.opencode.ai. A lista do portal
+        # vem da API ao vivo do provedor e tem modelos novos que esse catálogo não conhece:
+        # sem declará-lo, o agente recusava o prompt com "Model not found". Para um modelo
+        # que o catálogo já conhece, a entrada vazia só se soma aos dados dele.
+        if system.model:
+            block["models"] = {system.model: {}}
+        if block:
+            config["provider"] = {provider_id: block}
     os.makedirs(config_dir, exist_ok=True)
     with open(os.path.join(config_dir, "opencode.json"), "w") as f:
         json.dump(config, f, indent=2)
@@ -533,6 +549,7 @@ def provision_system(system: System) -> str:
         config_writer(system, portal_config_dir, manifest)
         write_agent_profile(system, portal_config_dir, manifest)
 
+    external_api_env = _external_api_env(system.id)
     env = {
         "APP_IDENTITY_SECRET": system.identity_secret,
         "APPAIFORGE_SLUG": system.slug,
@@ -558,7 +575,10 @@ def provision_system(system: System) -> str:
         # ignora isto falha ao tentar conectar direto, fail-closed aceito.
         "HTTP_PROXY": f"http://127.0.0.1:{HTTPS_PROXY_PORT}",
         "HTTPS_PROXY": f"http://127.0.0.1:{HTTPS_PROXY_PORT}",
-        "NO_PROXY": "",
+        # Com API externa ativa, o loopback fica fora do proxy de saída (o design do proxy já previa
+        # "vazio ou loopback"): sem isto, clientes HTTP comuns da app mandavam a chamada ao gateway
+        # (127.0.0.1) pelo proxy, que a recusava. O agente segue preso pelo Landlock por porta.
+        "NO_PROXY": "127.0.0.1,localhost" if external_api_env else "",
         **(
             {}
             if deploy_only
@@ -567,6 +587,8 @@ def provision_system(system: System) -> str:
             else _provider_env(system.provider)
         ),
         **_connection_env(system.id, manifest),
+        # APIs externas ativas (change gateway-de-segredos-externos): só o endereço local do gateway
+        **external_api_env,
     }
 
     container_id = driver.provision(system, env=env, manifest=manifest)
@@ -580,6 +602,50 @@ def dbgate_sidecar_name(slug: str) -> str:
 
 def httpsproxy_sidecar_name(slug: str) -> str:
     return f"{system_container_name(slug)}-httpsproxy"
+
+
+def apigateway_sidecar_name(slug: str) -> str:
+    return f"{system_container_name(slug)}-apigw"
+
+
+def api_gateway_sidecar_env(system: System) -> dict[str, str] | None:
+    """Ambiente do sidecar do gateway de saída (change gateway-de-segredos-externos, D6): rotas com o
+    cabeçalho já montado (o único lugar onde o valor do segredo existe fora do portal), limite e o
+    estado do acesso à internet. None quando o sistema não tem nenhuma API externa ativa."""
+    from .services.external_secrets import API_GATEWAY_PORT, gateway_routes
+
+    routes = gateway_routes(system.id)
+    if not routes:
+        return None
+    settings = get_settings()
+    extra_ca = ""
+    if settings.api_gateway_extra_ca_file:
+        try:
+            with open(settings.api_gateway_extra_ca_file) as f:
+                extra_ca = f.read()
+        except OSError:
+            log.warning("CA adicional do gateway não encontrada em %s; seguindo só com as CAs públicas",
+                        settings.api_gateway_extra_ca_file)
+    return {
+        "SYSTEM_ID": system.id,
+        "LISTEN_PORT": str(API_GATEWAY_PORT),
+        "GATEWAY_ROUTES": json.dumps(routes),
+        "INTERNET_ENABLED": "true" if system.internet_enabled else "false",
+        "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true" if settings.api_gateway_allow_private_destinations else "false",
+        "GATEWAY_EXTRA_CA_PEM": extra_ca,
+        "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
+        "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN": settings.api_gateway_service_token,
+    }
+
+
+def refresh_api_gateway(system: System) -> None:
+    """Recria só o sidecar do gateway (revogação, edição do segredo, limite, toggle de internet) —
+    sem tocar o container do sistema. Delega ao driver ativo."""
+    if not system.container_id:
+        return
+    from .drivers import get_driver
+
+    get_driver().refresh_api_gateway(system)
 
 
 @_holding_system_lock
