@@ -7,15 +7,24 @@ cd portal
 uv sync                                  # deps (Python 3.12)
 docker compose -f ../deploy/docker-compose.yml up -d --build   # stack para E2E
 
-uv run pytest -n 8 tests/unit tests/bdd  # unitários e BDD em paralelo (~2 min; ~9 min sem -n)
+uv run pytest -n auto tests/unit tests/bdd  # unitários e BDD em paralelo (~1,5 min; ~8 min sem -n)
 uv run pytest tests/integration          # Docker real + Postgres efêmero
 uv run pytest tests/e2e                  # browser (Playwright) contra o stack, do zero
 ```
 
 **Paralelismo (`-n`, pytest-xdist):** só para `tests/unit` e `tests/bdd`. Cada processo é uma sessão
-própria e sobe o seu Postgres efêmero, então os testes não disputam tabelas. As suítes de
+própria e sobe o seu Postgres efêmero, então os testes não disputam tabelas. `-n auto` abre um
+processo (e um Postgres) por núcleo; em máquina com pouca memória, `-n 8` fica perto disso (~2 min). O
+piso é o teste BDD mais lento (~50 s), então mais processos não ajudam muito além disso. As suítes de
 integração e E2E rodam sem `-n`: criam containers e Pods com nomes fixos, usam um único cluster
 `kind` e falam com um stack único, que limpam no começo.
+
+**Banco entre testes:** o schema é criado uma vez por processo e o fixture `clean_db`
+(`portal/tests/conftest.py`) só apaga as linhas a cada teste, depois de esperar as threads de fundo
+do teste anterior (fila de agentes, provisionamento, reaplicação de conexões). O Postgres de teste
+roda sem fsync. Teste que mexe no schema (como o de migração, que derruba o `public` e roda o
+Alembic) não precisa desfazer nada: o fixture recria o schema quando as tabelas não batem com o
+modelo.
 
 A suíte E2E roda contra um **stack dedicado e isolado** (porta 8081, harness sempre fake, bancos e workspaces próprios) — nunca toca no portal nem nos sistemas do ambiente real:
 
