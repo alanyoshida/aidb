@@ -16,13 +16,15 @@ import uuid
 
 import pytest
 
+from appaiforge import __version__
+
 pytestmark = pytest.mark.e2e
 
 ADMIN_EMAIL = "admin@appaiforge.local"
 ADMIN_PASSWORD = "admin123"
 PORTAL_CONTAINER = os.environ.get("APPAIFORGE_E2E_PORTAL_CONTAINER", "appaiforge-e2e-portal-1")
 NETWORK = "appaiforge-e2e-net"
-BASE_IMAGE = os.environ.get("APPAIFORGE_E2E_BASE_IMAGE", "appaiforge/base:1.13.1")
+BASE_IMAGE = os.environ.get("APPAIFORGE_E2E_BASE_IMAGE", f"appaiforge/base:{__version__}")
 VALOR = "valor-ficticio-e2e-7c1d"
 
 ECHO_SERVER = r"""
