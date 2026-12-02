@@ -48,14 +48,13 @@ def _catalog_provider_ids() -> list[str]:
 
 
 def _catalog_models(provider_id: str, current: str | None = None) -> list[str]:
+    """Modelos do provedor em ordem alfabética (a OpenRouter tem centenas); o atual entra na
+    lista mesmo se saiu do catálogo, para continuar selecionado."""
     provider = catalog.get_provider(provider_id)
-    models = list(provider["models"]) if provider else []
-    if current and current in models:
-        models.remove(current)
-        models.insert(0, current)
-    elif current:
-        models.insert(0, current)
-    return models
+    models = set(provider["models"]) if provider else set()
+    if current:
+        models.add(current)
+    return sorted(models, key=str.casefold)
 
 
 def register() -> None:
@@ -276,7 +275,11 @@ def _render_configuration(system, user, name_label, breadcrumb_label, provider_l
     with ui.dialog() as provider_dialog, ui.card().classes("w-96"):
         ui.label("Provedor e modelo").classes("font-semibold text-lg")
         provider_select = ui.select(_catalog_provider_ids(), value=system.provider, label="Provedor").classes("w-full").props("data-testid=edit-provider-select")
-        model_select = ui.select(_catalog_models(system.provider, system.model), value=system.model, label="Modelo").classes("w-full").props("data-testid=edit-model-select")
+        # with_input: digitar filtra a lista (busca por trecho do nome, ex.: "glm" ou "sonnet")
+        model_select = ui.select(
+            _catalog_models(system.provider, system.model), value=system.model, label="Modelo (digite para buscar)",
+            with_input=True,
+        ).classes("w-full").props("data-testid=edit-model-select")
 
         def on_provider_change() -> None:
             model_select.set_options(_catalog_models(provider_select.value), value=None)

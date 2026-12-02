@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from appaiforge.harness.base import SessionExpiredError
 from appaiforge.harness.opencode import OpencodeHarness, opencode_provider
 
 SESSION = "ses_test123"
@@ -36,7 +37,8 @@ def fake_opencode():
                 self._json({"id": SESSION})
             elif self.path == f"/session/{SESSION}/prompt_async":
                 state.setdefault("prompts", []).append(json.loads(body or b"{}"))
-                self._json({"ok": True})
+                state.setdefault("order", []).append("prompt")
+                self._json({"ok": True}, state.get("prompt_status", 200))
             elif self.path == f"/session/{SESSION}/command":
                 state.setdefault("commands_sent", []).append(json.loads(body or b"{}"))
                 self._json({"ok": True}, state.get("command_status", 200))
@@ -58,6 +60,7 @@ def fake_opencode():
                     return self._json({"error": "x"}, state["commands_status"])
                 return self._json(state.get("commands", []))
             if self.path == "/event":
+                state.setdefault("order", []).append("event")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -198,6 +201,73 @@ def test_abort_leva_a_run_interrupted(fake_opencode):
     events = _run(harness, {"slug": "erp"})
     assert events[-1].kind == "run_interrupted"
     assert fake_opencode["aborted"]
+
+
+def test_prompt_so_e_enviado_depois_de_conectar_ao_stream(fake_opencode):
+    """Uma recusa instantânea emite erro e "idle" em milissegundos: com o prompt disparado antes
+    da conexão ao stream esses eventos se perdiam e a execução ficava "rodando" para sempre."""
+    fake_opencode["events"] = [_evt("session.status", sessionID=SESSION, status={"type": "idle"})]
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    _run(harness, {"slug": "erp"})
+    assert fake_opencode["order"] == ["event", "prompt"]
+
+
+def test_session_error_vira_run_error_com_a_primeira_linha(fake_opencode):
+    """Formato real do opencode 1.19.5 para modelo fora do catálogo: dois session.error (o
+    segundo com stack trace) e depois o idle, que não pode virar um run_finished mudo."""
+    msg = ("Model not found: openrouter/z-ai/glm-5.3-flashx-legal. "
+           "Did you mean: z-ai/glm-5.3-flashx, z-ai/glm-4.5-air, z-ai/glm-4.5v?")
+    fake_opencode["events"] = [
+        _evt("session.status", sessionID=SESSION, status={"type": "busy"}),
+        _evt("session.error", sessionID=SESSION, error={"name": "UnknownError", "data": {"message": msg}}),
+        _evt("session.status", sessionID=SESSION, status={"type": "idle"}),
+        _evt("session.error", sessionID=SESSION,
+             error={"name": "UnknownError", "data": {"message": f"ProviderModelNotFoundError: {msg}\n    at x (y.js:1:2)"}}),
+    ]
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    events = _run(harness, {"slug": "erp"})
+    assert [e.kind for e in events] == ["run_started", "run_error"]
+    assert events[-1].text == msg
+
+
+def test_session_error_sem_mensagem_usa_o_nome_do_erro(fake_opencode):
+    fake_opencode["events"] = [_evt("session.error", sessionID=SESSION, error={"name": "ProviderAuthError"})]
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    events = _run(harness, {"slug": "erp"})
+    assert events[-1].kind == "run_error" and events[-1].text == "ProviderAuthError"
+
+
+def test_session_error_durante_interrupcao_vira_run_interrupted(fake_opencode):
+    fake_opencode["events"] = [
+        _evt("session.error", sessionID=SESSION, error={"name": "MessageAbortedError", "data": {"message": "aborted"}}),
+    ]
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    harness.interrupt({"slug": "erp"}, SESSION)
+    events = _run(harness, {"slug": "erp"})
+    assert events[-1].kind == "run_interrupted"
+
+
+def test_session_error_de_outra_sessao_e_ignorado(fake_opencode):
+    fake_opencode["events"] = [
+        _evt("session.error", sessionID="ses_outro", error={"name": "X", "data": {"message": "não é meu"}}),
+        _evt("session.status", sessionID=SESSION, status={"type": "idle"}),
+    ]
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    assert [e.kind for e in _run(harness, {"slug": "erp"})] == ["run_started", "run_finished"]
+
+
+def test_prompt_em_sessao_inexistente_continua_sessao_expirada(fake_opencode):
+    fake_opencode["prompt_status"] = 404
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    with pytest.raises(SessionExpiredError):
+        _run(harness, {"slug": "erp"})
+
+
+def test_prompt_recusado_pelo_opencode_vira_run_error(fake_opencode):
+    fake_opencode["prompt_status"] = 400
+    harness = OpencodeHarness(lambda sys_: fake_opencode["base"])
+    events = _run(harness, {"slug": "erp"})
+    assert events[-1].kind == "run_error" and "HTTP 400" in events[-1].text
 
 
 def test_mapa_de_provedores():

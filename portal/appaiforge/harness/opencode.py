@@ -178,17 +178,21 @@ class OpencodeHarness(HarnessPort):
         payload: dict = {"parts": [{"type": "text", "text": prompt}]}
         if provider_id and system.get("model"):
             payload["model"] = {"providerID": provider_id, "modelID": system["model"]}
-        resp = httpx.post(
-            f"{base}/session/{session_id}/prompt_async",
-            json=payload,
-            timeout=self.timeout,
-        )
-        if resp.status_code == 404:
-            raise SessionExpiredError(f"sessão opencode {session_id!r} não existe mais")
-        resp.raise_for_status()
+
+        def send_prompt(_sse) -> str | None:
+            # Só depois de conectado ao stream: uma recusa instantânea (ex.: modelo
+            # desconhecido) emite o erro e o "idle" em milissegundos, e com o prompt
+            # disparado antes da conexão esses eventos se perdiam e a execução ficava
+            # "rodando" para sempre, mantida viva pelo heartbeat do opencode.
+            resp = httpx.post(f"{base}/session/{session_id}/prompt_async", json=payload, timeout=self.timeout)
+            if resp.status_code == 404:
+                raise SessionExpiredError(f"sessão opencode {session_id!r} não existe mais")
+            if resp.status_code >= 400:
+                return f"o agente recusou a mensagem: HTTP {resp.status_code}: {resp.text[:300]}"
+            return None
 
         self._pending_prompt[session_id] = prompt.strip()
-        self._stream_events(base, session_id, on_event)
+        self._stream_events(base, session_id, on_event, on_connected=send_prompt)
 
     def _run_command(self, system: dict, session_id: str, prompt: str,
                      command: tuple[str, str, str], provider_id: str, on_event) -> None:
@@ -363,6 +367,21 @@ class OpencodeHarness(HarnessPort):
                     return RunEvent("run_interrupted")
                 return RunEvent("run_finished")
             return None
+
+        if etype == "session.error":
+            # Falha da sessão fora de uma mensagem do assistente (ex.: "Model not found" antes de
+            # chamar o provedor). Logo depois vem o "idle", que sem isto virava um run_finished
+            # mudo: o editor não via erro nenhum.
+            if session_id in self._aborting:
+                return RunEvent("run_interrupted")
+            error = props.get("error") or {}
+            if not isinstance(error, dict):
+                error = {}
+            data = error.get("data") or {}
+            message = data.get("message") if isinstance(data, dict) else None
+            # a segunda emissão do opencode traz o stack trace: só a primeira linha interessa
+            lines = str(message or error.get("name") or "").strip().splitlines()
+            return RunEvent("run_error", text=lines[0] if lines else "erro desconhecido do agente")
 
         if etype == "session.diff":
             diff = props.get("diff") or []

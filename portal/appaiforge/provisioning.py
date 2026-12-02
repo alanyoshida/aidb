@@ -380,8 +380,18 @@ def write_opencode_config(system: System, config_dir: str, manifest: list[dict])
             base_url = provider["base_url"] if provider else None
             if not base_url and provider_id == "zhipuai":
                 base_url = get_settings().glm_base_url
+        block: dict = {}
         if base_url:
-            config["provider"] = {provider_id: {"options": {"baseURL": base_url}}}
+            block["options"] = {"baseURL": base_url}
+        # O opencode só aceita modelos do catálogo embutido dele (models.dev), que não se
+        # atualiza aqui porque o proxy de saída bloqueia o models.opencode.ai. A lista do portal
+        # vem da API ao vivo do provedor e tem modelos novos que esse catálogo não conhece:
+        # sem declará-lo, o agente recusava o prompt com "Model not found". Para um modelo
+        # que o catálogo já conhece, a entrada vazia só se soma aos dados dele.
+        if system.model:
+            block["models"] = {system.model: {}}
+        if block:
+            config["provider"] = {provider_id: block}
     os.makedirs(config_dir, exist_ok=True)
     with open(os.path.join(config_dir, "opencode.json"), "w") as f:
         json.dump(config, f, indent=2)
