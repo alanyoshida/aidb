@@ -11,6 +11,25 @@ import pytest
 
 os.environ.setdefault("APPAIFORGE_SECRET_KEY", "test-secret-key")
 
+_PARALLEL_DIRS = ("tests/unit", "tests/bdd")
+
+
+def pytest_xdist_auto_num_workers(config):
+    """Quantos processos o `-n auto` do `addopts` (pyproject.toml) abre.
+
+    Só distribui quando cada caminho pedido é uma pasta dentro de `tests/unit` ou `tests/bdd`: aí cada
+    processo sobe o seu Postgres e os testes não disputam nada. Nos outros casos devolve 0 e a
+    rodada é em série: integração e E2E criam containers, Pods e stacks com nomes fixos; a suíte
+    inteira (sem caminho) inclui essas pastas; e um arquivo ou teste avulso não compensa subir um
+    Postgres por núcleo. `-n <número>` na linha de comando continua valendo por cima disso."""
+    root = config.rootpath
+    allowed = [root / d for d in _PARALLEL_DIRS]
+    for arg in config.args:
+        path = (config.invocation_params.dir / arg.split("::", 1)[0]).resolve()
+        if not path.is_dir() or not any(path == a or a in path.parents for a in allowed):
+            return 0
+    return None  # segue a contagem padrão do xdist (núcleos, ou PYTEST_XDIST_AUTO_NUM_WORKERS)
+
 
 # Durabilidade não importa num banco descartável: sem fsync, cada commit dos testes e a limpeza
 # entre eles ficam bem mais baratos.

@@ -55,6 +55,8 @@ packages = ["appaiforge"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# Paralelo por padrão; `pytest_xdist_auto_num_workers` em tests/conftest.py decide quando cai para série.
+addopts = ["-n", "auto"]
 pythonpath = ["../base-image"]
 markers = [
     "e2e: testes end-to-end pelo browser (stack de teste via Traefik)",
