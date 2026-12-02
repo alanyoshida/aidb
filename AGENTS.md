@@ -28,8 +28,7 @@ docker compose -f deploy/docker-compose.yml build portal && docker compose -f de
 
 # Testes (a partir de portal/)
 uv sync
-uv run pytest tests/unit          # rápidos, sem Docker
-uv run pytest tests/bdd           # cenários Gherkin das specs
+uv run pytest tests/unit tests/bdd   # unitários + Gherkin das specs, em paralelo por padrão (~1,5 min)
 uv run pytest tests/integration   # Docker real + Postgres efêmero
 uv run pytest tests/e2e           # Playwright contra o stack E2E
 

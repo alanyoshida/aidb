@@ -1,8 +1,8 @@
 """Conftest global dos testes do portal.
 
 Banco de testes: cada sessão sobe um Postgres efêmero via testcontainers
-uma única vez e aponta APPAIFORGE_DATABASE_URL para ele (schema limpo por teste
-de integração/BDD via drop/create de tabelas).
+uma única vez e aponta APPAIFORGE_DATABASE_URL para ele (tabelas esvaziadas a cada teste pelo
+fixture `clean_db`).
 """
 
 import os
@@ -11,12 +11,44 @@ import pytest
 
 os.environ.setdefault("APPAIFORGE_SECRET_KEY", "test-secret-key")
 
+_PARALLEL_DIRS = ("tests/unit", "tests/bdd")
+
+
+def pytest_xdist_auto_num_workers(config):
+    """Quantos processos o `-n auto` do `addopts` (pyproject.toml) abre.
+
+    Só distribui quando cada caminho pedido é uma pasta dentro de `tests/unit` ou `tests/bdd`: aí cada
+    processo sobe o seu Postgres e os testes não disputam nada. Nos outros casos devolve 0 e a
+    rodada é em série: integração e E2E criam containers, Pods e stacks com nomes fixos; a suíte
+    inteira (sem caminho) inclui essas pastas; e um arquivo ou teste avulso não compensa subir um
+    Postgres por núcleo. `-n <número>` na linha de comando continua valendo por cima disso."""
+    root = config.rootpath
+    allowed = [root / d for d in _PARALLEL_DIRS]
+    for arg in config.args:
+        path = (config.invocation_params.dir / arg.split("::", 1)[0]).resolve()
+        if not path.is_dir() or not any(path == a or a in path.parents for a in allowed):
+            return 0
+    return None  # segue a contagem padrão do xdist (núcleos, ou PYTEST_XDIST_AUTO_NUM_WORKERS)
+
+
+# Durabilidade não importa num banco descartável: sem fsync, cada commit dos testes e a limpeza
+# entre eles ficam bem mais baratos.
+_PG_COMMAND = "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+
+# Threads daemon que o portal dispara fora do request e que tocam o banco. Uma que sobra de um teste
+# consultava as tabelas depois de o teste seguinte apagá-las (`relation "agent_runs" does not exist`
+# em PytestUnhandledThreadExceptionWarning) e poderia gravar no banco do teste seguinte.
+_BACKGROUND_THREAD_PREFIXES = (
+    "agent-", "provision-", "refresh-provider-", "refresh-conn-", "refresh-httpsproxy-", "deploy-hook-",
+)
+_BACKGROUND_THREAD_WAIT = 10.0
+
 
 @pytest.fixture(scope="session")
 def database_url():
     from testcontainers.community.postgres import PostgresContainer
 
-    container = PostgresContainer("postgres:16-alpine")
+    container = PostgresContainer("postgres:16-alpine").with_command(_PG_COMMAND)
     with container as pg:
         url = pg.get_connection_url(driver="psycopg")
         os.environ["APPAIFORGE_DATABASE_URL"] = url
@@ -30,19 +62,56 @@ def database_url():
     os.environ.pop("APPAIFORGE_DATABASE_URL", None)
 
 
+def _wait_background_threads() -> None:
+    """Espera as threads de fundo que o teste anterior deixou rodando, até um limite comum."""
+    import threading
+    import time
+
+    deadline = time.monotonic() + _BACKGROUND_THREAD_WAIT
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.name.startswith(_BACKGROUND_THREAD_PREFIXES):
+            thread.join(max(0.0, deadline - time.monotonic()))
+
+
 @pytest.fixture()
 def clean_db(database_url):
-    """Recria o schema (drop+create) para isolamento entre testes."""
+    """Banco vazio para cada teste.
+
+    O schema é criado uma vez por processo e, a cada teste, as linhas são apagadas com um `DELETE`
+    por tabela, na ordem inversa das chaves estrangeiras, numa transação só. Com as tabelas pequenas
+    dos testes isso custa ~12 ms, contra ~150 ms de um `TRUNCATE` das 29 tabelas e ~480 ms do
+    `drop_all` + `create_all` de antes. O schema não tem sequências hoje; se ganhar alguma, ela é
+    reiniciada aqui também.
+
+    Se as tabelas do banco não batem com as do modelo (por exemplo depois de
+    `test_migration_db_catalog`, que derruba o schema `public` e roda o Alembic), o schema é
+    recriado do zero (`DROP SCHEMA public CASCADE`, que leva junto tabelas fora do modelo, como a
+    `alembic_version`)."""
+    from sqlalchemy import text
+
     from appaiforge.db import get_engine, reset_engine
+    from appaiforge.installation import reset_cache
     from appaiforge.models import Base
 
-    from appaiforge.installation import reset_cache
-
+    _wait_background_threads()
     reset_engine()
     reset_cache()
     engine = get_engine()
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    tables = Base.metadata.sorted_tables
+    with engine.begin() as cx:
+        existing = set(cx.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).scalars())
+        if existing == {t.name for t in tables}:
+            for table in reversed(tables):
+                cx.execute(table.delete())
+            quote = engine.dialect.identifier_preparer.quote
+            for seq in cx.execute(text("SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'")).scalars():
+                cx.execute(text(f"ALTER SEQUENCE {quote(seq)} RESTART"))
+            existing = None
+    if existing is not None:
+        with engine.begin() as cx:
+            cx.execute(text("DROP SCHEMA public CASCADE"))
+            cx.execute(text("CREATE SCHEMA public"))
+        Base.metadata.create_all(engine)
     yield
 
 
