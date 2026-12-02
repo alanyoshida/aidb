@@ -217,6 +217,13 @@ class KubernetesProvisioningDriver:
         # deles em CrashLoopBackOff) é responsabilidade do kubelet via `restartPolicy`, não desta
         # reconciliação.
 
+    # Gateway de saída para segredos externos ainda não existe neste driver (change
+    # gateway-de-segredos-externos, D13): a ativação é recusada antes de chegar aqui.
+    supports_api_gateway = False
+
+    def refresh_api_gateway(self, system: System) -> None:
+        log.warning("gateway de saída não suportado no driver Kubernetes; nada a fazer para %s", system.slug)
+
     def refresh_https_allowlist(self, system: System) -> None:
         """**Limitação conhecida** (design.md, D5-adjacente — achado durante a implementação):
         no driver Docker, isto recria só o sidecar do proxy, sem afetar o container do agente. No

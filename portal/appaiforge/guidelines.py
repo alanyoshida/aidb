@@ -138,6 +138,14 @@ TEMPLATE_FILES = ["identity.py", "sqlgate.py", "dbgate.py"]
 TEMPLATES_PACKAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_template")
 
 
+def _agents_md(system: System) -> str:
+    """Guidelines do admin + a seção gerada com as APIs externas ativas do sistema (change
+    gateway-de-segredos-externos, D12) — nunca o valor dos segredos."""
+    from .services.external_secrets import agents_md_section
+
+    return current_content() + agents_md_section(system.id)
+
+
 def materialize(system: System) -> str:
     """Escreve AGENTS.md e os módulos canônicos (portal_templates/) no workspace.
 
@@ -152,7 +160,7 @@ def materialize(system: System) -> str:
     if get_settings().provisioning_driver == "kubernetes":
         from .drivers.kubernetes_driver import write_workspace_files
 
-        content = current_content().encode("utf-8")
+        content = _agents_md(system).encode("utf-8")
         files = {"AGENTS.md": content}
         for name in TEMPLATE_FILES:
             with open(os.path.join(TEMPLATES_PACKAGE_DIR, name), "rb") as f:
@@ -164,7 +172,7 @@ def materialize(system: System) -> str:
     os.makedirs(system_dir, exist_ok=True)
     path = os.path.join(system_dir, "AGENTS.md")
     with open(path, "w") as f:
-        f.write(current_content())
+        f.write(_agents_md(system))
 
     templates_dir = os.path.join(system_dir, "portal_templates")
     os.makedirs(templates_dir, exist_ok=True)

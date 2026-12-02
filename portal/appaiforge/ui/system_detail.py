@@ -131,12 +131,12 @@ def register() -> None:
 SECTION_DESCRIPTIONS: dict[str, str] = {
     "chat": "Converse com o agente para gerar e alterar a app deste sistema.",
     "editor": "Veja os arquivos do workspace do sistema e o que o agente gerou.",
-    "conn": "Bancos de dados autorizados para este sistema e o modo de acesso de cada um.",
+    "conn": "Bancos de dados e APIs externas autorizados para este sistema.",
     "net": "Destinos externos que o agente e a app deste sistema podem acessar.",
     "ckpt": "Versões do código geradas a cada execução; restaure uma para voltar no tempo.",
     "repo": "Vínculo do sistema com um repositório git remoto e envio das alterações.",
     "cfg": "Capa, nome, provedor de LLM, rede de saída e ciclo de vida do sistema.",
-    "audit": "Comandos SQL bloqueados ou aprovados, alterações registradas e uso de tokens deste sistema.",
+    "audit": "Comandos SQL bloqueados ou aprovados, alterações registradas, chamadas a APIs externas e uso de tokens.",
     "deploy": "Versões do repositório GitLab implantadas neste sistema.",
 }
 
@@ -156,8 +156,11 @@ def _agent_sections(system, user, name_label, breadcrumb_label, provider_label) 
         render_chat(system, user, initial_session_id, initial_debug_on)
 
     def audit_section() -> None:
+        from .external_apis_system import render_external_api_calls
+
         _render_gate_history(system)
         _render_management_audit(system)
+        render_external_api_calls(system)
         _render_usage(system)
 
     return [
@@ -185,8 +188,15 @@ def _deploy_only_sections(system, user, name_label, breadcrumb_label) -> list[tu
         ("net", "Domínios", "public", "tab-domains", lambda: _render_network(system, user)),
         ("cfg", "Configurações", "settings", None,
          lambda: _render_configuration(system, user, name_label, breadcrumb_label, None)),
-        ("audit", "Auditoria", "shield", None, lambda: _render_management_audit(system)),
+        ("audit", "Auditoria", "shield", None, lambda: _deploy_only_audit(system)),
     ]
+
+
+def _deploy_only_audit(system) -> None:
+    from .external_apis_system import render_external_api_calls
+
+    _render_management_audit(system)
+    render_external_api_calls(system)
 
 
 def _render_configuration(system, user, name_label, breadcrumb_label, provider_label) -> None:
@@ -601,6 +611,10 @@ def _render_connections(system, user) -> None:
                             )
 
     refresh_conns()
+
+    from .external_apis_system import render_external_apis
+
+    render_external_apis(system, user)
 
 
 def _render_network(system, user) -> None:

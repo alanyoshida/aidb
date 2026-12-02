@@ -142,6 +142,7 @@ ADMIN_PAGES: list[tuple[str, str, str]] = [
     ("users", "Usuários", "people"),
     ("groups", "Grupos", "group"),
     ("keys", "Provedores de LLM", "vpn_key"),
+    ("secrets", "Segredos externos", "vpn_lock"),
     ("audit", "Auditoria de gestão", "history"),
     ("guidelines", "Guidelines", "description"),
     ("brand", "Marca", "palette"),

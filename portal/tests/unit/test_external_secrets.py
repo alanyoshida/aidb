@@ -1,0 +1,620 @@
+"""Segredos externos: catálogo, validação, autorização, ativação, avisos, auditoria, o que o
+provisionamento entrega e o registro de chamadas (change gateway-de-segredos-externos, tasks 1.1,
+2.1, 2.2, 3.1-3.4, 5.1, 5.2 e 5.4)."""
+
+import json
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from appaiforge import auth
+from appaiforge.config import get_settings
+from appaiforge.db import session_scope
+from appaiforge.models import (
+    ExecutionMode,
+    ExternalApiCall,
+    ExternalSecret,
+    ExternalSecretGrant,
+    ManagementAudit,
+    System,
+    UserType,
+)
+from appaiforge.services import external_secrets as es
+from appaiforge.services.systems import NotPermitted, create_system
+
+VALOR = "sk-teste-valor-super-secreto-123"
+
+
+@pytest.fixture()
+def refreshes(monkeypatch):
+    calls = {"systems": [], "gateways": []}
+    monkeypatch.setattr(es, "_refresh_systems", lambda ids: calls["systems"].append(list(ids)))
+    monkeypatch.setattr(es, "refresh_gateways", lambda ids: calls["gateways"].append(list(ids)))
+    return calls
+
+
+@pytest.fixture()
+def ctx(clean_db, refreshes):
+    admin = auth.create_user("adm@seg.local", "pw", UserType.admin.value)
+    owner = auth.create_user("dono@seg.local", "pw", UserType.editor.value)
+    other = auth.create_user("outro@seg.local", "pw", UserType.editor.value)
+    x = create_system(owner, "Sistema X", "seg-x")
+    y = create_system(other, "Sistema Y", "seg-y")
+    for sys_ in (x, y):
+        _set_mode(sys_, ExecutionMode.sandboxed)
+    return {"admin": admin, "owner": owner, "other": other, "x": x, "y": y, "refreshes": refreshes}
+
+
+def _set_mode(system, mode) -> None:
+    with session_scope() as s:
+        s.get(System, system.id).execution_mode = mode
+    system.execution_mode = mode
+
+
+def _secret(ctx, name="OpenAI", url="https://api.openai.com", **kw) -> str:
+    return es.create_secret(name, url, "Authorization", VALOR, header_prefix="Bearer ",
+                            description="LLM", actor=ctx["admin"], **kw)["id"]
+
+
+def _grant(ctx, secret_id, system, rpm=60) -> str:
+    return es.grant_secret(secret_id, system.id, rpm, actor=ctx["admin"])["grant_id"]
+
+
+def _audit_details() -> list[tuple[str, dict]]:
+    with session_scope() as s:
+        return [(a.action, a.details) for a in s.execute(select(ManagementAudit)).scalars()]
+
+
+# --- 1.1 modelo ----------------------------------------------------------------------------------
+
+def test_indice_recusa_dois_alias_ativos_iguais_no_mesmo_sistema(ctx):
+    from sqlalchemy.exc import IntegrityError
+
+    a, b = _secret(ctx, "A"), _secret(ctx, "B")
+    with pytest.raises(IntegrityError):
+        with session_scope() as s:
+            for sid in (a, b):
+                s.add(ExternalSecretGrant(secret_id=sid, system_id=ctx["x"].id, max_rpm=10, active=True,
+                                          alias="api", alias_key="API"))
+
+
+# --- 2.1 catálogo --------------------------------------------------------------------------------
+
+def test_admin_cadastra_e_valor_fica_cifrado(ctx):
+    sid = _secret(ctx)
+    with session_scope() as s:
+        row = s.get(ExternalSecret, sid)
+        assert row.value_encrypted != VALOR and VALOR not in row.value_encrypted
+    listed = es.list_secrets(ctx["admin"])
+    assert listed[0]["name"] == "OpenAI" and listed[0]["base_url"] == "https://api.openai.com"
+    assert VALOR not in json.dumps(listed)
+
+
+def test_nome_duplicado_recusado(ctx):
+    _secret(ctx)
+    with pytest.raises(es.SecretExists):
+        _secret(ctx)
+
+
+@pytest.mark.parametrize("who", ["owner", "other"])
+def test_quem_nao_e_admin_nao_gere(ctx, who):
+    with pytest.raises(NotPermitted):
+        es.create_secret("X", "https://api.x.com", "Authorization", VALOR, actor=ctx[who])
+    with pytest.raises(NotPermitted):
+        es.list_secrets(ctx[who])
+
+
+def test_db_manager_que_nao_e_admin_nao_gere(ctx):
+    dba = auth.create_user("dba@seg.local", "pw", UserType.editor.value)
+    dba.db_manager = True
+    with pytest.raises(NotPermitted):
+        es.create_secret("X", "https://api.x.com", "Authorization", VALOR, actor=dba)
+
+
+def test_valor_fora_da_auditoria_e_detalhes_sobrevivem_ao_saneador(ctx):
+    sid = _secret(ctx)
+    es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
+                     header_prefix="Bearer ", value="novo-valor-secreto-456", actor=ctx["admin"])
+    entries = [(a, d) for a, d in _audit_details() if a.startswith("external_secret.")]
+    assert [a for a, _ in entries] == ["external_secret.create", "external_secret.rotate"]
+    for _, details in entries:
+        assert details["nome"] == "OpenAI" and details["destino"] == "https://api.openai.com"
+        assert VALOR not in json.dumps(details) and "novo-valor" not in json.dumps(details)
+
+
+def test_edicao_sem_valor_mantem_o_atual_e_troca_alcanca_os_sistemas(ctx):
+    sid = _secret(ctx)
+    gid = _grant(ctx, sid, ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    ctx["refreshes"]["gateways"].clear()
+    es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
+                     header_prefix="Bearer ", description="outra descrição", value="", actor=ctx["admin"])
+    assert es.gateway_routes(ctx["x"].id)[0]["header_value"] == "Bearer " + VALOR
+    assert ctx["refreshes"]["gateways"] == []  # só a descrição mudou: nada a reaplicar
+    es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
+                     header_prefix="Bearer ", value="valor-trocado-789", actor=ctx["admin"])
+    assert es.gateway_routes(ctx["x"].id)[0]["header_value"] == "Bearer valor-trocado-789"
+    assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
+
+
+def test_exclusao_encerra_uso_avisa_dono_e_recria_o_sistema(ctx):
+    sid = _secret(ctx)
+    gid = _grant(ctx, sid, ctx["x"])
+    _grant(ctx, sid, ctx["y"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    assert [u["slug"] for u in es.systems_using(sid)] == ["seg-x", "seg-y"]
+    ctx["refreshes"]["systems"].clear()
+    es.delete_secret(sid, actor=ctx["admin"])
+    assert es.list_secrets(ctx["admin"]) == []
+    assert es.gateway_routes(ctx["x"].id) == []
+    assert ctx["refreshes"]["systems"] == [[ctx["x"].id]]  # só quem tinha ativo
+    notices = es.list_notices(ctx["x"].id)
+    assert notices[0]["kind"] == "deleted" and notices[0]["alias"] == "openai"
+    assert es.list_notices(ctx["y"].id) == []
+
+
+# --- 2.2 validação -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url,ok", [
+    ("https://api.openai.com", "https://api.openai.com"),
+    ("https://api.openai.com/", "https://api.openai.com"),
+    ("https://api.exemplo.com:8443/v1/", "https://api.exemplo.com:8443/v1"),
+    ("https://api.exemplo.com:443/v1", "https://api.exemplo.com/v1"),
+])
+def test_destino_valido_e_normalizado(url, ok):
+    assert es.validate_base_url(url, allow_private=False) == ok
+
+
+@pytest.mark.parametrize("url", [
+    "http://api.exemplo.com",               # sem TLS
+    "https://usuario:senha@api.exemplo.com",  # credencial embutida
+    "https://api.exemplo.com?x=1",          # query
+    "https://127.0.0.1",
+    "https://10.0.0.5",
+    "https://192.168.1.10",
+    "https://169.254.169.254",
+    "https://[::1]",
+    "https://[fd00::1]",
+    "https://localhost",
+    "https://app.localhost",
+    "https://metadata.google.internal",
+    "https://postgres",                     # nome sem domínio: serviço da rede interna
+    "https://api.exemplo.com/../x",
+    "ftp://api.exemplo.com",
+    "",
+])
+def test_destino_recusado(url):
+    with pytest.raises(es.InvalidSecret):
+        es.validate_base_url(url, allow_private=False)
+
+
+def test_allow_private_aceita_rede_privada_e_nome_sem_dominio_mas_nunca_loopback():
+    assert es.validate_base_url("https://api-echo:8443", allow_private=True) == "https://api-echo:8443"
+    assert es.validate_base_url("https://10.0.0.5", allow_private=True) == "https://10.0.0.5"
+    for url in ("https://127.0.0.1", "https://169.254.169.254", "https://localhost"):
+        with pytest.raises(es.InvalidSecret):
+            es.validate_base_url(url, allow_private=True)
+
+
+@pytest.mark.parametrize("name", ["Authorization", "X-Api-Key", "api-key"])
+def test_cabecalho_valido(name):
+    assert es.validate_header_name(name) == name
+
+
+@pytest.mark.parametrize("name", ["", "Com Espaço", "Host", "Content-Length", "Transfer-Encoding", "x\r\ny"])
+def test_cabecalho_invalido(name):
+    with pytest.raises(es.InvalidSecret):
+        es.validate_header_name(name)
+
+
+def test_valor_e_prefixo_numa_linha_so(ctx):
+    for value in ("", "   ", "a\nb"):
+        with pytest.raises(es.InvalidSecret):
+            es.create_secret("X", "https://api.x.com", "Authorization", value, actor=ctx["admin"])
+    with pytest.raises(es.InvalidSecret):
+        es.create_secret("X", "https://api.x.com", "Authorization", VALOR, header_prefix="Bearer\r\n",
+                         actor=ctx["admin"])
+
+
+# --- 3.1 autorização -----------------------------------------------------------------------------
+
+def test_autorizacao_nasce_inativa_e_duplicada_e_recusada(ctx):
+    sid = _secret(ctx)
+    gid = _grant(ctx, sid, ctx["x"], rpm=30)
+    view = es.list_system_secrets(ctx["x"].id)
+    assert view == [{"grant_id": gid, "name": "OpenAI", "description": "LLM", "base_url": "https://api.openai.com",
+                     "max_rpm": 30, "active": False, "alias": None, "env": None}]
+    with pytest.raises(es.GrantExists):
+        _grant(ctx, sid, ctx["x"])
+
+
+def test_mesmo_segredo_em_dois_sistemas_independentes(ctx):
+    sid = _secret(ctx)
+    _grant(ctx, sid, ctx["x"], rpm=10)
+    _grant(ctx, sid, ctx["y"], rpm=20)
+    assert es.list_system_secrets(ctx["x"].id)[0]["max_rpm"] == 10
+    assert es.list_system_secrets(ctx["y"].id)[0]["max_rpm"] == 20
+
+
+@pytest.mark.parametrize("rpm", [0, -1, 10_000, "abc"])
+def test_limite_fora_da_faixa(ctx, rpm):
+    sid = _secret(ctx)
+    with pytest.raises(es.InvalidLimit):
+        es.grant_secret(sid, ctx["x"].id, rpm, actor=ctx["admin"])
+
+
+def test_so_admin_autoriza(ctx):
+    sid = _secret(ctx)
+    with pytest.raises(NotPermitted):
+        es.grant_secret(sid, ctx["x"].id, 10, actor=ctx["owner"])
+
+
+# --- 3.2 ativação --------------------------------------------------------------------------------
+
+def test_dono_ativa_e_app_recebe_so_o_endereco_local(ctx):
+    sid = _secret(ctx)
+    gid = _grant(ctx, sid, ctx["x"])
+    result = es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    assert result == {"alias": "openai", "env": "EXTERNAL_API_OPENAI"}
+    assert es.app_env(ctx["x"].id) == {"EXTERNAL_API_OPENAI": "http://127.0.0.1:15600/openai"}
+    assert VALOR not in json.dumps(es.app_env(ctx["x"].id))
+    assert ctx["refreshes"]["systems"] == [[ctx["x"].id]]
+
+
+def test_alias_que_gera_a_mesma_variavel_e_recusado(ctx):
+    a, b = _secret(ctx, "A"), _secret(ctx, "B")
+    ga, gb = _grant(ctx, a, ctx["x"]), _grant(ctx, b, ctx["x"])
+    es.activate(ctx["x"], ga, "minha-api", actor=ctx["owner"])
+    with pytest.raises(es.AliasTaken):
+        es.activate(ctx["x"], gb, "minha_api", actor=ctx["owner"])
+
+
+@pytest.mark.parametrize("alias", ["", "com espaço", "-comeca-com-hifen", "x" * 121])
+def test_alias_invalido(ctx, alias):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    with pytest.raises(es.InvalidAlias):
+        es.activate(ctx["x"], gid, alias, actor=ctx["owner"])
+
+
+def test_desativar_tira_a_variavel_da_app(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.deactivate(ctx["x"], gid, actor=ctx["owner"])
+    assert es.app_env(ctx["x"].id) == {}
+    assert es.list_system_secrets(ctx["x"].id)[0]["active"] is False
+
+
+def test_usuario_so_de_grupo_nao_ativa(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    with pytest.raises(NotPermitted):
+        es.activate(ctx["x"], gid, "openai", actor=ctx["other"])
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.reduced, ExecutionMode.legacy])
+def test_sistema_sem_confinamento_de_rede_nao_ativa(ctx, mode):
+    _set_mode(ctx["x"], mode)
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    with pytest.raises(es.NotIsolated):
+        es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+
+
+def test_sistema_so_implantacao_ativa_mesmo_sem_sandboxed(ctx):
+    with session_scope() as s:
+        row = s.get(System, ctx["x"].id)
+        row.kind, row.execution_mode = "deploy_only", ExecutionMode.reduced
+    ctx["x"].kind, ctx["x"].execution_mode = "deploy_only", ExecutionMode.reduced
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    assert es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])["env"] == "EXTERNAL_API_OPENAI"
+
+
+def test_driver_sem_suporte_recusa(ctx, monkeypatch):
+    class SemGateway:
+        supports_api_gateway = False
+
+    monkeypatch.setattr("appaiforge.drivers.get_driver", lambda: SemGateway())
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    with pytest.raises(es.GatewayUnsupported):
+        es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+
+
+def test_driver_kubernetes_declara_sem_suporte():
+    from appaiforge.drivers.docker_driver import DockerProvisioningDriver
+    from appaiforge.drivers.kubernetes_driver import KubernetesProvisioningDriver
+
+    assert DockerProvisioningDriver.supports_api_gateway is True
+    assert KubernetesProvisioningDriver.supports_api_gateway is False
+
+
+# --- 3.3 revogação, limite e avisos --------------------------------------------------------------
+
+def test_revogacao_reaplica_so_o_gateway_e_avisa(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.revoke_grant(gid, actor=ctx["admin"])
+    assert es.gateway_routes(ctx["x"].id) == []
+    assert es.list_system_secrets(ctx["x"].id) == []
+    assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
+    notice = es.list_notices(ctx["x"].id)[0]
+    assert notice["kind"] == "revoked" and notice["secret_name"] == "OpenAI"
+    es.dismiss_notice(ctx["x"], notice["id"], actor=ctx["owner"])
+    assert es.list_notices(ctx["x"].id) == []
+
+
+def test_revogar_inativa_nao_avisa(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.revoke_grant(gid, actor=ctx["admin"])
+    assert es.list_notices(ctx["x"].id) == [] and ctx["refreshes"]["gateways"] == []
+
+
+def test_reducao_de_limite_vale_na_hora_e_avisa(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=60)
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.set_limit(gid, 10, actor=ctx["admin"])
+    assert es.gateway_routes(ctx["x"].id)[0]["max_rpm"] == 10
+    assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
+    assert es.list_notices(ctx["x"].id)[0]["kind"] == "limit_lowered"
+    es.set_limit(gid, 30, actor=ctx["admin"])  # aumento: reaplica, sem novo aviso
+    assert len(es.list_notices(ctx["x"].id)) == 1
+
+
+def test_outro_dono_nao_dispensa_aviso(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.revoke_grant(gid, actor=ctx["admin"])
+    nid = es.list_notices(ctx["x"].id)[0]["id"]
+    with pytest.raises(NotPermitted):
+        es.dismiss_notice(ctx["x"], nid, actor=ctx["other"])
+
+
+# --- o que o provisionamento lê (gateway e agente) -------------------------------------------------
+
+def test_rotas_do_gateway_trazem_cabecalho_montado_e_contexto_do_agente_nao(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42)
+    es.activate(ctx["x"], gid, "OpenAI", actor=ctx["owner"])
+    assert es.gateway_routes(ctx["x"].id) == [{
+        "alias": "openai", "secret_name": "OpenAI", "base_url": "https://api.openai.com",
+        "header_name": "Authorization", "header_value": "Bearer " + VALOR, "max_rpm": 42,
+    }]
+    context = es.agent_context(ctx["x"].id)
+    assert context == [{"alias": "OpenAI", "env": "EXTERNAL_API_OPENAI", "base_url": "https://api.openai.com",
+                        "description": "LLM"}]
+    section = es.agents_md_section(ctx["x"].id)
+    assert "EXTERNAL_API_OPENAI" in section and VALOR not in section
+    assert es.agents_md_section(ctx["y"].id) == ""
+
+
+def test_guidelines_materializadas_trazem_a_secao(ctx, tmp_path, monkeypatch):
+    from appaiforge import guidelines
+
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    monkeypatch.setenv("APPAIFORGE_WORKSPACES_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        path = guidelines.materialize(ctx["x"])
+    finally:
+        get_settings.cache_clear()
+    content = open(path).read()
+    assert "## APIs externas deste sistema" in content and "EXTERNAL_API_OPENAI" in content
+    assert VALOR not in content
+
+
+# --- 5.1 / 5.2 provisionamento (Docker falso) ----------------------------------------------------
+
+def _provision_with_fake_docker(system, tmp_path, monkeypatch) -> list[dict]:
+    import docker
+
+    class FakeContainer:
+        id = "fake-id"
+
+    calls: list[dict] = []
+
+    class FakeContainers:
+        def get(self, name):
+            raise docker.errors.NotFound("not found")
+
+        def run(self, **kwargs):
+            calls.append(kwargs)
+            return FakeContainer()
+
+    class FakeNetworks:
+        def get(self, name):
+            raise docker.errors.NotFound("not found")
+
+        def create(self, name, driver=None):
+            pass
+
+    class FakeClient:
+        containers = FakeContainers()
+        networks = FakeNetworks()
+
+    monkeypatch.setattr("appaiforge.provisioning._docker", lambda: FakeClient())
+    monkeypatch.setattr("appaiforge.provisioning.set_container", lambda *a: None)
+    monkeypatch.setenv("APPAIFORGE_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    monkeypatch.setenv("APPAIFORGE_HOST_WORKSPACES_DIR", str(tmp_path / "host-workspaces"))
+    monkeypatch.setenv("APPAIFORGE_CONFIGS_DIR", str(tmp_path / "configs"))
+    monkeypatch.setenv("APPAIFORGE_HOST_CONFIG_DIR", str(tmp_path / "host-configs"))
+    get_settings.cache_clear()
+    try:
+        from appaiforge.provisioning import provision_system
+
+        provision_system(system)
+    finally:
+        get_settings.cache_clear()
+    return calls
+
+
+def test_sem_api_ativa_nao_sobe_gateway_nem_variavel(ctx, tmp_path, monkeypatch):
+    from appaiforge.provisioning import apigateway_sidecar_name
+
+    calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
+    assert not any(c.get("name") == apigateway_sidecar_name("seg-x") for c in calls)
+    system_call = next(c for c in calls if c.get("name") == "appaiforge-sys-seg-x")
+    assert not any(k.startswith("EXTERNAL_API_") for k in system_call["environment"])
+    assert system_call["environment"]["NO_PROXY"] == ""  # sistemas sem API externa ficam como antes
+
+
+def test_com_api_ativa_sobe_gateway_com_o_segredo_e_o_sistema_sem_ele(ctx, tmp_path, monkeypatch):
+    from appaiforge.provisioning import apigateway_sidecar_name
+
+    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42)
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
+
+    system_call = next(c for c in calls if c.get("name") == "appaiforge-sys-seg-x")
+    assert system_call["environment"]["EXTERNAL_API_OPENAI"] == "http://127.0.0.1:15600/openai"
+    # a chamada ao gateway (loopback) não pode ir pelo proxy de saída
+    assert system_call["environment"]["NO_PROXY"] == "127.0.0.1,localhost"
+    assert VALOR not in json.dumps(system_call["environment"])
+
+    gw = next(c for c in calls if c.get("name") == apigateway_sidecar_name("seg-x"))
+    assert gw["command"] == ["python", "/opt/apigateway/sidecar.py"]
+    assert gw["network_mode"] == "container:fake-id"
+    assert gw["labels"]["appaiforge.role"] == "apigateway-sidecar"
+    routes = json.loads(gw["environment"]["GATEWAY_ROUTES"])
+    assert routes[0]["header_value"] == "Bearer " + VALOR and routes[0]["max_rpm"] == 42
+    assert gw["environment"]["INTERNET_ENABLED"] == "true"
+    assert gw["environment"]["LISTEN_PORT"] == "15600"
+
+    # a porta do gateway nunca entra nas portas liberadas ao agente (D3: "só a app")
+    profile = json.load(open(tmp_path / "configs" / "seg-x" / "agent-profile.json"))
+    assert es.API_GATEWAY_PORT not in profile["connect_tcp_ports"]
+    assert VALOR not in json.dumps(profile)
+    for path in (tmp_path / "configs" / "seg-x").iterdir():
+        assert VALOR not in path.read_text(errors="ignore"), path.name
+
+
+def test_internet_desligada_chega_ao_gateway(ctx, tmp_path, monkeypatch):
+    from appaiforge.provisioning import apigateway_sidecar_name
+
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).internet_enabled = False
+    ctx["x"].internet_enabled = False
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
+    gw = next(c for c in calls if c.get("name") == apigateway_sidecar_name("seg-x"))
+    assert gw["environment"]["INTERNET_ENABLED"] == "false"
+
+
+def test_toggle_de_internet_reaplica_o_gateway(ctx, monkeypatch):
+    from appaiforge.services import network_policy
+
+    monkeypatch.setattr(network_policy, "_refresh_sidecar_async", lambda sid: None)
+    network_policy.set_internet_enabled(ctx["x"].id, False)
+    assert ctx["refreshes"]["gateways"] == []  # sem API ativa, nada a fazer
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    network_policy.set_internet_enabled(ctx["x"].id, True)
+    assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
+
+
+def test_ca_adicional_vai_para_o_gateway(ctx, tmp_path, monkeypatch):
+    from appaiforge.provisioning import api_gateway_sidecar_env
+
+    ca = tmp_path / "ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nteste\n-----END CERTIFICATE-----\n")
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    monkeypatch.setenv("APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE", str(ca))
+    get_settings.cache_clear()
+    try:
+        env = api_gateway_sidecar_env(ctx["x"])
+    finally:
+        get_settings.cache_clear()
+    assert "BEGIN CERTIFICATE" in env["GATEWAY_EXTRA_CA_PEM"]
+
+
+# --- 5.4 registro das chamadas -------------------------------------------------------------------
+
+def test_registro_de_chamadas_saneia_e_corta(ctx):
+    n = es.record_calls(ctx["x"].id, [
+        {"alias": "openai", "secret_name": "OpenAI", "method": "post", "path": "/v1/chat?token=x",
+         "status": 200, "outcome": "ok", "request_bytes": 10, "response_bytes": 20, "duration_ms": 30},
+        {"alias": "openai", "method": "GET", "path": "/" + "a" * 500, "outcome": "inventado"},
+        "lixo",
+    ])
+    assert n == 2
+    calls = es.list_calls(ctx["x"].id)
+    by_outcome = {c["outcome"]: c for c in calls}
+    assert by_outcome["ok"]["path"] == "/v1/chat" and by_outcome["ok"]["method"] == "POST"
+    assert by_outcome["bad_request"]["status"] is None and len(by_outcome["bad_request"]["path"]) == 300
+
+
+def test_retencao_apaga_o_que_passou_do_prazo(ctx):
+    es.record_calls(ctx["x"].id, [{"alias": "a", "method": "GET", "path": "/", "outcome": "ok"}])
+    with session_scope() as s:
+        row = s.execute(select(ExternalApiCall)).scalar_one()
+        row.created_at = row.created_at - timedelta(days=40)
+    es.record_calls(ctx["x"].id, [{"alias": "a", "method": "GET", "path": "/novo", "outcome": "ok"}])
+    assert es.purge_old_calls(30) == 1
+    assert [c["path"] for c in es.list_calls(ctx["x"].id)] == ["/novo"]
+
+
+@pytest.fixture()
+def client(ctx, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from appaiforge.api_gateway_routes import router
+
+    monkeypatch.setenv("APPAIFORGE_API_GATEWAY_SERVICE_TOKEN", "token-de-teste")
+    get_settings.cache_clear()
+    app = FastAPI()
+    app.include_router(router)
+    yield TestClient(app)
+    get_settings.cache_clear()
+
+
+def test_rota_interna_exige_token(client, ctx):
+    url = "/internal/api-gateway/calls"
+    body = {"system_id": ctx["x"].id, "calls": [{"alias": "a", "method": "GET", "path": "/", "outcome": "ok"}]}
+    assert client.post(url, json=body).status_code == 401
+    assert client.post(url, json=body, headers={"x-aidb-apigw-token": "errado"}).status_code == 401
+    r = client.post(url, json=body, headers={"x-aidb-apigw-token": "token-de-teste"})
+    assert r.status_code == 200 and r.json() == {"recorded": 1}
+    assert client.post(url, content=b"nao-json", headers={"x-aidb-apigw-token": "token-de-teste"}).status_code == 400
+
+
+# --- 5.3 reconciliação ---------------------------------------------------------------------------
+
+def _reconcile_apigw(ctx, monkeypatch, *, active: bool, present: bool):
+    import docker
+
+    from appaiforge.drivers import docker_driver
+    from appaiforge.provisioning import apigateway_sidecar_name
+
+    created, revived = [], []
+
+    class FakeContainers:
+        def get(self, name):
+            if present and name == apigateway_sidecar_name("seg-x"):
+                return type("C", (), {"name": name, "labels": {}, "status": "running"})()
+            raise docker.errors.NotFound(name)
+
+    class FakeClient:
+        containers = FakeContainers()
+
+    monkeypatch.setattr(docker_driver, "_docker", lambda: FakeClient())
+    monkeypatch.setattr(docker_driver, "_revive_sidecar", lambda *a: revived.append(a[0].name))
+    monkeypatch.setattr("appaiforge.services.external_secrets.has_active_apis", lambda sid: active)
+    driver = docker_driver.DockerProvisioningDriver()
+    monkeypatch.setattr(driver, "_provision_apigateway_sidecar", lambda system, cid: created.append((system.slug, cid)))
+    driver._reconcile_apigateway_sidecar(ctx["x"].id, "seg-x", "cid-1")
+    return created, revived
+
+
+def test_reconciliacao_recria_gateway_ausente(ctx, monkeypatch):
+    created, revived = _reconcile_apigw(ctx, monkeypatch, active=True, present=False)
+    assert created == [("seg-x", "cid-1")] and revived == []
+
+
+def test_reconciliacao_religa_gateway_presente_sem_recriar(ctx, monkeypatch):
+    created, revived = _reconcile_apigw(ctx, monkeypatch, active=True, present=True)
+    assert created == [] and revived == ["appaiforge-sys-seg-x-apigw"]
+
+
+def test_reconciliacao_ignora_sistema_sem_api_ativa(ctx, monkeypatch):
+    created, revived = _reconcile_apigw(ctx, monkeypatch, active=False, present=False)
+    assert created == [] and revived == []

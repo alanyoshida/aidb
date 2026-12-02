@@ -152,6 +152,11 @@ def set_internet_enabled(system_id: str, enabled: bool, author_id: str | None = 
         extra={"system_id": system_id, "author_id": author_id, "enabled": enabled},
     )
     _refresh_sidecar_async(system_id)
+    # o gateway de saída também respeita o toggle (change gateway-de-segredos-externos, D5)
+    from .external_secrets import has_active_apis, refresh_gateways
+
+    if has_active_apis(system_id):
+        refresh_gateways([system_id])
 
 
 def set_restricted_network(system_id: str, restricted: bool, author_id: str | None = None) -> None:

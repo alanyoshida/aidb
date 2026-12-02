@@ -68,6 +68,11 @@ services:
       APPAIFORGE_INFERENCE_BROKER_SERVICE_TOKEN: ${APPAIFORGE_INFERENCE_BROKER_SERVICE_TOKEN:-troque-este-token}
       APPAIFORGE_DB_GATE_MODE: ${APPAIFORGE_DB_GATE_MODE:-enforce}
       APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN: ${APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN:-troque-este-token}
+      APPAIFORGE_API_GATEWAY_SERVICE_TOKEN: ${APPAIFORGE_API_GATEWAY_SERVICE_TOKEN:-troque-este-token}
+      # Só no stack E2E: a API de teste roda na rede interna com CA gerada pelo próprio teste
+      # (copiada para este arquivo dentro do container antes de ativar o segredo).
+      APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS: "true"
+      APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE: /tmp/e2e-apigw-ca.pem
       # URL completa: a lib usa o valor como endpoint e exige o esquema (sem ele: InvalidSchema).
       BIGQUERY_EMULATOR_HOST: http://bigquery-emulator:9050
       APPAIFORGE_FAKE_DELAY: "1.5"

@@ -146,6 +146,16 @@ Auditoria. Na aba **Implantação**:
 6. **Histórico de implantações**: tag, commit, origem (manual, consulta periódica ou webhook),
    momento e resultado. Cada implantação também aparece na Auditoria.
 
+## APIs externas (segredos)
+
+Para uma app chamar uma API de terceiros autenticada, um admin cadastra a chave em **Administração →
+Segredos externos** (nome, destino HTTPS, cabeçalho e valor; o valor não volta a ser exibido) e a
+autoriza para o sistema com um limite de chamadas por minuto. O dono do sistema ativa em
+**Conexões → APIs externas**, escolhendo um alias: a app passa a receber `EXTERNAL_API_<ALIAS>` com um
+endereço local e usa esse valor como URL base, sem enviar cabeçalho de autenticação. O agente recebe
+essas instruções no contexto dele e nunca vê a chave. Cada chamada aparece em **Auditoria → Chamadas a
+APIs externas**. A ativação exige que o sistema rode com o agente confinado (`sandboxed`).
+
 ## Estados no portal
 
 Todo estado aparece como um **círculo colorido com a palavra ao lado**: verde para ativo, saudável,
