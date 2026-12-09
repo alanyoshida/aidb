@@ -46,11 +46,11 @@ const layers = [
 ];
 
 const gallery = [
-	{ id: 'editor', label: 'Editor', img: editor, alt: 'Aba Editor: árvore de arquivos da app gerada e o código do arquivo selecionado, somente leitura.', text: 'O código que o agente escreveu, ao lado do chat, sem sair do portal.' },
-	{ id: 'checkpoints', label: 'Checkpoints', img: checkpoints, alt: 'Aba Checkpoints: lista de pontos de restauração da app, com data e autor.', text: 'Cada execução vira um ponto de restauração. Voltar a app é um clique.' },
-	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Aba Auditoria: decisões do gate de SQL com origem, comando, classificação e data.', text: 'Toda decisão do gate e toda ação de gestão ficam registradas, sem segredos.' },
-	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na aba Editor.', text: 'Claro, escuro ou pastel, com quatro cores de destaque, todas com contraste AA. Cada usuário escolhe o seu.' },
-	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na aba Editor.', text: 'O modo pastel, aqui com o destaque violeta.' },
+	{ id: 'editor', label: 'Editor', img: editor, alt: 'Seção Editor do sistema, aberta pela barra lateral: árvore de arquivos da app gerada e o código do arquivo selecionado, somente leitura.', text: 'O código que o agente escreveu, ao lado do chat, sem sair do portal.' },
+	{ id: 'checkpoints', label: 'Checkpoints', img: checkpoints, alt: 'Seção Checkpoints: linha do tempo dos pontos de restauração da app, com data, origem e os botões Restaurar e Excluir.', text: 'Cada execução vira um ponto de restauração. Voltar a app é um clique.' },
+	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Seção Auditoria: decisões do gate de SQL e ações de gestão em formato de log, com data, classificação, comando, origem e busca.', text: 'Toda decisão do gate e toda ação de gestão ficam registradas, sem segredos.' },
+	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na seção Editor.', text: 'Claro, escuro ou pastel, com quatro cores de destaque, todas com contraste AA. Cada usuário escolhe o seu.' },
+	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na seção Editor.', text: 'O modo pastel, aqui com o destaque violeta.' },
 ];
 ---
 
@@ -145,7 +145,7 @@ const gallery = [
 					<figcaption>Catálogo de bancos, visto pelo DB Manager</figcaption>
 				</figure>
 				<figure class="shot">
-					<Image src={conexoes} alt="Aba Conexões do sistema: a conexão loja ativa em Leitura e escrita, com o alias DATABASE_URL_LOJA." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
+					<Image src={conexoes} alt="Seção Conexões do sistema: a conexão loja ativa em Leitura e escrita, com o alias DATABASE_URL_LOJA." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
 					<figcaption>Conexões do sistema, vistas pelo dono</figcaption>
 				</figure>
 			</div>
