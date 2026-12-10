@@ -1010,7 +1010,7 @@ def render_chat(
                                 sent=True, avatar=_AVATAR_USER)
             _scroll_to_end()
 
-    def _load_run_events(run_id: str) -> None:
+    def _load_run_events(run_id: str, traced_call_ids: frozenset[str] = frozenset()):
         from ..db import session_scope
         from sqlalchemy import select as sa_select
         from ..models import RunEventRecord
@@ -1022,19 +1022,23 @@ def render_chat(
             ).scalars().all()
         box = ui.column().classes("w-full gap-1 pl-4")
         for evt in events:
+            if evt.kind in _DEBUG_KINDS and (evt.meta or {}).get("call_id") in traced_call_ids:
+                continue
             render_event(box, evt)
+        return box
 
     def _load_run_trace_or_events(run_id: str) -> None:
-        """Com o stack de observabilidade disponível, mostra a árvore de
-        spans do Tempo; sem ele (ou sem trace encontrado), cai no
-        comportamento atual (`_load_run_events`) sem regressão."""
+        """Renderiza sempre a conversa da execução (eventos gravados). Com
+        spans persistidos, acrescenta a árvore de spans como Debug log,
+        oculta enquanto o modo debug está desligado; comandos e arquivos já
+        representados por um span de ferramenta não se repetem como evento."""
         from ..services import telemetry_query
 
-        spans = telemetry_query.fetch_run_trace(run_id)
-        if not spans:
-            _load_run_events(run_id)
-            return
-        box = ui.column().classes("w-full gap-1 pl-4")
+        spans = telemetry_query.fetch_run_trace(run_id) or []
+        traced_call_ids = frozenset(
+            str(span["attributes"]["call_id"]) for span in spans if span["attributes"].get("call_id")
+        )
+        box = _load_run_events(run_id, traced_call_ids)
         depth_by_span_id: dict[str, int] = {}
         for span in spans:
             depth = depth_by_span_id.get(span["parent_span_id"], -1) + 1
@@ -1045,7 +1049,7 @@ def render_chat(
             if attrs:
                 label += f" — {attrs}"
             with box:
-                ui.label(label).classes("text-xs font-mono text-gray-600")
+                ui.label(label).classes("text-xs font-mono text-gray-600 af-debug")
 
     def on_debug_change() -> None:
         debug["on"] = bool(debug_switch.value)
