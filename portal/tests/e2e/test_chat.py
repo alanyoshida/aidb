@@ -202,6 +202,43 @@ def test_chat_debug_mostra_comandos(page, suffix):
     page.get_by_text("comando:").first.wait_for(state="visible", timeout=30_000)
 
 
+def test_conversa_reaberta_mostra_resposta_e_arvore_so_no_debug(page, suffix):
+    """Spec agent-telemetry/agent-harness: ao reabrir uma conversa concluída, a
+    resposta do agente aparece e a árvore de spans fica atrás da chave Debug."""
+    editor_email = f"hist-editor-{suffix}@e2e.local"
+    _create_editor(page, editor_email)
+    _login(page, editor_email, "pw-editor")
+    page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').fill("Sistema Historico")
+    page.locator('[data-testid=system-slug]').fill(f"hist-{suffix}")
+    page.locator('[data-testid=create-system]').click()
+    _wait_system_active(page)
+
+    page.locator('[data-testid=chat-input]').fill("crie o painel de clientes")
+    page.locator('[data-testid=chat-send]').click()
+    page.get_by_text("agente livre").wait_for(timeout=30_000)
+
+    span_row = page.get_by_text("agent.run")
+    for _ in range(30):
+        page.reload()
+        page.locator(".af-session-btn").first.click()
+        page.locator(".q-message").filter(has_text="crie o painel de clientes").first.wait_for(timeout=30_000)
+        if span_row.count() > 0:
+            break
+        page.wait_for_timeout(1000)
+    else:
+        raise AssertionError("os spans da execução não foram persistidos a tempo")
+
+    page.get_by_text("Pronto: app de exemplo criada e servida.").wait_for(state="visible", timeout=30_000)
+    assert not span_row.first.is_visible()
+    assert not page.get_by_text("comando:").first.is_visible()
+
+    page.locator('[data-testid=chat-debug]').click()
+    span_row.first.wait_for(state="visible", timeout=30_000)
+    page.get_by_text("comando: compileall").first.wait_for(state="visible", timeout=30_000)
+    assert page.get_by_text("Pronto: app de exemplo criada e servida.").is_visible()
+
+
 def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     """Trocar pra uma sessão cujo contexto foi reiniciado (container
     recriado — ex.: cadastro de conexão, troca de provedor) bloqueia o

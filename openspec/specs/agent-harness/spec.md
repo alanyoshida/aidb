@@ -221,6 +221,10 @@ O chat SHALL tratar os comandos executados e os arquivos alterados como detalhe 
 - **WHEN** o editor liga e desliga o modo debug durante ou após uma execução
 - **THEN** o conteúdo já recebido continua disponível, sem que o chat precise recarregar ou refazer a execução
 
+#### Scenario: Conversa reaberta mantém as mensagens do agente
+- **WHEN** o editor reabre uma sessão com execuções já concluídas (recarregando a página, trocando de sessão ou voltando ao chat) com o modo debug desligado
+- **THEN** o chat exibe, para cada execução, o pedido do editor, as mensagens do agente e os marcadores de transição, sem exibir detalhe técnico da execução
+
 ### Requirement: Guidelines incluem instruções de uso do OpenSpec
 As guidelines padrão da plataforma SHALL incluir instruções que ensinam o agente a usar os comandos `/opsx-*` do OpenSpec — quando o editor pedir para planejar, propor, explorar, implementar ou arquivar uma mudança — e a manter os artefatos em `openspec/` do workspace.
 
