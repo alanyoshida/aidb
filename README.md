@@ -59,7 +59,7 @@ flowchart TB
     idp -. "login SSO" .- portal
     portal --> pgp
     portal -- "provisiona; chat" --> agent
-    agent -- "MCP só leitura" --> dbgate
+    agent -- "MCP (único caminho)" --> dbgate
     app --> dbgate
     dbgate -- "SQL aprovada" --> db
     agent -- "com broker" --> broker
@@ -161,6 +161,10 @@ Cada sistema roda isolado, com várias camadas independentes — uma falha numa 
   sistema só ativa o que foi autorizado, com alias próprio, sem ver host nem usuário. A liberação
   de DDL (`schema_admin`) vale só para o agente
   ([ADR 0036](docs/adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
+- **O agente só alcança o banco pelo MCP**: o sidecar de banco serve as ferramentas MCP de leitura
+  e escrita, limitadas pelo modo da conexão; o Landlock de rede do agente libera só a porta do
+  MCP, então `psql`, drivers e scripts no bash não chegam ao banco
+  ([Segurança](docs/seguranca.md#modos-de-acesso-por-sistema-e-schema_admin)).
 - **Autenticação local ou SSO (OIDC)**, escolhida por ENV e travada na instalação, com admin
   break-glass; o acesso a cada app é verificado pelo portal a cada requisição e a app recebe a
   identidade num JWT restrito a ela ([ADR 0027](docs/adr/0027-sso-oidc-e-identidade-das-apps-por-forwardauth.md),
@@ -435,7 +439,7 @@ A documentação também está publicada como site, com busca: **https://alanyos
 
 ```
 portal/       appaiforge/ (FastAPI+NiceGUI), tests/ (unit, bdd, integration, e2e), migrations/
-base-image/   Dockerfile da imagem dos sistemas + afsupervisor (PID 1) + gated-mcp/ (MCP somente leitura com o gate)
+base-image/   Dockerfile da imagem dos sistemas + afsupervisor (PID 1) + gated-mcp/ (MCP de banco do agente, servido pelo sidecar dbgate)
 deploy/       docker-compose.yml (postgres, mysql, traefik, portal), docker-compose.e2e.yml e helm/ (chart do portal p/ driver Kubernetes)
 docs/         guias de uso, segurança, configuração etc. (acima) e docs/adr/ (decisões de arquitetura)
 openspec/     specs vigentes (specs/) e histórico de changes (changes/archive/)

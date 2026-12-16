@@ -113,7 +113,52 @@ def _classify_chunk(chunk: str, original_exc: Exception) -> object:
     return _worst(_classify_one(s) for s in sub_statements)
 
 
+# Comandos que o parser não modela (`exp.Command`) e que não alteram dados nem schema: sessão e
+# inspeção, mandados pelos drivers ao conectar. `EXPLAIN ANALYZE` executa a statement e é
+# classificado por ela (`_classify_explain`).
+_SESSION_COMMANDS = {"SET", "SHOW", "RESET", "EXPLAIN", "DESCRIBE", "DESC", "USE"}
+_DDL_COMMANDS = {"ALTER", "CREATE", "DROP", "TRUNCATE", "RENAME", "GRANT", "REVOKE", "COMMENT"}
+_EXPLAINED_STATEMENT_RE = re.compile(r"\b(SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|VALUES|TABLE|DROP|CREATE|ALTER|TRUNCATE)\b",
+                                     re.IGNORECASE)
+
+
+def _command_text(statement: exp.Command) -> tuple[str, str]:
+    word = str(statement.this or "").upper()
+    rest = statement.args.get("expression")
+    rest_text = rest.name if isinstance(rest, exp.Literal) else str(rest or "")
+    return word, rest_text
+
+
+def _classify_command(statement: exp.Command):
+    """O sqlglot cai em `Command` quando não entende a sintaxe (DDL de MySQL como `MODIFY
+    COLUMN`, identificadores com crase, `CALL`, `PREPARE`...). Só sessão e inspeção passam como
+    normais; DDL é bloqueada como DDL e o resto como não interpretado — postura padrão do módulo
+    (achado da change agent-db-access-via-mcp-only: antes, todo `Command` passava como normal)."""
+    word, rest = _command_text(statement)
+    if word == "EXPLAIN":
+        return _classify_explain(rest)
+    if word in _SESSION_COMMANDS:
+        return Normal()
+    if word in _DDL_COMMANDS:
+        return Blocked(f"DDL ({word}) é sempre bloqueada pelo gate")
+    return Blocked(f"comando {word or '?'} não interpretado pelo gate")
+
+
+def _classify_explain(rest: str):
+    """`EXPLAIN` só lê o plano; com `ANALYZE` executa a statement de verdade — vale a classe dela."""
+    head = rest.split(None, 1)[0].upper() if rest.split() else ""
+    options = rest[: rest.find(")") + 1].upper() if rest.lstrip().startswith("(") else ""
+    if head != "ANALYZE" and "ANALYZE" not in options:
+        return Normal()
+    match = _EXPLAINED_STATEMENT_RE.search(rest)
+    if match is None:
+        return Blocked("EXPLAIN ANALYZE de statement não interpretada pelo gate")
+    return classify(rest[match.start():])
+
+
 def _classify_one(statement: exp.Expression):
+    if isinstance(statement, exp.Command):
+        return _classify_command(statement)
     key = statement.key.lower()
     if key in DDL_KEYS:
         return Blocked(f"DDL ({key.upper()}) é sempre bloqueada pelo gate")
@@ -166,6 +211,73 @@ def is_read_only(sql: str) -> tuple[bool, str]:
         if not isinstance(statement, (exp.Select, exp.Union)):
             return False, f"apenas leitura é permitida (recebido: {statement.key.upper()})"
     return True, ""
+
+
+_ADDITIVE_CREATE_KINDS = {"TABLE", "SCHEMA", "INDEX", "VIEW", "SEQUENCE"}
+
+
+def _is_additive_statement(statement: exp.Expression) -> bool:
+    if isinstance(statement, exp.Create):
+        kind = (statement.args.get("kind") or "").upper()
+        return kind in _ADDITIVE_CREATE_KINDS and not statement.args.get("replace")
+    if isinstance(statement, exp.Alter):
+        actions = statement.args.get("actions") or []
+        kind = (statement.args.get("kind") or "").upper()
+        return kind == "TABLE" and bool(actions) and all(isinstance(a, exp.ColumnDef) for a in actions)
+    return False
+
+
+def is_additive_ddl(sql: str) -> bool:
+    """True se o texto contém DDL que só acrescenta (CREATE TABLE/SCHEMA/INDEX/VIEW/SEQUENCE
+    sem OR REPLACE, ALTER TABLE … ADD COLUMN) e todo o resto do lote é `Normal`.
+
+    Função à parte de `classify` (change agent-db-access-via-mcp-only, D5): a classificação
+    continua `Blocked` para quem usa só `classify` (app gerada); quem libera DDL aditiva — o
+    listener de origem agente em `read_write` e o MCP — consulta esta função explicitamente."""
+    try:
+        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+    except sqlglot.errors.SqlglotError:
+        return False
+    if not statements:
+        return False
+    found = False
+    for statement in statements:
+        if _is_additive_statement(statement):
+            found = True
+        elif not isinstance(_classify_one(statement), Normal):
+            return False
+    return found
+
+
+_WRITE_TYPES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Copy)
+
+
+def _statement_writes(statement: exp.Expression) -> bool:
+    if isinstance(statement, _WRITE_TYPES):
+        return True
+    if isinstance(statement, exp.Select) and statement.args.get("into") is not None:
+        return True
+    if isinstance(statement, exp.Command):
+        # sessão/inspeção não escrevem; `EXPLAIN ANALYZE` executa a statement — conta como escrita
+        word, rest = _command_text(statement)
+        return word not in _SESSION_COMMANDS or (word == "EXPLAIN" and "ANALYZE" in rest.upper())
+    return not isinstance(_classify_one(statement), Normal)
+
+
+def is_write(sql: str) -> bool:
+    """True se alguma statement do texto escreve: DML, `COPY`, `SELECT … INTO`, DDL, comandos
+    que o parser não modela (exceto sessão/inspeção) ou texto que não dá para interpretar.
+
+    Usado no listener de origem agente de uma conexão `read_only` (change
+    agent-db-access-via-mcp-only, D6): recusa escrita sem barrar o `SET`/`SHOW`/`BEGIN` que os
+    drivers mandam ao conectar."""
+    try:
+        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+    except sqlglot.errors.SqlglotError:
+        return not isinstance(classify(sql), Normal)
+    if not statements:
+        return True
+    return any(_statement_writes(s) for s in statements)
 
 
 def estimate_rows_sql(statement: exp.Expression) -> str | None:

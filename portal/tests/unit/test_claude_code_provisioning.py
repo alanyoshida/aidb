@@ -73,9 +73,9 @@ def test_sem_conexao_nao_grava_mcp_servers_json(editor, tmp_path):
     assert not (tmp_path / "mcp-servers.json").exists()
 
 
-def test_com_conexao_grava_mcp_servers_json_com_dsn_de_loopback(editor, tmp_path, target, active_connection):
-    """Mesmo padrão de write_opencode_config: com o manifesto do sidecar, o
-    comando do MCP aponta pro loopback (porta agent_port) sem credencial."""
+def test_com_conexao_grava_mcp_servers_json_com_mcp_http_do_sidecar(editor, tmp_path, target, active_connection):
+    """change agent-db-access-via-mcp-only, D2: mesmo endpoint HTTP do sidecar que o opencode
+    usa, sem DSN nem credencial."""
     system = create_system(editor, "CC5", "cc-com-conexao", agent_profile="claude-code")
     active_connection(
         system, "vendas", host=target["host"], port=target["port"], database=target["database"],
@@ -88,13 +88,8 @@ def test_com_conexao_grava_mcp_servers_json_com_dsn_de_loopback(editor, tmp_path
         config = json.load(f)
     servers = config["mcpServers"]
     assert list(servers.keys()) == ["vendas"]
-    entry = servers["vendas"]
-    assert entry["args"][0] == "/opt/gated-mcp/mcp_server.py"
-    url = entry["args"][1]
-    assert url.startswith("postgresql://127.0.0.1:")
-    assert "@" not in url
-    assert entry["args"][2] == "postgres"
-    assert entry["args"][3] == "read_write"
+    assert servers["vendas"] == {"type": "http", "url": f"http://127.0.0.1:{manifest[0]['mcp_port']}/mcp"}
+    assert target["password"] not in json.dumps(config)
 
 
 def test_config_format_claude_code_settings_registrado_no_dispatch(editor, tmp_path):

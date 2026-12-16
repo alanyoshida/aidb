@@ -16,6 +16,7 @@ a classe Supervisor orquestra subprocessos via ProcessRunner (fake nos testes).
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -39,6 +40,38 @@ def load_agent_profile(path: str | None) -> dict | None:
 def backoff_seconds(failures: int, base: float = 1.0, cap: float = 30.0) -> float:
     """Backoff exponencial simples: 1s, 2s, 4s, ... cap 30s."""
     return min(cap, base * (2 ** max(0, failures - 1)))
+
+
+MCP_WAIT_TIMEOUT = 30.0
+
+
+def _connect_loopback(port: int) -> None:
+    with socket.create_connection(("127.0.0.1", port), timeout=1):
+        pass
+
+
+def wait_tcp_ports(ports: list[int], timeout: float = MCP_WAIT_TIMEOUT, connect=_connect_loopback,
+                   clock=time.monotonic, sleep=time.sleep, interval: float = 0.5) -> list[int]:
+    """Espera cada porta de loopback aceitar conexão, até `timeout` no total; devolve as que
+    não ficaram prontas (change agent-db-access-via-mcp-only, D8).
+
+    São os endpoints MCP de banco servidos pelo sidecar: no Docker o sidecar nasce depois do
+    container do sistema, e no K8s os containers do Pod sobem sem ordem — sem esta espera, o
+    agente marcaria a ferramenta como falha na partida."""
+    pending = list(ports)
+    deadline = clock() + timeout
+    while pending:
+        still = []
+        for port in pending:
+            try:
+                connect(port)
+            except OSError:
+                still.append(port)
+        pending = still
+        if not pending or clock() >= deadline:
+            break
+        sleep(interval)
+    return pending
 
 
 APP_PID_FILE = os.environ.get("AIDB_APP_PID_FILE", "/tmp/aidb-app.pid")
@@ -236,7 +269,7 @@ class Supervisor:
     def __init__(self, runner: ProcessRunner | None = None,
                  workspace: str = "/workspace", app_port: int = 8080,
                  root_path: str | None = None, agent_profile: dict | None = None,
-                 execution_mode: str = "legacy", system_kind: str = "agent"):
+                 execution_mode: str = "legacy", system_kind: str = "agent", port_waiter=None):
         self.runner = runner or ProcessRunner()
         self.workspace = workspace
         self.app_dir = os.path.join(workspace, "app")
@@ -247,6 +280,7 @@ class Supervisor:
         # `deploy_only` (change add-deploy-only-system): sistema que só implanta versões
         # aprovadas — nenhum agente, nenhum OpenSpec no workspace, só a app.
         self.system_kind = system_kind
+        self.port_waiter = port_waiter or wait_tcp_ports
         self.harness_pid: int | None = None
         self.harness_failed = False
         self.app_pid: int | None = None
@@ -323,6 +357,15 @@ class Supervisor:
                 file=sys.stderr,
             )
             return
+        wait_ports = self.agent_profile.get("wait_tcp_ports") or []
+        if wait_ports:
+            missing = self.port_waiter(wait_ports)
+            if missing:
+                print(
+                    f"[afsupervisor] endpoint(s) MCP de banco não ficaram prontos: {missing}; "
+                    "subindo o agente mesmo assim",
+                    file=sys.stderr,
+                )
         confine = None
         if self.execution_mode == "sandboxed":
             # Roda no filho entre o fork e o exec (preexec_fn) — confina o

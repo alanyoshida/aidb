@@ -609,7 +609,7 @@ def test_materialize_grava_agents_md_e_templates_via_exec(system):
         capture_output=True, text=True, timeout=30,
     )
     assert read_agents.returncode == 0, f"stdout={read_agents.stdout!r} stderr={read_agents.stderr!r}"
-    assert read_agents.stdout == guidelines.current_content()
+    assert read_agents.stdout == guidelines._agents_md(system)
 
     for name in guidelines.TEMPLATE_FILES:
         read_template = subprocess.run(

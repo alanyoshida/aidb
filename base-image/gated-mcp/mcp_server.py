@@ -1,22 +1,28 @@
-"""MCP server de leitura do AIDB (D2 refinado — spec destructive-gate).
+"""MCP server de banco do AIDB — a única ferramenta do agente para acessar dados.
 
-Substitui o server-postgres genérico para as conexões dos sistemas: expõe APENAS
-ferramentas de leitura (list_tables, describe_table, read_query) e recusa escritas
-com o classificador canônico (sqlgate.py, cópia byte a byte do app_template) —
-escritas do agente passam pelo bash com permissionamento do opencode.
+Desde a change agent-db-access-via-mcp-only, roda no sidecar de banco do sistema (fora do
+container do agente) e atende por HTTP em loopback; o Landlock do agente só libera a porta
+deste servidor, então não há outro caminho do agente até o banco.
 
-Uso: python mcp_server.py "$DATABASE_URL" [kind] [access_mode]  (transport stdio)
+Ferramentas: `list_tables`, `describe_table`, `read_query` (só leitura) e `execute_sql`
+(escrita e DDL). O que `execute_sql` aceita depende do modo vigente da conexão (D4):
+- `read_only`: só leitura;
+- `read_write`: DML `normal` (escopado por chave) e DDL aditiva;
+- `schema_admin`: tudo, inclusive DDL destrutiva e DML em massa.
+Para Postgres/MySQL o DSN aponta para o listener de origem `agente` do proxy, que repete a
+decisão e audita; BigQuery não tem proxy, então a regra daqui é a única.
+
+Uso: python mcp_server.py <DATABASE_URL> [kind] [access_mode] [--http-port N]
 kind: "postgres" (padrão), "mysql" ou "bigquery"
 access_mode: "read_write" (padrão), "read_only" ou "schema_admin"
-
-As ferramentas são de leitura em qualquer modo. `schema_admin` (change add-db-manager-role) só
-muda a mensagem de recusa: a DDL liberada passa pelo proxy de banco no bash do agente, não aqui.
+Sem `--http-port`, usa stdio (testes e uso local).
 """
 
 import asyncio
 import base64
 import json
 import os
+import re
 import sys
 from urllib.parse import parse_qs, urlparse
 
@@ -24,19 +30,42 @@ import asyncpg
 from mcp.server.fastmcp import FastMCP
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sqlgate import is_read_only  # noqa: E402  (cópia embarcada do classificador)
+from sqlgate import Normal, classify, is_additive_ddl, is_read_only  # noqa: E402  (cópia embarcada)
 
-DATABASE_URL = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("DATABASE_URL", "")
-DB_KIND = sys.argv[2] if len(sys.argv) > 2 else "postgres"
-ACCESS_MODE = sys.argv[3] if len(sys.argv) > 3 else "read_write"
+
+def _parse_argv(argv: list[str]) -> tuple[list[str], int | None]:
+    positional, port = [], None
+    it = iter(argv)
+    for arg in it:
+        if arg == "--http-port":
+            port = int(next(it))
+        else:
+            positional.append(arg)
+    return positional, port
+
+
+_ARGS, HTTP_PORT = _parse_argv(sys.argv[1:])
+DATABASE_URL = _ARGS[0] if len(_ARGS) > 0 else os.environ.get("DATABASE_URL", "")
+DB_KIND = _ARGS[1] if len(_ARGS) > 1 else "postgres"
+ACCESS_MODE = _ARGS[2] if len(_ARGS) > 2 else "read_write"
 if not DATABASE_URL:
-    print("uso: mcp_server.py <DATABASE_URL> [kind] [access_mode]", file=sys.stderr)
+    print("uso: mcp_server.py <DATABASE_URL> [kind] [access_mode] [--http-port N]", file=sys.stderr)
     sys.exit(1)
 
-mcp = FastMCP("appaiforge-read")
+# stateless: sem sessão no servidor, o agente segue funcionando se o sidecar reiniciar
+mcp = FastMCP(
+    "appaiforge-db", host="127.0.0.1", port=HTTP_PORT or 8000, stateless_http=True, json_response=True,
+)
 
 _conn = None
 _lock = asyncio.Lock()
+
+_READ_ONLY_MSG = "conexão em modo somente-leitura: escrita recusada"
+_NEEDS_SCHEMA_ADMIN_MSG = (
+    "a statement exige o modo \"DDL liberada\" (schema_admin) nesta conexão; em \"Leitura e "
+    "escrita\" só passam DML por chave e DDL que acrescenta (CREATE TABLE/SCHEMA/INDEX/VIEW/"
+    "SEQUENCE, ADD COLUMN). Peça ao dono do sistema para mudar o modo no portal"
+)
 
 # --- BigQuery (síncrono via executor) ---
 
@@ -57,6 +86,12 @@ def _parse_bq_url(url: str) -> tuple[str, str, str]:
     return project, dataset, sa_json
 
 
+def _bq_scopes() -> list[str]:
+    if ACCESS_MODE == "read_only":
+        return ["https://www.googleapis.com/auth/bigquery.readonly"]
+    return ["https://www.googleapis.com/auth/bigquery"]
+
+
 def _bq_client():
     global _bq_client_inst, _bq_project, _bq_dataset
     if _bq_client_inst is None:
@@ -64,10 +99,7 @@ def _bq_client():
         from google.oauth2 import service_account
 
         _bq_project, _bq_dataset, sa_json = _parse_bq_url(DATABASE_URL)
-        creds = service_account.Credentials.from_service_account_info(
-            json.loads(sa_json),
-            scopes=["https://www.googleapis.com/auth/bigquery.readonly"],
-        )
+        creds = service_account.Credentials.from_service_account_info(json.loads(sa_json), scopes=_bq_scopes())
         _bq_client_inst = bigquery.Client(project=_bq_project, credentials=creds)
     return _bq_client_inst, _bq_project, _bq_dataset
 
@@ -79,6 +111,19 @@ async def _bq_fetch(sql: str) -> list[dict]:
         client, _, _ = _bq_client()
         rows = client.query(sql).result()
         return [dict(r) for r in rows]
+
+    return await loop.run_in_executor(None, _sync)
+
+
+async def _bq_execute(sql: str) -> dict:
+    loop = asyncio.get_event_loop()
+
+    def _sync():
+        client, _, _ = _bq_client()
+        job = client.query(sql)
+        job.result()
+        affected = getattr(job, "num_dml_affected_rows", None)
+        return {"status": "OK", "rows_affected": int(affected or 0)}
 
     return await loop.run_in_executor(None, _sync)
 
@@ -120,6 +165,39 @@ async def _fetch(sql: str, *args):
             return await cur.fetchall()
     else:
         return await conn.fetch(sql, *args)
+
+
+def _rows_affected(status: str) -> int:
+    """Último número do tag de comando do Postgres (`INSERT 0 3` → 3, `CREATE TABLE` → 0)."""
+    match = re.search(r"(\d+)\s*$", status or "")
+    return int(match.group(1)) if match else 0
+
+
+async def _execute(sql: str) -> dict:
+    if DB_KIND == "bigquery":
+        return await _bq_execute(sql)
+    conn = await _conn_get()
+    if DB_KIND == "mysql":
+        async with conn.cursor() as cur:
+            await cur.execute(sql)
+            affected = cur.rowcount
+        await conn.commit()
+        return {"status": "OK", "rows_affected": max(int(affected or 0), 0)}
+    status = await conn.execute(sql)
+    return {"status": status, "rows_affected": _rows_affected(status)}
+
+
+def _write_refusal(sql: str) -> str | None:
+    """Motivo da recusa de `execute_sql` pelo modo da conexão, ou None se pode executar."""
+    if ACCESS_MODE == "read_only":
+        ok, _reason = is_read_only(sql)
+        return None if ok else _READ_ONLY_MSG
+    if ACCESS_MODE == "schema_admin":
+        return None
+    result = classify(sql)
+    if isinstance(result, Normal) or is_additive_ddl(sql):
+        return None
+    return f"{result.reason} — {_NEEDS_SCHEMA_ADMIN_MSG}"
 
 
 def _rows_to_json(rows) -> str:
@@ -179,17 +257,15 @@ async def describe_table(table: str) -> str:
 
 @mcp.tool()
 async def read_query(sql: str) -> str:
-    """Executa uma consulta de LEITURA (SELECT/EXPLAIN). Escritas são sempre recusadas."""
+    """Executa uma consulta de LEITURA (SELECT/EXPLAIN) e devolve as linhas. Para escrever
+    (INSERT, UPDATE, DELETE, CREATE …), use `execute_sql`."""
     ok, reason = is_read_only(sql)
     if not ok:
         if ACCESS_MODE == "read_only":
             msg = "conexão em modo somente-leitura"
-        elif ACCESS_MODE == "schema_admin":
-            msg = ("apenas leitura é permitida via MCP; a DDL está liberada nesta conexão, "
-                   "então altere o schema pelo bash (psql ou mysql)")
         else:
-            msg = "apenas leitura é permitida via MCP"
-        return json.dumps({"error": f"gate: {msg} — {reason}"})
+            msg = "read_query só lê; para escrever use a ferramenta execute_sql"
+        return json.dumps({"error": f"gate: {msg} — {reason}"}, ensure_ascii=False)
     if DB_KIND == "bigquery":
         rows = await _bq_fetch(sql)
         return _rows_to_json(rows)
@@ -201,5 +277,25 @@ async def read_query(sql: str) -> str:
     return _rows_to_json(rows)
 
 
+@mcp.tool()
+async def execute_sql(sql: str) -> str:
+    """Executa escrita no banco: INSERT, UPDATE, DELETE e DDL (CREATE TABLE, CREATE SCHEMA,
+    ALTER TABLE … ADD COLUMN, …). Devolve o status e as linhas afetadas, ou o motivo da recusa.
+    O modo da conexão limita o que passa: somente-leitura recusa toda escrita; leitura e
+    escrita aceita DML por chave e DDL que só acrescenta; DDL liberada aceita tudo."""
+    refusal = _write_refusal(sql)
+    if refusal is not None:
+        return json.dumps({"error": f"gate: {refusal}"}, ensure_ascii=False)
+    try:
+        result = await _execute(sql)
+    except Exception as exc:  # recusa do proxy (erro de protocolo) ou erro do próprio banco
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    return json.dumps(result, ensure_ascii=False)
+
+
+def main_transport() -> str:
+    return "streamable-http" if HTTP_PORT else "stdio"
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    mcp.run(transport=main_transport())

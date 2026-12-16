@@ -139,11 +139,13 @@ TEMPLATES_PACKAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def _agents_md(system: System) -> str:
-    """Guidelines do admin + a seção gerada com as APIs externas ativas do sistema (change
-    gateway-de-segredos-externos, D12) — nunca o valor dos segredos."""
+    """Guidelines do admin + as seções geradas com os bancos (change agent-db-access-via-mcp-only,
+    D9) e as APIs externas (change gateway-de-segredos-externos, D12) ativos do sistema — nunca
+    endereço nem segredo."""
+    from .services.connections import connections_agents_md_section
     from .services.external_secrets import agents_md_section
 
-    return current_content() + agents_md_section(system.id)
+    return current_content() + connections_agents_md_section(system.id) + agents_md_section(system.id)
 
 
 def materialize(system: System) -> str:

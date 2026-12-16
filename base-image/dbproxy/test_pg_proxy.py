@@ -566,3 +566,30 @@ def test_read_write_recusa_nas_duas_origens(monkeypatch):
     for ctx in (GateContext(system_id="s", origin="agente"), GateContext(system_id="s", origin="app")):
         up, _client = _pump_sqls(ctx, "DROP TABLE t", "DELETE FROM t", monkeypatch=monkeypatch, audited=[])
         assert up == _simple_msg(b"X")
+
+
+# ---------- DDL aditiva e read_only no listener do agente (agent-db-access-via-mcp-only) ----------
+
+def test_read_write_agente_repassa_create_table(monkeypatch):
+    audited: list = []
+    ctx = GateContext(system_id="s", origin="agente", mode="read_write")
+    up, client = _pump_sqls(ctx, "CREATE TABLE entregas (id int)", monkeypatch=monkeypatch, audited=audited)
+    assert up == _q("CREATE TABLE entregas (id int)") + _simple_msg(b"X")
+    assert client == b""
+    assert [kw.get("released") for _sql, kw in audited] == [True]
+
+
+def test_read_write_app_recusa_create_table(monkeypatch):
+    ctx = GateContext(system_id="s", origin="app", mode="read_write")
+    up, _client = _pump_sqls(ctx, "CREATE TABLE entregas (id int)", monkeypatch=monkeypatch, audited=[])
+    assert up == _simple_msg(b"X")
+
+
+def test_read_only_agente_recusa_insert_e_repassa_select(monkeypatch):
+    audited: list = []
+    ctx = GateContext(system_id="s", origin="agente", mode="read_only")
+    up, client = _pump_sqls(ctx, "INSERT INTO t (id) VALUES (1)", "SELECT * FROM t",
+                            monkeypatch=monkeypatch, audited=audited)
+    assert up == _q("SELECT * FROM t") + _simple_msg(b"X")
+    assert b"somente-leitura" in client
+    assert [kw.get("enforced") for _sql, kw in audited] == [True]

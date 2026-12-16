@@ -282,7 +282,8 @@ def test_teto_de_sistemas_e_respeitado(docker_env, clean_db, monkeypatch):
 
 def test_conexoes_viram_mcp_e_env_no_container(system, docker_env, live_pg, register_connection):
     """Task 5.4 (parte estrutural): conexões -> MCP server + DATABASE_URL no container.
-    Task 5.2: o valor do env é o DSN de loopback do sidecar, sem credencial."""
+    Task 5.2: o valor do env é o DSN de loopback do sidecar, sem credencial; o MCP é o endpoint
+    HTTP que o sidecar serve (change agent-db-access-via-mcp-only)."""
     import json
     import time
 
@@ -314,9 +315,10 @@ def test_conexoes_viram_mcp_e_env_no_container(system, docker_env, live_pg, regi
                     assert f":{live_pg['password']}@" not in env_line, "credencial vazou pro env do sistema"
                     assert "@" not in env_line.split("=", 1)[1], "DSN não deveria carregar user:senha@"
                     assert "principal" in config["mcp"]
-                    mcp_url = config["mcp"]["principal"]["command"][2]
-                    assert "127.0.0.1" in mcp_url
-                    assert f":{live_pg['password']}@" not in mcp_url, "credencial vazou pro cmdline do MCP"
+                    entry = config["mcp"]["principal"]
+                    assert entry["type"] == "remote"
+                    assert entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith("/mcp")
+                    assert live_pg["password"] not in json.dumps(entry), "credencial vazou pra config do MCP"
                     assert config["model"].startswith("zhipuai/")  # provider glm -> zhipuai (models.dev)
                     return
         except Exception as exc:  # container sendo recriado nesse instante

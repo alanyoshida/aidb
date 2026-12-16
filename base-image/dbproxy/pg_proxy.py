@@ -42,7 +42,7 @@ import sys
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sqlgate import Blocked, Confirmable, classify  # noqa: E402  (cópia embarcada do classificador)
+from gate_policy import decide  # noqa: E402  (decisão por listener e modo)
 import portal_gate  # noqa: E402
 
 SSL_REQUEST = 80877103
@@ -298,7 +298,8 @@ async def _pump_client_to_upstream(client_reader: asyncio.StreamReader, client_w
 
     Exceção (change add-db-manager-role, D8): com `gate_ctx.allow_destructive` — só no
     listener do agente de uma conexão em `schema_admin` —, as duas classes passam e ficam
-    auditadas como liberadas.
+    auditadas como liberadas. A decisão por statement fica em `gate_policy.decide`, que também aplica `read_only` e
+    libera DDL aditiva no listener do agente (change agent-db-access-via-mcp-only, D6).
 
     `gate_mode="shadow"` (default, task 6.1): classifica e audita no portal
     (sem segurar nada — `bloqueada`/`confirmável` passam igual à `normal`);
@@ -321,20 +322,18 @@ async def _pump_client_to_upstream(client_reader: asyncio.StreamReader, client_w
                 continue
             sql = extract_sql(tag, msg[5:])
             if sql is not None:
-                result = classify(sql)
-                if isinstance(result, (Blocked, Confirmable)):
-                    label = "BLOQUEADA" if isinstance(result, Blocked) else "CONFIRMAVEL"
-                    if gate_mode != "enforce":
-                        log(f"SOMBRA (seria {label.lower()}):", sql, "-", result.reason)
-                        await portal_gate.audit_shadow(gate_ctx, sql, log=log)
-                    elif gate_ctx.allow_destructive:
-                        log(f"LIBERADA ({label.lower()}, schema_admin):", sql)
-                        await portal_gate.audit_shadow(gate_ctx, sql, log=log, released=True)
-                    else:
-                        log(f"{label}:", sql, "-", result.reason)
-                        discarding = await _refuse(client_writer, tag, result.reason)
-                        await portal_gate.audit_shadow(gate_ctx, sql, log=log, enforced=True)
-                        continue
+                decision = decide(gate_ctx, sql, gate_mode)
+                if decision.action == "shadow":
+                    log(f"SOMBRA (seria {decision.label}):", sql, "-", decision.reason)
+                    await portal_gate.audit_shadow(gate_ctx, sql, log=log)
+                elif decision.action == "release":
+                    log(f"LIBERADA ({decision.label}, {decision.reason}):", sql)
+                    await portal_gate.audit_shadow(gate_ctx, sql, log=log, released=True)
+                elif decision.action == "refuse":
+                    log(f"{decision.label.upper()}:", sql, "-", decision.reason)
+                    discarding = await _refuse(client_writer, tag, decision.reason)
+                    await portal_gate.audit_shadow(gate_ctx, sql, log=log, enforced=True)
+                    continue
                 else:
                     log("normal:", sql)
             up_writer.write(msg)

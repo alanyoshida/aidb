@@ -758,6 +758,47 @@ def active_connections(system_id: str) -> list[ActiveConnection]:
         ]
 
 
+_KIND_LABELS = {"postgres": "PostgreSQL", "mysql": "MySQL", "bigquery": "BigQuery"}
+_MODE_ALLOWS = {
+    "read_only": "somente-leitura: só `read_query`, `list_tables` e `describe_table`; toda escrita é recusada",
+    "read_write": (
+        "leitura e escrita: `execute_sql` aceita INSERT, UPDATE/DELETE por chave (`id`, `*_id`) e DDL que só "
+        "acrescenta (CREATE TABLE/SCHEMA/INDEX/VIEW/SEQUENCE, ALTER TABLE … ADD COLUMN); DROP, TRUNCATE, "
+        "alterar/remover coluna e DELETE/UPDATE em massa exigem o modo \"DDL liberada\""
+    ),
+    "schema_admin": "DDL liberada: `execute_sql` aceita qualquer DDL e DML, inclusive DROP e DELETE em massa",
+}
+
+
+def connections_agents_md_section(system_id: str) -> str:
+    """Seção do AGENTS.md com as conexões de banco ativas do sistema (change
+    agent-db-access-via-mcp-only, D9): alias, tipo, modo e o que o modo permite, e a regra de
+    acessar dados só pelas ferramentas MCP. Nunca leva endereço nem credencial."""
+    lines = ["", "## Bancos de dados deste sistema (acesso do agente)"]
+    active = active_connections(system_id)
+    if not active:
+        lines += [
+            "- Nenhum banco de dados está disponível para este sistema. Para ler ou gravar dados, peça ao",
+            "  dono do sistema para ativar uma conexão na página do sistema no portal.",
+            "",
+        ]
+        return "\n".join(lines) + "\n"
+    lines += [
+        "- O acesso do agente aos dados é SÓ pelas ferramentas MCP de cada conexão: `list_tables`,",
+        "  `describe_table`, `read_query` (leitura) e `execute_sql` (escrita e DDL).",
+        "- `psql`, `mysql`, scripts Python e drivers no bash NÃO alcançam o banco: a rede do agente só",
+        "  libera o MCP. Não tente contornar; use `execute_sql`.",
+        "- A app gerada continua usando `DATABASE_URL_<ALIAS>` pela camada dbgate (seção \"Acesso a dados\").",
+        "",
+    ]
+    for conn in active:
+        desc = f" — {conn.description}" if conn.description else ""
+        kind = _KIND_LABELS.get(conn.kind, conn.kind)
+        allows = _MODE_ALLOWS.get(conn.mode, conn.mode)
+        lines.append(f"- `{conn.alias}` ({kind}){desc}. Modo {allows}.")
+    return "\n".join(lines) + "\n"
+
+
 def _active_system_ids(connection_id: str) -> list[str]:
     with session_scope() as s:
         return list(s.execute(

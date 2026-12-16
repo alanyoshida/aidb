@@ -70,7 +70,7 @@ O confinamento do agente SHALL operar inteiramente dentro do container do sistem
 - **THEN** o fluxo de geração de apps e os pedidos de aprovação do gate se comportam exatamente como em um sistema sem o confinamento
 
 ### Requirement: Confinamento de rede por porta TCP
-O supervisor do container SHALL instalar, para o agente confinado em modo `sandboxed`, regras de rede que permitem conexão TCP de saída apenas às portas calculadas para o sistema, negando por padrão qualquer outra porta — incluindo 443 e 80, cuja saída direta deixa de estar entre as portas calculadas por padrão.
+O supervisor do container SHALL instalar, para o agente confinado em modo `sandboxed`, regras de rede que permitem conexão TCP de saída apenas às portas calculadas para o sistema, negando por padrão qualquer outra porta — incluindo 443 e 80, cuja saída direta deixa de estar entre as portas calculadas por padrão. As portas calculadas SHALL incluir as dos endpoints MCP de banco do sistema e SHALL NOT incluir nenhuma porta do proxy de banco nem de banco real.
 
 #### Scenario: Conexão a uma porta liberada funciona normalmente
 - **WHEN** o agente confinado, ou um processo filho seu, abre uma conexão TCP de saída para uma porta que está na lista calculada para o sistema
@@ -81,8 +81,12 @@ O supervisor do container SHALL instalar, para o agente confinado em modo `sandb
 - **THEN** a tentativa falha imediatamente por permissão negada, sem depender de a porta estar ou não alcançável na rede e sem travar o processo que tentou
 
 #### Scenario: Lista de portas liberadas varia com as conexões do sistema
-- **WHEN** um sistema tem mais de uma conexão de banco cadastrada, cada uma atrás de uma porta própria do proxy de gate
-- **THEN** o agente desse sistema alcança todas as portas dos seus proxies de conexão, e nenhuma porta de proxy pertencente a outro sistema
+- **WHEN** um sistema tem mais de uma conexão de banco ativa, cada uma com o próprio endpoint MCP no sidecar de banco
+- **THEN** o agente desse sistema alcança todos os endpoints MCP das suas conexões, e nenhuma porta do proxy de banco, seja de origem `agente` ou `app`
+
+#### Scenario: Porta de origem agente do proxy não é liberada
+- **WHEN** o agente confinado, ou um processo filho seu, tenta abrir conexão com a porta de origem `agente` do proxy de banco
+- **THEN** a tentativa falha por permissão negada, e o acesso a dados só acontece pela ferramenta MCP
 
 #### Scenario: Porta do broker de inferência liberada quando o broker está habilitado
 - **WHEN** o broker de inferência (etapa 3) está habilitado para o sistema
@@ -98,7 +102,7 @@ O supervisor do container SHALL instalar, para o agente confinado em modo `sandb
 
 #### Scenario: 443 e 80 não entram mais na lista liberada por padrão
 - **WHEN** a lista de portas liberadas de um sistema em modo `sandboxed` é calculada
-- **THEN** 443 e 80 não aparecem nela, a menos que coincidam com a porta calculada de algum proxy do próprio sistema (banco, broker ou o novo proxy HTTP(S)) — a saída HTTP(S) direta, fora de um proxy, deixa de estar disponível
+- **THEN** 443 e 80 não aparecem nela, a menos que coincidam com a porta calculada de algum proxy do próprio sistema (MCP de banco, broker ou o proxy HTTP(S)) — a saída HTTP(S) direta, fora de um proxy, deixa de estar disponível
 
 #### Scenario: Porta do proxy HTTP(S) liberada como as demais
 - **WHEN** um sistema em modo `sandboxed` é provisionado com o proxy HTTP(S) de saída (capability `https-forward-proxy`)

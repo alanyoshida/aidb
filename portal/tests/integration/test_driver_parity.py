@@ -138,7 +138,7 @@ def test_paridade_materialize_e_exclusao_definitiva(driver, tmp_path, monkeypatc
         # 1. guidelines chegam ao workspace REAL do sistema, nos dois drivers (materialize()
         # já espera a prontidão do container internamente sob o driver Kubernetes)
         guidelines.materialize(system)
-        assert _read_workspace_file(driver, system, "AGENTS.md") == guidelines.current_content()
+        assert _read_workspace_file(driver, system, "AGENTS.md") == guidelines._agents_md(system)
         assert _workspace_storage_exists(driver, system)
 
         # 2. exclusão definitiva remove o armazenamento real do workspace, nos dois drivers

@@ -434,3 +434,42 @@ def test_read_write_recusa_nas_duas_origens(monkeypatch):
         up, _c, _p, quit_pkt = _pump_queries(GateContext(system_id="s", origin=origin), "DROP TABLE t",
                                              "DELETE FROM t", monkeypatch=monkeypatch, audited=[])
         assert up == quit_pkt
+
+
+# ---------- DDL aditiva e read_only no listener do agente (agent-db-access-via-mcp-only) ----------
+
+def test_read_write_agente_repassa_create_table(monkeypatch):
+    audited: list = []
+    ctx = GateContext(system_id="s", origin="agente", mode="read_write")
+    up, client, packets, quit_pkt = _pump_queries(ctx, "CREATE TABLE entregas (id INT) ENGINE=InnoDB",
+                                                  monkeypatch=monkeypatch, audited=audited)
+    assert up == packets + quit_pkt
+    assert client == b""
+    assert [kw.get("released") for _sql, kw in audited] == [True]
+
+
+def test_read_write_app_recusa_create_table(monkeypatch):
+    ctx = GateContext(system_id="s", origin="app", mode="read_write")
+    up, client, _p, quit_pkt = _pump_queries(ctx, "CREATE TABLE entregas (id INT)", monkeypatch=monkeypatch,
+                                             audited=[])
+    assert up == quit_pkt
+    assert client[4:5] == b"\xff"
+
+
+def test_read_only_agente_recusa_insert_e_repassa_set_e_select(monkeypatch):
+    ctx = GateContext(system_id="s", origin="agente", mode="read_only")
+    up, client, _p, quit_pkt = _pump_queries(ctx, "INSERT INTO t (id) VALUES (1)", "SET NAMES utf8mb4",
+                                             "SELECT * FROM t", monkeypatch=monkeypatch, audited=[])
+    assert up == _query_packet(0, "SET NAMES utf8mb4") + _query_packet(0, "SELECT * FROM t") + quit_pkt
+    assert b"somente-leitura" in client
+
+
+@pytest.mark.parametrize("origin", ["app", "agente"])
+@pytest.mark.parametrize("sql", ["ALTER TABLE t MODIFY COLUMN x BIGINT", "TRUNCATE `t`", "CALL limpa()"])
+def test_sintaxe_mysql_que_o_parser_nao_modela_nao_passa_em_read_write(monkeypatch, origin, sql):
+    """Achado da change agent-db-access-via-mcp-only: o parser cai em `Command` para essa sintaxe
+    e o gate a tratava como DML normal, nos dois listeners."""
+    ctx = GateContext(system_id="s", origin=origin, mode="read_write")
+    up, client, _p, quit_pkt = _pump_queries(ctx, sql, monkeypatch=monkeypatch, audited=[])
+    assert up == quit_pkt
+    assert client[4:5] == b"\xff"
