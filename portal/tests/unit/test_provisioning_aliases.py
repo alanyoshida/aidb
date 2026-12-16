@@ -86,6 +86,22 @@ def test_rotulo_da_ferramenta_leva_descricao_e_modo(editor, tmp_path, active_con
     active_connection(x, "normal", mode="read_write")
     art = _artifacts(x, tmp_path)
     assert set(art["opencode"]) == {"ddl [Banco novo] (DDL liberada)", "leitura (somente-leitura)", "normal"}
-    modes = {label: entry["command"][-1] for label, entry in art["opencode"].items()}
-    assert modes["ddl [Banco novo] (DDL liberada)"] == "schema_admin"
-    assert art["claude"]["ddl"]["args"][-1] == "schema_admin"
+    modes = {m["name"]: m["mode"] for m in art["manifest"]}
+    assert modes == {"ddl": "schema_admin", "leitura": "read_only", "normal": "read_write"}
+    by_name = {m["name"]: m for m in art["manifest"]}
+    assert art["opencode"]["ddl [Banco novo] (DDL liberada)"]["url"].endswith(f":{by_name['ddl']['mcp_port']}/mcp")
+    assert art["claude"]["ddl"]["url"] == art["opencode"]["ddl [Banco novo] (DDL liberada)"]["url"]
+
+
+def test_bigquery_app_recebe_credencial_e_agente_so_o_endereco_do_mcp(editor, tmp_path, active_connection):
+    """change agent-db-access-via-mcp-only, D7: o BigQuery entra no manifesto do sidecar (só
+    com `mcp_port`); a app segue recebendo a credencial, a config do agente não."""
+    x = create_system(editor, "X", "alias-bq")
+    active_connection(x, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password='{"private_key": "segredo-bq"}')
+    art = _artifacts(x, tmp_path)
+    assert art["env"]["DATABASE_URL_DADOS"].startswith("bigquery://proj/ds?credentials_base64=")
+    assert [m["name"] for m in art["manifest"]] == ["dados"]
+    assert set(art["opencode"]) == {"dados"} and set(art["claude"]) == {"dados"}
+    agent_side = json.dumps([art["opencode"], art["claude"]])
+    assert "credentials_base64" not in agent_side and "bigquery://" not in agent_side

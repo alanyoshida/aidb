@@ -6,7 +6,7 @@
 
 1. Login como **editor** → "Novo sistema" → nome + slug.
 2. Aguarde o badge **ativo** (container provisionado, app em `/apps/<slug>` mostrando "ainda não gerada").
-3. Na página do sistema: **Conexões** → ative um dos bancos que um DB Manager autorizou para o sistema (ver [Bancos de dados](#bancos-de-dados-db-manager)). Ao ativar, escolha o **alias** (vira `DATABASE_URL_<ALIAS>` da app e o nome da ferramenta MCP somente leitura do agente) e o **modo de acesso**, até o teto autorizado. Sem nenhum banco autorizado, peça ao DB Manager.
+3. Na página do sistema: **Conexões** → ative um dos bancos que um DB Manager autorizou para o sistema (ver [Bancos de dados](#bancos-de-dados-db-manager)). Ao ativar, escolha o **alias** (vira `DATABASE_URL_<ALIAS>` da app e o nome das ferramentas MCP de banco do agente, o único caminho dele até os dados) e o **modo de acesso**, até o teto autorizado. Sem nenhum banco autorizado, peça ao DB Manager.
 4. **Chat de geração**: peça em PT-BR ("crie um CRUD da tabela clientes com busca e formulário"). Acompanhe o streaming, interrompa se preciso (detalhes em *Chat* abaixo).
 5. Ao concluir: checkpoint criado, app reiniciada e servida em `/apps/<slug>`; "Abrir app" entra com sua identidade (SSO por token HMAC).
 6. **Checkpoints** → "Restaurar" para voltar o código a qualquer ponto (a app reinicia no estado restaurado).

@@ -236,7 +236,8 @@ class DockerProvisioningDriver:
     def _provision_dbgate_sidecar(self, system: System, system_container_id: str, manifest: list[dict]) -> None:
         """Sidecar de gate de banco: container próprio, `network_mode: container:<id>` do
         sistema — enxerga o mesmo loopback, mas tem ciclo de vida independente e é o único a
-        guardar as credenciais reais das conexões. Sem conexão Postgres/MySQL, não sobe nenhum."""
+        guardar as credenciais reais das conexões e serve o MCP de banco do agente. Sem conexão de banco
+        ativa, não sobe nenhum."""
         from .. import provisioning as _p
 
         client = _docker()

@@ -38,6 +38,9 @@ class GateContext:
     # Liberação de DDL e DML em massa (change add-db-manager-role, D8): só o listener de origem
     # `agente` de uma conexão ativa em `schema_admin` a recebe; o da `app`, nunca.
     allow_destructive: bool = False
+    # Modo vigente da conexão (change agent-db-access-via-mcp-only, D6): no listener do agente,
+    # `read_only` recusa escrita e `read_write` libera DDL aditiva. Ausente vale `read_write`.
+    mode: str = "read_write"
 
 
 def _headers() -> dict[str, str]:

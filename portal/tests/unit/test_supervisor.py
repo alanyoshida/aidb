@@ -480,3 +480,82 @@ def test_supervisor_recolhe_orfaos_sem_tocar_nos_filhos_registrados():
     assert int(recolhidos) == 1
     assert so_o_registrado_sobra == "True"
     assert status_registrado == "3"
+
+
+# --- espera dos endpoints MCP antes do agente (change agent-db-access-via-mcp-only, D8) ---
+
+from afsupervisor.supervisor import wait_tcp_ports  # noqa: E402
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_wait_tcp_ports_devolve_vazio_quando_todas_abrem_na_hora():
+    clock = _Clock()
+    tried = []
+
+    def connect(port):
+        tried.append(port)
+
+    assert wait_tcp_ports([15450, 15451], timeout=30, connect=connect, clock=clock, sleep=clock.sleep) == []
+    assert tried == [15450, 15451]
+
+
+def test_wait_tcp_ports_espera_a_porta_que_abre_depois():
+    clock = _Clock()
+
+    def connect(port):
+        if clock.now < 3:
+            raise ConnectionRefusedError
+
+    assert wait_tcp_ports([15450], timeout=30, connect=connect, clock=clock, sleep=clock.sleep) == []
+    assert 3 <= clock.now < 30
+
+
+def test_wait_tcp_ports_desiste_no_tempo_limite_e_lista_as_que_faltaram():
+    clock = _Clock()
+
+    def connect(port):
+        if port == 15451:
+            raise ConnectionRefusedError
+
+    missing = wait_tcp_ports([15450, 15451], timeout=30, connect=connect, clock=clock, sleep=clock.sleep)
+    assert missing == [15451]
+    assert clock.now >= 30
+
+
+def test_harness_espera_as_portas_mcp_antes_de_subir(capsys):
+    runner = FakeRunner()
+    order = []
+    profile = dict(FAKE_PROFILE, wait_tcp_ports=[15450])
+    sup = Supervisor(runner=runner, agent_profile=profile,
+                     port_waiter=lambda ports: order.append(("espera", list(ports))) or [])
+    original_spawn = runner.spawn
+    runner.spawn = lambda *a, **k: order.append(("spawn",)) or original_spawn(*a, **k)
+    sup.start_harness()
+    assert order == [("espera", [15450]), ("spawn",)]
+
+
+def test_harness_sobe_mesmo_com_porta_mcp_fora_do_ar_e_registra(capsys):
+    runner = FakeRunner()
+    profile = dict(FAKE_PROFILE, wait_tcp_ports=[15450, 15451])
+    sup = Supervisor(runner=runner, agent_profile=profile, port_waiter=lambda ports: [15451])
+    sup.start_harness()
+    assert len(runner.spawned) == 1
+    assert "15451" in capsys.readouterr().err
+
+
+def test_harness_sem_portas_mcp_nao_espera():
+    runner = FakeRunner()
+    called = []
+    sup = Supervisor(runner=runner, agent_profile=FAKE_PROFILE, port_waiter=lambda ports: called.append(ports) or [])
+    sup.start_harness()
+    assert called == [] and len(runner.spawned) == 1

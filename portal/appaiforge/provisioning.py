@@ -62,6 +62,11 @@ def _holding_system_lock(fn):
 # (portas "reais" dos bancos) para nunca ser confundida com elas em debug.
 DB_GATE_PORT_BASE = 15400
 
+# Faixa de portas de loopback do MCP de banco servido pelo sidecar (change
+# agent-db-access-via-mcp-only, D1) — uma por conexão ativa, inclusive BigQuery. São as
+# únicas portas de banco que o Landlock libera ao agente.
+DB_MCP_PORT_BASE = 15450
+
 # Porta de loopback do proxy HTTP(S) de saída (change agent-https-forward-proxy)
 # — uma só por sistema (ao contrário do proxy de banco, não há "uma por
 # conexão"), fora da faixa do DB_GATE_PORT_BASE pra nunca colidir mesmo com
@@ -220,11 +225,16 @@ def _loopback_dsn(kind: str, port: int, database: str) -> str:
     return f"{scheme}://127.0.0.1:{port}/{database}"
 
 
+_PROXIED_KINDS = ("postgres", "mysql")
+
+
 def db_connections_manifest(system_id: str) -> list[dict]:
-    """Conexões Postgres/MySQL ativas no sistema com a credencial real e as duas
-    portas de loopback (agente/app, D4) — vai só no env do sidecar (task
-    5.1/5.2), nunca no do sistema. BigQuery fica fora: é HTTPS, não passa
-    pelo proxy de wire protocol (Non-Goals do design).
+    """Conexões ativas no sistema com a credencial real — vai só no env do sidecar (task
+    5.1/5.2), nunca no do sistema.
+
+    Postgres/MySQL ganham as duas portas de loopback do proxy (agente/app, D4). Toda conexão,
+    inclusive BigQuery, ganha a porta do MCP de banco que o sidecar serve (`mcp_port`, change
+    agent-db-access-via-mcp-only, D1/D7); BigQuery não tem proxy de wire protocol (é HTTPS).
 
     Desde a change add-db-manager-role (D6, D8) a entrada é identificada pelo alias da
     ativação, e leva o modo vigente: o sidecar libera DDL no listener do agente só em
@@ -232,19 +242,23 @@ def db_connections_manifest(system_id: str) -> list[dict]:
     from .services.connections import active_connections
 
     manifest = []
-    proxied = [c for c in active_connections(system_id) if c.kind in ("postgres", "mysql")]
-    for i, active in enumerate(proxied):
+    proxied_index = 0
+    for i, active in enumerate(active_connections(system_id)):
         conn, secret = get_connection_secret(active.connection_id)
-        agent_port = DB_GATE_PORT_BASE + i * 2
-        manifest.append({
+        entry = {
             "name": active.alias,
             "kind": active.kind,
             "dsn": connection_string(conn, secret),
             "database": active.database,
-            "agent_port": agent_port,
-            "app_port": agent_port + 1,
+            "mcp_port": DB_MCP_PORT_BASE + i,
             "mode": active.mode,
-        })
+        }
+        if active.kind in _PROXIED_KINDS:
+            agent_port = DB_GATE_PORT_BASE + proxied_index * 2
+            entry["agent_port"] = agent_port
+            entry["app_port"] = agent_port + 1
+            proxied_index += 1
+        manifest.append(entry)
     return manifest
 
 
@@ -258,7 +272,7 @@ def _connection_env(system_id: str, manifest: list[dict]) -> dict[str, str]:
     env: dict[str, str] = {}
     for active in active_connections(system_id):
         entry = manifest_by_name.get(active.alias)
-        if entry is not None:
+        if entry is not None and "app_port" in entry:
             env[f"DATABASE_URL_{active.env_name}"] = _loopback_dsn(active.kind, entry["app_port"], active.database)
         else:  # bigquery (ou kind fora do proxy): sem sidecar, credencial real como antes
             conn, secret = get_connection_secret(active.connection_id)
@@ -279,26 +293,32 @@ def _env_name(name: str) -> str:
 _MODE_TOOL_SUFFIX = {"read_only": " (somente-leitura)", "schema_admin": " (DDL liberada)"}
 
 
-def _agent_db_tools(system_id: str, manifest: list[dict]) -> list[tuple[str, str, list[str]]]:
-    """(alias, rótulo, argumentos do gated-mcp) de cada conexão ativa — o mesmo para os dois
+def _mcp_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}/mcp"
+
+
+def _agent_db_tools(system_id: str, manifest: list[dict]) -> list[tuple[str, str, str]]:
+    """(alias, rótulo, URL do MCP no sidecar) de cada conexão ativa — o mesmo para os dois
     perfis de agente. O rótulo leva a descrição do catálogo e o modo vigente (spec "Contexto
-    da conexão exposto ao agente"); a chave estável é o alias."""
+    da conexão exposto ao agente"); a chave estável é o alias.
+
+    Só endereço HTTP de loopback (change agent-db-access-via-mcp-only, D2): nenhum DSN nem
+    credencial chega à configuração do agente. Conexão sem entrada no manifesto não ganha
+    ferramenta — nunca há fallback para a credencial real."""
     from .services.connections import active_connections
 
     manifest_by_name = {m["name"]: m for m in manifest}
     tools = []
     for active in active_connections(system_id):
         entry = manifest_by_name.get(active.alias)
-        if entry is not None:
-            url = _loopback_dsn(active.kind, entry["agent_port"], active.database)
-        else:
-            conn, secret = get_connection_secret(active.connection_id)
-            url = connection_string(conn, secret)
+        if entry is None or "mcp_port" not in entry:
+            log.warning("conexão %s sem MCP no manifesto do sistema %s; ferramenta omitida", active.alias, system_id)
+            continue
         label = active.alias
         if active.description:
             label = f"{label} [{active.description}]"
         label += _MODE_TOOL_SUFFIX.get(active.mode, "")
-        tools.append((active.alias, label, ["/opt/gated-mcp/mcp_server.py", url, active.kind, active.mode]))
+        tools.append((active.alias, label, _mcp_url(entry["mcp_port"])))
     return tools
 
 
@@ -339,10 +359,10 @@ def write_opencode_config(system: System, config_dir: str, manifest: list[dict])
     provider = catalog.get_provider(system.provider)
     provider_id = provider["provider_id"] if provider else system.provider
     mcp: dict = {}
-    # MCP de LEITURA própria (D2 refinado): escritas do agente passam pelo bash,
-    # que é permissionado (spike 2.1 — permissões do opencode não cobrem ferramentas MCP)
-    for _alias, label, args in _agent_db_tools(system.id, manifest):
-        mcp[label] = {"type": "local", "command": ["python", *args], "enabled": True}
+    # MCP remoto servido pelo sidecar de banco (change agent-db-access-via-mcp-only, D2): é a
+    # única ferramenta do agente para dados, com leitura e escrita conforme o modo da conexão
+    for _alias, label, url in _agent_db_tools(system.id, manifest):
+        mcp[label] = {"type": "remote", "url": url, "enabled": True}
     config = {
         "$schema": "https://opencode.ai/config.json",
         "model": f"{provider_id}/{system.model}",
@@ -428,7 +448,7 @@ def write_claude_code_config(system: System, config_dir: str, manifest: list[dic
     if not tools:
         return
 
-    mcp_servers = {alias: {"command": "python", "args": args} for alias, _label, args in tools}
+    mcp_servers = {alias: {"type": "http", "url": url} for alias, _label, url in tools}
     with open(os.path.join(config_dir, "mcp-servers.json"), "w") as f:
         json.dump({"mcpServers": mcp_servers}, f, indent=2)
 
@@ -455,20 +475,24 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
     de credencial, nunca o valor de nenhum segredo.
 
     `connect_tcp_ports` combina a porta estática do perfil (53, DNS) com as
-    calculadas para este sistema — o `agent_port` (nunca `app_port`: esse é
-    da app gerada, que não roda confinada) de cada conexão do manifesto do
-    proxy de gate de banco (etapa 4), a porta do broker de inferência quando
+    calculadas para este sistema — a `mcp_port` de cada conexão do manifesto
+    (o MCP de banco servido pelo sidecar; nenhuma porta do proxy de banco, change
+    agent-db-access-via-mcp-only), a porta do broker de inferência quando
     habilitado (etapa 3), e a porta do proxy HTTP(S) de saída (change
     agent-https-forward-proxy) — único jeito de alcançar 443/80, que saíram
     da lista estática do perfil. `bind_tcp_ports` é só a porta do próprio
     harness — o agente confinado nunca precisa escutar em outra (etapa 5,
-    change agent-network-perimeter)."""
+    change agent-network-perimeter). `wait_tcp_ports` são as portas MCP que o
+    supervisor espera ficarem prontas antes de subir o agente."""
     from .agent_profiles import get_profile, resolve_credential_env
 
     profile = get_profile(system.agent_profile)
+    # Só as portas do MCP de banco, nunca as do proxy (change agent-db-access-via-mcp-only, D3):
+    # é o que torna o MCP o único caminho do agente até o banco.
+    mcp_ports = [m["mcp_port"] for m in manifest if "mcp_port" in m]
     connect_tcp_ports = (
         list(profile.get("connect_tcp_ports", []))
-        + [m["agent_port"] for m in manifest]
+        + mcp_ports
         + [HTTPS_PROXY_PORT]
     )
     if get_settings().inference_broker_enabled:
@@ -486,6 +510,8 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
         "writable_files": profile.get("writable_files", []),
         "connect_tcp_ports": connect_tcp_ports,
         "bind_tcp_ports": [profile["harness_port"]],
+        # o supervisor espera estes endpoints aceitarem conexão antes de subir o agente (D8)
+        "wait_tcp_ports": mcp_ports,
     }
     os.makedirs(config_dir, exist_ok=True)
     with open(os.path.join(config_dir, "agent-profile.json"), "w") as f:
@@ -575,10 +601,11 @@ def provision_system(system: System) -> str:
         # ignora isto falha ao tentar conectar direto, fail-closed aceito.
         "HTTP_PROXY": f"http://127.0.0.1:{HTTPS_PROXY_PORT}",
         "HTTPS_PROXY": f"http://127.0.0.1:{HTTPS_PROXY_PORT}",
-        # Com API externa ativa, o loopback fica fora do proxy de saída (o design do proxy já previa
-        # "vazio ou loopback"): sem isto, clientes HTTP comuns da app mandavam a chamada ao gateway
-        # (127.0.0.1) pelo proxy, que a recusava. O agente segue preso pelo Landlock por porta.
-        "NO_PROXY": "127.0.0.1,localhost" if external_api_env else "",
+        # Com API externa ou conexão de banco ativa, o loopback fica fora do proxy de saída (o design
+        # do proxy já previa "vazio ou loopback"): sem isto, clientes HTTP comuns mandavam a chamada
+        # ao gateway ou ao MCP de banco (127.0.0.1, change agent-db-access-via-mcp-only) pelo proxy,
+        # que a recusava com 403. O agente segue preso pelo Landlock por porta.
+        "NO_PROXY": "127.0.0.1,localhost" if external_api_env or manifest else "",
         **(
             {}
             if deploy_only

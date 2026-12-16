@@ -225,3 +225,48 @@ def test_provision_system_injeta_http_proxy_env_no_container_principal(editor, t
     env = main_call["environment"]
     assert env["HTTP_PROXY"] == f"http://127.0.0.1:{HTTPS_PROXY_PORT}"
     assert env["HTTPS_PROXY"] == f"http://127.0.0.1:{HTTPS_PROXY_PORT}"
+
+
+# ---------- sidecar de banco também para BigQuery (change agent-db-access-via-mcp-only, D7) ----------
+
+def test_provision_system_sobe_sidecar_de_banco_so_com_bigquery(editor, tmp_path, monkeypatch, active_connection):
+    from appaiforge.provisioning import dbgate_sidecar_name
+
+    system = create_system(editor, "Sys", "prov-dbgate-bq", provider="openrouter")
+    active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password="{}")
+    calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
+
+    sidecar_call = next(c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug))
+    manifest = json.loads(sidecar_call["environment"]["APPAIFORGE_DB_CONNECTIONS"])
+    assert [(m["name"], m["kind"]) for m in manifest] == [("dados", "bigquery")]
+    assert "mcp_port" in manifest[0]
+
+
+def test_provision_system_sem_conexao_nao_sobe_sidecar_de_banco(editor, tmp_path, monkeypatch):
+    from appaiforge.provisioning import dbgate_sidecar_name
+
+    system = create_system(editor, "Sys", "prov-dbgate-vazio", provider="openrouter")
+    calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
+    assert not [c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug)]
+
+
+def test_kubernetes_dbgate_container_leva_manifesto_com_bigquery(editor):
+    from appaiforge.drivers.kubernetes_driver import _dbgate_container
+
+    system = create_system(editor, "Sys", "k8s-dbgate-bq", provider="openrouter")
+    manifest = [{"name": "dados", "kind": "bigquery", "dsn": "bigquery://p/d", "mcp_port": 15450}]
+    container = _dbgate_container(system, manifest, get_settings())
+    env = {e.name: e.value for e in container.env}
+    assert json.loads(env["APPAIFORGE_DB_CONNECTIONS"]) == manifest
+    assert container.command == ["python", "/opt/dbproxy/sidecar.py"]
+
+
+def test_com_conexao_de_banco_o_loopback_fica_fora_do_proxy_de_saida(editor, tmp_path, monkeypatch, active_connection):
+    """O MCP de banco é HTTP em 127.0.0.1 (change agent-db-access-via-mcp-only): pelo proxy de
+    saída a chamada voltava 403 e o agente ficava sem a ferramenta."""
+    system = create_system(editor, "Sys", "prov-noproxy-db", provider="openrouter")
+    active_connection(system, "logistica")
+    calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
+    main_call = next(c for c in calls if "volumes" in c)
+    assert main_call["environment"]["NO_PROXY"] == "127.0.0.1,localhost"

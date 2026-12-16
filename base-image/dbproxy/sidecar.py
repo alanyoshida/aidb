@@ -5,8 +5,12 @@ Um processo por sistema (container próprio, `network_mode: container:<id>`
 do sistema — ADR D1) que sobe, para cada conexão Postgres/MySQL do
 manifesto, dois listeners de loopback: um pra origem `agente` (MCP/bash,
 porta "agent_port") e um pra origem `app` (app gerada, porta "app_port") —
-D4, atribuição de origem por listener separado. BigQuery não entra aqui:
-é HTTPS, segue direto pelo broker da etapa 3 (Non-Goals do design).
+D4, atribuição de origem por listener separado. BigQuery não ganha proxy
+de wire protocol (é HTTPS).
+
+Desde a change agent-db-access-via-mcp-only, o sidecar também serve o MCP de
+banco de cada conexão (porta "mcp_port", HTTP em loopback), inclusive BigQuery:
+é a única ferramenta do agente para acessar dados.
 
 Manifesto (`APPAIFORGE_DB_CONNECTIONS`, uma entrada por conexão, JSON):
     {"name": "...", "kind": "postgres"|"mysql",
@@ -47,18 +51,61 @@ def build_tasks(system_id: str, connections: list[dict], gate_mode: str = "shado
     for conn in connections:
         kind = conn["kind"]
         if kind not in _SERVE:
-            log("kind desconhecido, ignorando conexão:", conn.get("name"), kind)
+            if kind != "bigquery":  # BigQuery só ganha MCP (mcp_commands), sem proxy de wire protocol
+                log("kind desconhecido, ignorando conexão:", conn.get("name"), kind)
             continue
         cfg = _UPSTREAM_CONFIG[kind].from_dsn(conn["dsn"])
         serve = _SERVE[kind]
-        schema_admin = conn.get("mode", "read_write") == "schema_admin"
+        mode = conn.get("mode", "read_write")
+        schema_admin = mode == "schema_admin"
         for origin, port in (("agente", conn["agent_port"]), ("app", conn["app_port"])):
             gate_ctx = portal_gate.GateContext(
                 system_id=system_id, origin=origin, connection_name=conn["name"],
-                allow_destructive=schema_admin and origin == "agente",
+                allow_destructive=schema_admin and origin == "agente", mode=mode,
             )
             tasks.append(serve("127.0.0.1", port, cfg, gate_ctx, gate_mode))
     return tasks
+
+
+_LOOPBACK_SCHEMES = {"postgres": "postgresql", "mysql": "mysql"}
+MCP_SCRIPT = "/opt/gated-mcp/mcp_server.py"
+
+
+def mcp_commands(connections: list[dict], python: str = sys.executable,
+                 script: str = MCP_SCRIPT) -> list[tuple[str, list[str]]]:
+    """Um MCP de banco por conexão com `mcp_port` (change agent-db-access-via-mcp-only, D1/D7).
+
+    Postgres/MySQL: o MCP fala com o listener de origem `agente` deste próprio sidecar, por DSN
+    de loopback sem credencial — toda statement passa pelo gate e pela auditoria. BigQuery não
+    tem proxy: o MCP recebe o DSN com a credencial, que só existe neste container."""
+    cmds = []
+    for conn in connections:
+        port = conn.get("mcp_port")
+        if port is None:
+            continue
+        kind = conn["kind"]
+        if kind in _LOOPBACK_SCHEMES:
+            dsn = f"{_LOOPBACK_SCHEMES[kind]}://127.0.0.1:{conn['agent_port']}/{conn.get('database', '')}"
+        else:
+            dsn = conn["dsn"]
+        mode = conn.get("mode", "read_write")
+        cmds.append((conn["name"], [python, script, dsn, kind, mode, "--http-port", str(port)]))
+    return cmds
+
+
+async def supervise_mcp(name: str, argv: list[str], base: float = 1.0, cap: float = 30.0) -> None:
+    """Mantém um MCP de banco no ar, reiniciando com backoff exponencial se ele sair."""
+    failures = 0
+    while True:
+        log("subindo MCP de banco:", name, "porta", argv[-1])
+        started = asyncio.get_event_loop().time()
+        proc = await asyncio.create_subprocess_exec(*argv)
+        code = await proc.wait()
+        # um processo que ficou de pé por um bom tempo zera o backoff
+        failures = 1 if asyncio.get_event_loop().time() - started > cap else failures + 1
+        delay = min(cap, base * (2 ** (failures - 1)))
+        log(f"MCP de banco {name} saiu com código {code}; reiniciando em {delay:.0f}s")
+        await asyncio.sleep(delay)
 
 
 async def main_async() -> None:
@@ -69,12 +116,14 @@ async def main_async() -> None:
     connections = json.loads(os.environ.get("APPAIFORGE_DB_CONNECTIONS", "[]"))
     gate_mode = os.environ.get("APPAIFORGE_DB_GATE_MODE", "shadow")
     tasks = build_tasks(system_id, connections, gate_mode)
-    if not tasks:
-        log("nenhuma conexão Postgres/MySQL neste sistema — sidecar ocioso")
+    mcp_tasks = [supervise_mcp(name, argv) for name, argv in mcp_commands(connections)]
+    if not tasks and not mcp_tasks:
+        log("nenhuma conexão de banco neste sistema — sidecar ocioso")
         await asyncio.Event().wait()
         return
-    log(f"subindo {len(tasks)} listener(s) para {len(connections)} conexão(ões), modo {gate_mode}")
-    await asyncio.gather(*tasks)
+    log(f"subindo {len(tasks)} listener(s) e {len(mcp_tasks)} MCP(s) para {len(connections)} conexão(ões), "
+        f"modo {gate_mode}")
+    await asyncio.gather(*tasks, *mcp_tasks)
 
 
 def main() -> None:

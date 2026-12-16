@@ -6,7 +6,9 @@ Landlock por filesystem (etapa 2) não cobre rede: o agente confinado em
 proxy de gate de banco (etapa 4), bastando descobrir o endereço. Este teste
 prova que isso fecha: um script real, aplicando o mesmo `apply_landlock_net`
 de produção com o perfil real escrito pelo provisionamento, consegue
-conectar no `agent_port` do proxy mas não na porta real do Postgres —
+conectar no MCP de banco servido pelo sidecar (`mcp_port`), mas não nas portas
+do proxy (`agent_port`/`app_port`, change agent-db-access-via-mcp-only: o MCP é o
+único caminho do agente até o banco) nem na porta real do Postgres —
 mesmo quando as duas são alcançáveis na rede (o teste usa o gateway Docker
 como host das duas, não "localhost", que só faz sentido do lado de fora do
 container; ver test_db_gate_proxy.py para o mesmo achado).
@@ -72,7 +74,7 @@ def _wait_dbgate_port_ready(container, port: int, deadline_s: float = 20) -> Non
     raise AssertionError(f"proxy de gate de banco não respondeu em {port} a tempo")
 
 
-def test_agente_sandboxed_alcanca_o_proxy_mas_nao_o_postgres_real(system, docker_env, live_pg, register_connection):
+def test_agente_sandboxed_so_alcanca_o_mcp_de_banco(system, docker_env, live_pg, register_connection):
     from appaiforge.config import get_settings
     from appaiforge.edge import system_container_name
     from appaiforge.models import ExecutionMode
@@ -95,16 +97,16 @@ def test_agente_sandboxed_alcanca_o_proxy_mas_nao_o_postgres_real(system, docker
 
     manifest = db_connections_manifest(system.id)
     (entry,) = [m for m in manifest if m["name"] == "vendas"]
-    agent_port = entry["agent_port"]
+    agent_port, app_port, mcp_port = entry["agent_port"], entry["app_port"], entry["mcp_port"]
 
     container = _client().containers.get(system_container_name(system.slug))
     profile_json = container.exec_run(["cat", "/opencode-config/agent-profile.json"]).output.decode()
     profile = json.loads(profile_json)
-    assert agent_port in profile["connect_tcp_ports"], "agent_port da conexão real deveria estar na lista"
-    assert live_pg["port"] not in profile["connect_tcp_ports"], (
-        "a porta real do Postgres não deveria estar liberada — só a do proxy"
-    )
+    assert mcp_port in profile["connect_tcp_ports"], "a porta do MCP de banco deveria estar na lista"
+    for port in (agent_port, app_port, live_pg["port"]):
+        assert port not in profile["connect_tcp_ports"], f"a porta {port} não deveria estar liberada ao agente"
     _wait_dbgate_port_ready(container, agent_port)
+    _wait_dbgate_port_ready(container, mcp_port)
 
     script = f"""
 import sys, socket, json
@@ -116,22 +118,22 @@ sandbox.apply_landlock_net(
     bind_tcp_ports={profile["bind_tcp_ports"]!r},
 )
 
-resultado = {{}}
-try:
-    s = socket.create_connection(("127.0.0.1", {agent_port}), timeout=5)
-    resultado["proxy"] = "ok"
-    s.close()
-except Exception as exc:
-    resultado["proxy"] = f"{{type(exc).__name__}}: {{exc}}"
+def tenta(host, port):
+    try:
+        s = socket.create_connection((host, port), timeout=5)
+        s.close()
+        return "ok"
+    except PermissionError as exc:
+        return f"negado: {{exc}}"
+    except Exception as exc:
+        return f"{{type(exc).__name__}}: {{exc}}"
 
-try:
-    s = socket.create_connection(("{gateway}", {live_pg["port"]}), timeout=5)
-    resultado["bypass_postgres_real"] = "PASSOU (inesperado)"
-    s.close()
-except PermissionError as exc:
-    resultado["bypass_postgres_real"] = f"negado: {{exc}}"
-except Exception as exc:
-    resultado["bypass_postgres_real"] = f"{{type(exc).__name__}}: {{exc}}"
+resultado = {{
+    "mcp": tenta("127.0.0.1", {mcp_port}),
+    "proxy_agente": tenta("127.0.0.1", {agent_port}),
+    "proxy_app": tenta("127.0.0.1", {app_port}),
+    "bypass_postgres_real": tenta("{gateway}", {live_pg["port"]}),
+}}
 
 print(json.dumps(resultado))
 """
@@ -139,5 +141,6 @@ print(json.dumps(resultado))
     assert result.exit_code == 0, result.output.decode()
     resultado = json.loads(result.output.decode().strip().splitlines()[-1])
 
-    assert resultado["proxy"] == "ok", resultado
-    assert resultado["bypass_postgres_real"].startswith("negado:"), resultado
+    assert resultado["mcp"] == "ok", resultado
+    for chave in ("proxy_agente", "proxy_app", "bypass_postgres_real"):
+        assert resultado[chave].startswith("negado:"), resultado

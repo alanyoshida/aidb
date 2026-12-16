@@ -31,7 +31,9 @@ def editor(clean_db):
 
 
 def _config(tmp_path, system):
-    write_opencode_config(system, str(tmp_path), [])
+    from appaiforge.provisioning import db_connections_manifest
+
+    write_opencode_config(system, str(tmp_path), db_connections_manifest(system.id))
     with open(tmp_path / "opencode.json") as f:
         return json.load(f)
 
@@ -95,8 +97,7 @@ def test_nome_tool_com_descricao_e_read_only(editor, tmp_path, target, active_co
     config = _config(tmp_path, system)
     mcp_keys = list(config["mcp"].keys())
     assert mcp_keys == ["analytics [Dados analíticos] (somente-leitura)"]
-    cmd = config["mcp"][mcp_keys[0]]["command"]
-    assert cmd[-1] == "read_only"
+    assert config["mcp"][mcp_keys[0]]["type"] == "remote"
 
 
 def test_nome_tool_com_descricao_sem_read_only(editor, tmp_path, target, active_connection):
@@ -108,8 +109,7 @@ def test_nome_tool_com_descricao_sem_read_only(editor, tmp_path, target, active_
     config = _config(tmp_path, system)
     mcp_keys = list(config["mcp"].keys())
     assert mcp_keys == ["operacional [Banco principal]"]
-    cmd = config["mcp"][mcp_keys[0]]["command"]
-    assert cmd[-1] == "read_write"
+    assert config["mcp"][mcp_keys[0]]["type"] == "remote"
 
 
 def test_nome_tool_sem_descricao_sem_read_only(editor, tmp_path, target, active_connection):
@@ -121,14 +121,12 @@ def test_nome_tool_sem_descricao_sem_read_only(editor, tmp_path, target, active_
     config = _config(tmp_path, system)
     mcp_keys = list(config["mcp"].keys())
     assert mcp_keys == ["simples"]
-    cmd = config["mcp"]["simples"]["command"]
-    assert cmd[-1] == "read_write"
+    assert config["mcp"]["simples"]["type"] == "remote"
 
 
-def test_mcp_usa_dsn_de_loopback_sem_credencial_quando_ha_manifesto(editor, tmp_path, target, active_connection):
-    """Task 5.2: com o manifesto do sidecar, o comando do MCP aponta pro
-    loopback (porta `agent_port`) sem usuário nem senha — a credencial real
-    só existe no env do sidecar, nunca aqui."""
+def test_mcp_remoto_aponta_para_o_sidecar_sem_dsn_nem_credencial(editor, tmp_path, target, active_connection):
+    """change agent-db-access-via-mcp-only, D2: a ferramenta é um MCP remoto servido pelo
+    sidecar (porta `mcp_port`); a configuração do agente não tem DSN nem credencial."""
     from appaiforge.provisioning import db_connections_manifest
 
     system = create_system(editor, "LOOP", "prov-loopback")
@@ -141,10 +139,10 @@ def test_mcp_usa_dsn_de_loopback_sem_credencial_quando_ha_manifesto(editor, tmp_
     with open(tmp_path / "opencode.json") as f:
         config = json.load(f)
 
-    url = config["mcp"]["vendas"]["command"][2]
-    assert url.startswith("postgresql://127.0.0.1:")
-    assert "@" not in url  # sem "user:senha@" — DSN de loopback não carrega credencial
-    assert url.endswith(f"/{target['database']}")
+    entry = config["mcp"]["vendas"]
+    assert entry == {"type": "remote", "url": f"http://127.0.0.1:{manifest[0]['mcp_port']}/mcp", "enabled": True}
+    raw = json.dumps(config)
+    assert target["password"] not in raw and "postgresql://" not in raw
 
 
 # ---------- permission.bash: globs de SQL (task 7.1) ----------
@@ -249,23 +247,25 @@ def test_write_agent_profile_declara_comando_cwd_e_porta(editor, tmp_path):
 
 # ---------- portas TCP do Landlock de rede (etapa 5, change agent-network-perimeter) ----------
 
-def test_connect_tcp_ports_inclui_agent_port_de_cada_conexao_do_manifesto(editor, tmp_path):
-    """O agent_port do proxy de gate (nunca app_port, que é da app gerada,
-    não confinada) entra nas portas liberadas do agente — sem isso, o
-    Landlock de rede trancaria o próprio MCP/bash fora do banco de verdade."""
+def test_connect_tcp_ports_libera_so_as_portas_mcp_do_manifesto(editor, tmp_path):
+    """change agent-db-access-via-mcp-only, D3: o agente alcança só o MCP de cada conexão;
+    nenhuma porta do proxy de banco (agente ou app) entra na lista — é isso que faz do MCP
+    o único caminho do agente até o banco. As mesmas portas vão em `wait_tcp_ports` (D8)."""
     from appaiforge.provisioning import write_agent_profile
 
     system = create_system(editor, "NET1", "prov-net-manifesto")
     manifest = [
-        {"name": "vendas", "agent_port": 15400, "app_port": 15401},
-        {"name": "fiscal", "agent_port": 15402, "app_port": 15403},
+        {"name": "vendas", "kind": "postgres", "agent_port": 15400, "app_port": 15401, "mcp_port": 15450},
+        {"name": "fiscal", "kind": "mysql", "agent_port": 15402, "app_port": 15403, "mcp_port": 15451},
+        {"name": "bq", "kind": "bigquery", "mcp_port": 15452},
     ]
     payload = write_agent_profile(system, str(tmp_path), manifest)
 
-    assert 15400 in payload["connect_tcp_ports"]
-    assert 15402 in payload["connect_tcp_ports"]
-    assert 15401 not in payload["connect_tcp_ports"]
-    assert 15403 not in payload["connect_tcp_ports"]
+    for port in (15450, 15451, 15452):
+        assert port in payload["connect_tcp_ports"]
+    for port in (15400, 15401, 15402, 15403):
+        assert port not in payload["connect_tcp_ports"]
+    assert payload["wait_tcp_ports"] == [15450, 15451, 15452]
     assert 53 in payload["connect_tcp_ports"]
     # 443/80 saíram da lista estática (change agent-https-forward-proxy) — só
     # a porta do proxy HTTP(S) de saída continua liberada pra essa faixa
@@ -283,6 +283,7 @@ def test_connect_tcp_ports_sem_manifesto_mantem_so_as_estaticas(editor, tmp_path
     payload = write_agent_profile(system, str(tmp_path), [])
 
     assert payload["connect_tcp_ports"] == [53, HTTPS_PROXY_PORT]
+    assert payload["wait_tcp_ports"] == []
 
 
 def test_connect_tcp_ports_inclui_porta_do_broker_quando_habilitado(editor, tmp_path, monkeypatch):
@@ -527,7 +528,7 @@ def test_broker_credential_env_injeta_token_e_nao_chave(editor, monkeypatch):
 
 # ---------- manifesto do sidecar de gate de banco (task 5.1/5.2) ----------
 
-def test_db_connections_manifest_so_pega_postgres_e_mysql(editor, target, active_connection):
+def test_db_connections_manifest_inclui_bigquery_so_com_mcp(editor, target, active_connection):
     from appaiforge.db import session_scope
     from appaiforge.models import DbConnection
     from appaiforge.provisioning import db_connections_manifest
@@ -544,7 +545,13 @@ def test_db_connections_manifest_so_pega_postgres_e_mysql(editor, target, active
     )
 
     manifest = db_connections_manifest(system.id)
-    assert [m["name"] for m in manifest] == ["pg1"]  # bigquery fica de fora
+    assert [m["name"] for m in manifest] == ["pg1", "bq1"]
+    pg, bq = manifest
+    assert {"agent_port", "app_port", "mcp_port"} <= set(pg)
+    # BigQuery não tem proxy de wire protocol: só a porta do MCP, que roda no sidecar
+    assert bq["kind"] == "bigquery" and "agent_port" not in bq and "app_port" not in bq
+    assert bq["dsn"].startswith("bigquery://meuproj/meudataset")
+    assert pg["mcp_port"] != bq["mcp_port"]
 
 
 def test_db_connections_manifest_portas_distintas_e_pares_agente_app(editor, target, active_connection):
@@ -568,6 +575,11 @@ def test_db_connections_manifest_portas_distintas_e_pares_agente_app(editor, tar
         assert m["app_port"] == m["agent_port"] + 1
         assert m["agent_port"] >= DB_GATE_PORT_BASE
         assert m["dsn"].startswith("postgresql://") and target["username"] in m["dsn"]  # credencial real, só pro sidecar
+    from appaiforge.provisioning import DB_MCP_PORT_BASE
+
+    mcp_ports = [m["mcp_port"] for m in manifest]
+    assert mcp_ports == [DB_MCP_PORT_BASE, DB_MCP_PORT_BASE + 1]
+    assert not set(mcp_ports) & set(ports)
 
 
 def test_dbgate_sidecar_name_deriva_do_nome_do_container_do_sistema():
