@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from appaiforge import auth
 from appaiforge.db import session_scope
-from appaiforge.models import User, UserType
+from appaiforge.models import DbConnection, User, UserType
 from appaiforge.services import audit, connections
 from appaiforge.services.systems import create_system
 
@@ -317,6 +317,21 @@ def test_check_connection_health_nao_levanta_excecao(people, target):
     conn = _create(target, actor=people["dba"])
     with patch("appaiforge.services.connections.psycopg.connect", side_effect=RuntimeError("falha inesperada")):
         connections.check_connection_health(conn["id"])
+
+
+def test_check_connection_health_credencial_que_nao_decifra_fica_degradada(people, target, caplog):
+    """Credencial gravada com outra chave (ou corrompida): a conexão não tem como ser usada, então
+    fica degradada como qualquer outra que não conecta, e o log diz por quê sem traceback."""
+    conn = _create(target, actor=people["dba"])
+    with session_scope() as s:
+        s.get(DbConnection, conn["id"]).password_encrypted = "x"
+    with patch("appaiforge.services.connections.psycopg.connect") as connect, caplog.at_level("WARNING"):
+        connections.check_connection_health(conn["id"])
+    connect.assert_not_called()
+    item = connections.get_catalog_connection(conn["id"])
+    assert item["status"] == "degraded" and item["status_checked_at"] is not None
+    [record] = [r for r in caplog.records if conn["id"] in r.getMessage()]
+    assert "não decifra" in record.getMessage() and record.exc_info is None
 
 
 def test_nunca_verificada_fica_desconhecida(people, target):

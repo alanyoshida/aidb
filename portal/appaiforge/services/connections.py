@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 import psycopg
+from cryptography.fernet import InvalidToken
 from sqlalchemy import select
 
 from ..db import session_scope
@@ -866,14 +867,22 @@ def check_connection_health(conn_id: str) -> None:
         port = conn.port
         database = conn.database
         username = conn.username
-        secret = decrypt_secret(conn.password_encrypted)
+        password_encrypted = conn.password_encrypted
 
     new_status = "unknown"
     try:
-        _test_connection_2s(kind, host, port, database, username, secret)
-        new_status = "healthy"
-    except Exception:
+        secret = decrypt_secret(password_encrypted)
+    except InvalidToken:
+        # Cifrada com outra chave (APPAIFORGE_SECRET_KEY trocada) ou corrompida: sem a senha, a
+        # conexão não tem como ser usada. Uma linha de aviso por checagem, sem traceback.
+        log.warning("conexão %s: credencial não decifra com a chave atual; marcada como degradada", conn_id)
         new_status = "degraded"
+    else:
+        try:
+            _test_connection_2s(kind, host, port, database, username, secret)
+            new_status = "healthy"
+        except Exception:
+            new_status = "degraded"
 
     with session_scope() as s:
         conn = s.get(DbConnection, conn_id)
