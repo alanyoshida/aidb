@@ -52,11 +52,21 @@ libera ao agente só a porta do MCP, nunca as do proxy nem a do banco real.
   sistemas e pede confirmação.
 - **Em modo `shadow` o `schema_admin` não muda nada**, porque em sombra nada é recusado.
 - **BigQuery não tem `schema_admin`** nem proxy de wire protocol: o MCP dele também roda no sidecar, e o `execute_sql` dele só aceita o que o modo permite.
+- **A chave da Service Account do BigQuery fica só no sidecar.** A app recebe
+  `DATABASE_URL_<ALIAS>=bigquery://<projeto>/<dataset>?user_supplied_client=True`, sem credencial, e
+  `BIGQUERY_ENDPOINT_<ALIAS>`, um gateway HTTP em loopback servido pelo sidecar. O gateway repassa a API
+  REST do BigQuery acrescentando o token da Service Account, descarta qualquer `Authorization` vindo da
+  app e só aceita caminhos do projeto da conexão (o resto recebe 403). Antes, a chave ia inteira no
+  ambiente da app, e o agente, no mesmo container, conseguia lê-la pelo `/proc` da app. O agente não
+  alcança o gateway: o Landlock dele só libera a porta do MCP. A Storage Read API (gRPC) não passa
+  pelo gateway.
 
-**Limitação conhecida: na app gerada, `read_only` não bloqueia escrita.** O proxy recusa escrita
-do agente numa conexão `read_only`, mas o listener da app segue o gate normal: a app ainda
-consegue escrever (DML escopado). Para isolamento real de leitura, cadastre no catálogo uma
-conexão com um usuário de banco que só tenha permissão de leitura.
+**Limitação conhecida: em PostgreSQL/MySQL, `read_only` não bloqueia escrita da app gerada.** O
+proxy recusa escrita do agente numa conexão `read_only`, mas o listener da app segue o gate normal: a
+app ainda consegue escrever (DML escopado). Para isolamento real de leitura, cadastre no catálogo uma
+conexão com um usuário de banco que só tenha permissão de leitura. No BigQuery, `read_only` vale
+também para a app: o gateway pede o token com escopo `bigquery.readonly`, e o próprio Google recusa
+a escrita.
 
 ## Confinamento do agente
 

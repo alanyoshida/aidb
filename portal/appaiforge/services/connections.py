@@ -796,7 +796,29 @@ def connections_agents_md_section(system_id: str) -> str:
         kind = _KIND_LABELS.get(conn.kind, conn.kind)
         allows = _MODE_ALLOWS.get(conn.mode, conn.mode)
         lines.append(f"- `{conn.alias}` ({kind}){desc}. Modo {allows}.")
+    bigquery = [c.alias for c in active if c.kind == "bigquery"]
+    if bigquery:
+        lines += ["", *_bigquery_app_lines(bigquery)]
     return "\n".join(lines) + "\n"
+
+
+def _bigquery_app_lines(aliases: list[str]) -> list[str]:
+    """Como a app gerada usa BigQuery (change bigquery-credential-out-of-app, D4/D5/D8)."""
+    names = ", ".join(f"`{a}`" for a in aliases)
+    return [
+        f"### BigQuery na app ({names})",
+        "- A app NÃO tem a chave da Service Account. Ela recebe `DATABASE_URL_<ALIAS>` sem credencial e",
+        "  `BIGQUERY_ENDPOINT_<ALIAS>`, um gateway local que autoriza cada requisição.",
+        "- Use SEMPRE o helper `portal_templates/bigquery_client.py` (copie para a app):",
+        "  `bigquery_client(\"<alias>\")` devolve o `google.cloud.bigquery.Client`; `bigquery_engine(\"<alias>\")`,",
+        "  o engine SQLAlchemy. Tabelas sem projeto/dataset resolvem para o dataset da conexão.",
+        "- Dependências no venv da app: `uv add google-cloud-bigquery sqlalchemy-bigquery`.",
+        "- Não use `credentials_base64`, `GOOGLE_APPLICATION_CREDENTIALS` nem `google-cloud-bigquery-storage`;",
+        "  em `to_dataframe()`/`to_arrow()` passe `create_bqstorage_client=False`.",
+        "- Em modo somente-leitura, a escrita da app também é recusada pelo BigQuery.",
+        "- App feita antes deste formato (cliente montado com `credentials_base64`) não conecta mais:",
+        "  ao editá-la, troque a criação do cliente pelo helper.",
+    ]
 
 
 def _active_system_ids(connection_id: str) -> list[str]:

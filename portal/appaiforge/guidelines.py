@@ -50,6 +50,8 @@ Você é o agente de código deste sistema. Siga estas regras em toda geração:
   - DDL (DROP/TRUNCATE/ALTER) levanta `GateBlocked` e nunca é enviada ao banco.
 - Adicione a dependência no venv da app: `uv add sqlglot asyncpg`.
 - Nunca use o pool/asyncpg diretamente para escrita, nunca grave credenciais em código.
+- BigQuery: use `portal_templates/bigquery_client.py` (copie para a app), nunca credencial própria
+  — a seção "Bancos de dados deste sistema" explica.
 - O banco é de produção: opere apenas o que foi pedido.
 
 ## Teste antes de concluir (OBRIGATÓRIO)
@@ -134,7 +136,7 @@ def update_content(content: str, updated_by_id: str | None, updated_by_email: st
     return version
 
 
-TEMPLATE_FILES = ["identity.py", "sqlgate.py", "dbgate.py"]
+TEMPLATE_FILES = ["identity.py", "sqlgate.py", "dbgate.py", "bigquery_client.py"]
 TEMPLATES_PACKAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_template")
 
 

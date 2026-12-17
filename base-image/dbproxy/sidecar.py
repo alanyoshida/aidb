@@ -6,7 +6,9 @@ do sistema — ADR D1) que sobe, para cada conexão Postgres/MySQL do
 manifesto, dois listeners de loopback: um pra origem `agente` (MCP/bash,
 porta "agent_port") e um pra origem `app` (app gerada, porta "app_port") —
 D4, atribuição de origem por listener separado. BigQuery não ganha proxy
-de wire protocol (é HTTPS).
+de wire protocol (é HTTPS): desde a change bigquery-credential-out-of-app, a
+app fala com ele por um gateway HTTP na "app_port" (`bq_gateway`), que põe o
+token da Service Account em cada requisição.
 
 Desde a change agent-db-access-via-mcp-only, o sidecar também serve o MCP de
 banco de cada conexão (porta "mcp_port", HTTP em loopback), inclusive BigQuery:
@@ -34,6 +36,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bq_gateway  # noqa: E402
 import mysql_proxy  # noqa: E402
 import pg_proxy  # noqa: E402
 import portal_gate  # noqa: E402
@@ -46,13 +49,17 @@ def log(*args) -> None:
     print("[dbproxy-sidecar]", *args, flush=True)
 
 
-def build_tasks(system_id: str, connections: list[dict], gate_mode: str = "shadow") -> list:
+def build_tasks(system_id: str, connections: list[dict], gate_mode: str = "shadow", env=None) -> list:
     tasks = []
     for conn in connections:
         kind = conn["kind"]
+        if kind == "bigquery":
+            # só o gateway da app; o agente usa o MCP (mcp_commands) e não tem listener aqui
+            if "app_port" in conn:
+                tasks.append(bq_gateway.serve("127.0.0.1", conn["app_port"], bq_gateway.from_connection(conn, env)))
+            continue
         if kind not in _SERVE:
-            if kind != "bigquery":  # BigQuery só ganha MCP (mcp_commands), sem proxy de wire protocol
-                log("kind desconhecido, ignorando conexão:", conn.get("name"), kind)
+            log("kind desconhecido, ignorando conexão:", conn.get("name"), kind)
             continue
         cfg = _UPSTREAM_CONFIG[kind].from_dsn(conn["dsn"])
         serve = _SERVE[kind]

@@ -39,8 +39,29 @@ def test_build_tasks_cria_dois_listeners_por_conexao(monkeypatch):
 
 
 def test_build_tasks_ignora_kind_desconhecido():
-    connections = [{"name": "bq", "kind": "bigquery", "dsn": "bigquery://x/y", "agent_port": 1, "app_port": 2}]
+    connections = [{"name": "x", "kind": "oracle", "dsn": "oracle://x/y", "agent_port": 1, "app_port": 2}]
     assert sidecar.build_tasks("sys-1", connections) == []
+
+
+def test_bigquery_ganha_so_o_gateway_da_app(monkeypatch):
+    """change bigquery-credential-out-of-app, task 1.3: um gateway na `app_port`, nenhum listener de
+    agente — o agente só fala com o BigQuery pelo MCP."""
+    served = []
+
+    async def fake_serve(host, port, gateway):
+        served.append((host, port, gateway.name, gateway.project, gateway._token_source is None))
+
+    monkeypatch.setattr(sidecar.bq_gateway, "serve", fake_serve)
+    connections = [{"name": "dw", "kind": "bigquery", "dsn": "bigquery://proj/ds", "mcp_port": 15450,
+                    "app_port": 15401, "mode": "read_only"}]
+    tasks = sidecar.build_tasks("sys-1", connections, env={"BIGQUERY_EMULATOR_HOST": "http://emu:9050"})
+    assert len(tasks) == 1
+
+    async def go():
+        await asyncio.gather(*tasks)
+
+    _run(go())
+    assert served == [("127.0.0.1", 15401, "dw", "proj", True)]
 
 
 def test_build_tasks_sem_conexoes_devolve_lista_vazia():

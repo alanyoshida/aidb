@@ -99,7 +99,14 @@ def _bq_client():
         from google.oauth2 import service_account
 
         _bq_project, _bq_dataset, sa_json = _parse_bq_url(DATABASE_URL)
-        creds = service_account.Credentials.from_service_account_info(json.loads(sa_json), scopes=_bq_scopes())
+        if os.environ.get("BIGQUERY_EMULATOR_HOST"):
+            # só em teste: o emulador não valida autorização e a lib já aponta para ele pela env
+            # (change bigquery-credential-out-of-app, D7)
+            import google.auth.credentials
+
+            creds = google.auth.credentials.AnonymousCredentials()
+        else:
+            creds = service_account.Credentials.from_service_account_info(json.loads(sa_json), scopes=_bq_scopes())
         _bq_client_inst = bigquery.Client(project=_bq_project, credentials=creds)
     return _bq_client_inst, _bq_project, _bq_dataset
 

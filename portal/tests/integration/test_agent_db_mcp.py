@@ -255,3 +255,115 @@ def test_mysql_agente_escreve_pelo_mcp_e_nao_alcanca_o_proxy(system, docker_env,
         assert [r["nome"] for r in json.loads(res[steps[3][1]])] == ["parafuso", "arruela"]
         assert "DDL liberada" in res[steps[4][1]]
         assert out["proxy_agente"].startswith("negado:"), out
+
+
+# ---------- BigQuery: chave só no sidecar, app pelo gateway (change bigquery-credential-out-of-app) ----------
+
+_BQ_SA = {"type": "service_account", "client_email": "sa@bq-test.iam.gserviceaccount.com",
+          "private_key": "-----BEGIN PRIVATE KEY-----segredo-bq-e2e"}
+
+# Roda no container do sistema como a app gerada: argv[1] é o fonte do helper canônico.
+_APP_BQ_SCRIPT = r'''
+import json, sys, types, urllib.request, urllib.error, warnings
+warnings.filterwarnings("ignore")
+helper = types.ModuleType("bigquery_client")
+exec(sys.argv[1], helper.__dict__)
+import sqlalchemy
+
+client = helper.bigquery_client("dados")
+# DDL qualificada: o emulador trava em DDL sem dataset (o BigQuery real aceita); o resto usa o
+# dataset padrão da conexão, que o helper configura
+client.query("CREATE TABLE e2e.pedidos (id INT64, nome STRING)").result(timeout=60)
+client.query("INSERT INTO pedidos (id, nome) VALUES (1, 'parafuso'), (2, 'porca')").result(timeout=60)
+with helper.bigquery_engine("dados").connect() as conn:
+    rows = [list(r) for r in conn.execute(sqlalchemy.text("SELECT id, nome FROM pedidos ORDER BY id"))]
+
+import os
+endpoint = os.environ["BIGQUERY_ENDPOINT_DADOS"]
+try:
+    urllib.request.urlopen(urllib.request.Request(
+        f"{endpoint}/bigquery/v2/projects/outro-projeto/queries", data=b"{}", method="POST",
+        headers={"Content-Type": "application/json"}), timeout=10)
+    outro = "passou"
+except urllib.error.HTTPError as exc:
+    outro = f"{exc.code} {json.loads(exc.read())['error']['message']}"
+print(json.dumps({"rows": rows, "outro_projeto": outro}))
+'''
+
+
+@pytest.fixture()
+def bigquery_emulator(docker_env):
+    """`goccy/bigquery-emulator` (o mesmo do e2e), com o projeto `bq-test` e o dataset `e2e`."""
+    import urllib.request
+
+    client = _client()
+    emulator = client.containers.run(
+        "ghcr.io/goccy/bigquery-emulator:0.8.1", ["--project=bq-test", "--dataset=e2e", "--port=9050"],
+        detach=True, ports={"9050/tcp": None}, remove=True)
+    try:
+        deadline = time.time() + 60
+        while True:
+            emulator.reload()
+            port = int(emulator.ports["9050/tcp"][0]["HostPort"]) if emulator.ports.get("9050/tcp") else None
+            try:
+                if port:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/bigquery/v2/projects/bq-test/datasets", timeout=2)
+                    break
+            except Exception:
+                pass
+            if time.time() > deadline:
+                raise AssertionError("emulador do BigQuery não ficou pronto")
+            time.sleep(1)
+        yield port
+    finally:
+        emulator.stop(timeout=2)
+
+
+def test_bigquery_app_usa_o_gateway_sem_a_chave_e_agente_so_o_mcp(system, docker_env, bigquery_emulator,
+                                                                   register_connection, monkeypatch):
+    """Task 4.1: a app (helper canônico) cria, insere e lê pelo gateway do sidecar; nenhum processo
+    do container do sistema tem a chave; o agente confinado não alcança o gateway e lê pelo MCP.
+
+    O emulador não valida escopo: o `read_only` contra o Google fica no teste do escopo pedido
+    (base-image/dbproxy/test_bq_gateway.py)."""
+    import inspect
+
+    from appaiforge.app_template import bigquery_client as helper
+    from appaiforge.config import get_settings
+    from appaiforge.provisioning import ensure_network, provision_system
+
+    ensure_network()
+    gateway = _gateway_ip(get_settings().docker_network)
+    # o portal testa a conexão e o sidecar fala com o emulador pelo mesmo endereço (D7)
+    monkeypatch.setenv("BIGQUERY_EMULATOR_HOST", f"http://{gateway}:{bigquery_emulator}")
+    provision_system(system)
+    register_connection(system, "dados", "bq-test", 0, "e2e", "", json.dumps(_BQ_SA),
+                        kind="bigquery", mode="read_write")
+    container, profile, entry = _wait_profile_with_mcp(system.slug, "dados", system.id)
+    assert "agent_port" not in entry
+    assert entry["app_port"] not in profile["connect_tcp_ports"]
+
+    # a app gerada, pelo helper
+    result = container.exec_run(["timeout", "180", "python3", "-c", _APP_BQ_SCRIPT, inspect.getsource(helper)])
+    output = result.output.decode()
+    assert result.exit_code == 0, output[-3000:]
+    app = json.loads(output.strip().splitlines()[-1])
+    print(json.dumps(app, ensure_ascii=False))  # saída registrada no PR
+    assert app["rows"] == [[1, "parafuso"], [2, "porca"]]
+    assert app["outro_projeto"].startswith("403 ") and "só alcança o projeto bq-test" in app["outro_projeto"]
+
+    # nenhum processo do container do sistema (app, supervisor, agente) tem a chave
+    envs = container.exec_run(["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"])
+    dump = envs.output.decode()
+    assert "BIGQUERY_ENDPOINT_DADOS=" in dump
+    assert "credentials_base64" not in dump and "segredo-bq-e2e" not in dump
+    config_env = "\n".join(container.attrs["Config"]["Env"])
+    assert "credentials_base64" not in config_env and "segredo-bq-e2e" not in config_env
+
+    # o agente confinado: gateway negado pelo kernel, dados pelo MCP
+    out = _run_agent_script(container, profile, {**entry, "agent_port": entry["app_port"]},
+                            [["read_query", "SELECT nome FROM e2e.pedidos ORDER BY id"]])
+    print(json.dumps(out, ensure_ascii=False))
+    assert out["proxy_agente"].startswith("negado:"), out
+    assert [r["nome"] for r in json.loads(_results(out)["SELECT nome FROM e2e.pedidos ORDER BY id"])] == \
+        ["parafuso", "porca"]

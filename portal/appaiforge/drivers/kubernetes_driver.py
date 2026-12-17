@@ -871,12 +871,15 @@ def _health_probe(app_port: int) -> k8s.V1Probe:
 
 
 def _dbgate_container(system: System, manifest: list[dict], settings) -> k8s.V1Container:
+    from .. import provisioning as _p
+
     env = {
         "SYSTEM_ID": system.id,
         "APPAIFORGE_DB_CONNECTIONS": json.dumps(manifest),
         "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
         "APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN": settings.db_gate_proxy_service_token,
         "APPAIFORGE_DB_GATE_MODE": settings.db_gate_mode,
+        **_p.dbgate_test_env(),
     }
     return k8s.V1Container(
         name="dbgate",
