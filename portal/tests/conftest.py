@@ -73,27 +73,32 @@ def _wait_background_threads() -> None:
             thread.join(max(0.0, deadline - time.monotonic()))
 
 
-@pytest.fixture()
-def clean_db(database_url):
-    """Banco vazio para cada teste.
+def _flush_telemetry() -> None:
+    """Esvazia a fila dos `BatchSpanProcessor` do portal antes da limpeza.
 
-    O schema é criado uma vez por processo e, a cada teste, as linhas são apagadas com um `DELETE`
-    por tabela, na ordem inversa das chaves estrangeiras, numa transação só. Com as tabelas pequenas
-    dos testes isso custa ~12 ms, contra ~150 ms de um `TRUNCATE` das 29 tabelas e ~480 ms do
-    `drop_all` + `create_all` de antes. O schema não tem sequências hoje; se ganhar alguma, ela é
-    reiniciada aqui também.
+    O `_PostgresSpanExporter` (appaiforge/telemetry.py) grava em `agent_telemetry_spans` a partir da
+    thread `OtelBatchSpanRecordProcessor`, segundos depois do fim do span. Se essa gravação cai entre
+    o `DELETE` dos spans e o de `agent_runs`, a FK recusa o segundo. `force_flush()` exporta na
+    thread atual o que está na fila e, por usar a mesma trava da thread do batch, também espera uma
+    exportação que já esteja em curso. Sem `telemetry.configure()` no processo, o provider global é
+    o proxy do OTel, sem `force_flush` e sem nada a exportar."""
+    from opentelemetry import trace
 
-    Se as tabelas do banco não batem com as do modelo (por exemplo depois de
-    `test_migration_db_catalog`, que derruba o schema `public` e roda o Alembic), o schema é
-    recriado do zero (`DROP SCHEMA public CASCADE`, que leva junto tabelas fora do modelo, como a
-    `alembic_version`)."""
+    force_flush = getattr(trace.get_tracer_provider(), "force_flush", None)
+    if force_flush is not None:
+        force_flush()
+
+
+def _reset_database() -> None:
+    """Apaga as linhas de todas as tabelas (ver `clean_db`)."""
     from sqlalchemy import text
 
     from appaiforge.db import get_engine, reset_engine
     from appaiforge.installation import reset_cache
     from appaiforge.models import Base
 
-    _wait_background_threads()
+    _wait_background_threads()  # primeiro: são elas que encerram os spans das runs
+    _flush_telemetry()
     reset_engine()
     reset_cache()
     engine = get_engine()
@@ -112,7 +117,30 @@ def clean_db(database_url):
             cx.execute(text("DROP SCHEMA public CASCADE"))
             cx.execute(text("CREATE SCHEMA public"))
         Base.metadata.create_all(engine)
+
+
+@pytest.fixture()
+def clean_db(database_url):
+    """Banco vazio para cada teste.
+
+    O schema é criado uma vez por processo e, a cada teste, as linhas são apagadas com um `DELETE`
+    por tabela, na ordem inversa das chaves estrangeiras, numa transação só. Com as tabelas pequenas
+    dos testes isso custa ~12 ms, contra ~150 ms de um `TRUNCATE` das 29 tabelas e ~480 ms do
+    `drop_all` + `create_all` de antes. O schema não tem sequências hoje; se ganhar alguma, ela é
+    reiniciada aqui também.
+
+    Se as tabelas do banco não batem com as do modelo (por exemplo depois de
+    `test_migration_db_catalog`, que derruba o schema `public` e roda o Alembic), o schema é
+    recriado do zero (`DROP SCHEMA public CASCADE`, que leva junto tabelas fora do modelo, como a
+    `alembic_version`)."""
+    _reset_database()
     yield
+
+
+@pytest.fixture()
+def reset_database(database_url):
+    """A mesma limpeza de `clean_db`, para o teste chamar no meio (ex.: test_clean_db.py)."""
+    return _reset_database
 
 
 @pytest.fixture()
