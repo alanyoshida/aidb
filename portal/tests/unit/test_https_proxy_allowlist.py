@@ -240,7 +240,54 @@ def test_provision_system_sobe_sidecar_de_banco_so_com_bigquery(editor, tmp_path
     sidecar_call = next(c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug))
     manifest = json.loads(sidecar_call["environment"]["APPAIFORGE_DB_CONNECTIONS"])
     assert [(m["name"], m["kind"]) for m in manifest] == [("dados", "bigquery")]
-    assert "mcp_port" in manifest[0]
+    assert "mcp_port" in manifest[0] and "app_port" in manifest[0]
+
+
+def test_chave_do_bigquery_so_no_sidecar_e_agente_so_com_o_mcp(editor, tmp_path, monkeypatch, active_connection):
+    """change bigquery-credential-out-of-app, task 2.1: nada do env do container do sistema tem a
+    chave; o perfil do agente libera só a porta do MCP, não a do gateway; o loopback fica fora do
+    proxy de saída."""
+    from appaiforge.provisioning import dbgate_sidecar_name
+
+    system = create_system(editor, "Sys", "prov-bq-chave", provider="openrouter")
+    active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com",
+                      password='{"type": "service_account", "private_key": "-----BEGIN segredo-bq"}')
+    calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
+
+    sidecar_call = next(c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug))
+    (bq,) = json.loads(sidecar_call["environment"]["APPAIFORGE_DB_CONNECTIONS"])
+    assert "credentials_base64" in bq["dsn"]
+    main_call = next(c for c in calls if c.get("name") != dbgate_sidecar_name(system.slug)
+                     and "HTTP_PROXY" in (c.get("environment") or {}))
+    env = main_call["environment"]
+    dump = json.dumps(env)
+    assert "credentials_base64" not in dump and "segredo-bq" not in dump and "private_key" not in dump
+    assert env["DATABASE_URL_DADOS"] == "bigquery://proj/ds?user_supplied_client=True"
+    assert env["BIGQUERY_ENDPOINT_DADOS"] == f"http://127.0.0.1:{bq['app_port']}"
+    assert "127.0.0.1" in env["NO_PROXY"]
+    from appaiforge.provisioning import write_agent_profile
+
+    profile = write_agent_profile(system, str(tmp_path / "perfil"), [bq])
+    assert bq["mcp_port"] in profile["connect_tcp_ports"]
+    assert bq["app_port"] not in profile["connect_tcp_ports"]
+
+
+def test_sidecar_recebe_o_emulador_do_bigquery_so_quando_o_portal_tem(editor, tmp_path, monkeypatch, active_connection):
+    from appaiforge.provisioning import dbgate_sidecar_name
+
+    system = create_system(editor, "Sys", "prov-bq-emu", provider="openrouter")
+    active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password="{}")
+    monkeypatch.delenv("BIGQUERY_EMULATOR_HOST", raising=False)
+    calls = _provision_with_fake_docker(system, tmp_path / "a", monkeypatch)
+    sidecar = next(c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug))
+    assert "BIGQUERY_EMULATOR_HOST" not in sidecar["environment"]
+
+    monkeypatch.setenv("BIGQUERY_EMULATOR_HOST", "http://emulador:9050")
+    calls = _provision_with_fake_docker(system, tmp_path / "b", monkeypatch)
+    sidecar = next(c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug))
+    assert sidecar["environment"]["BIGQUERY_EMULATOR_HOST"] == "http://emulador:9050"
 
 
 def test_provision_system_sem_conexao_nao_sobe_sidecar_de_banco(editor, tmp_path, monkeypatch):
@@ -260,6 +307,28 @@ def test_kubernetes_dbgate_container_leva_manifesto_com_bigquery(editor):
     env = {e.name: e.value for e in container.env}
     assert json.loads(env["APPAIFORGE_DB_CONNECTIONS"]) == manifest
     assert container.command == ["python", "/opt/dbproxy/sidecar.py"]
+
+
+def test_kubernetes_chave_do_bigquery_so_no_container_dbgate(editor, active_connection):
+    """change bigquery-credential-out-of-app, task 2.2: no pod, a chave vai só ao container
+    `dbgate`; o container `agent` (agente e app) recebe a URL sem credencial e o gateway."""
+    from appaiforge.agent_profiles import get_profile
+    from appaiforge.drivers.kubernetes_driver import _agent_container, _dbgate_container
+    from appaiforge.provisioning import _connection_env, db_connections_manifest
+
+    system = create_system(editor, "Sys", "k8s-bq-chave", provider="openrouter")
+    active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password='{"private_key": "segredo-bq"}')
+    manifest = db_connections_manifest(system.id)
+    settings = get_settings()
+    agent = _agent_container(system, get_profile(system.agent_profile), _connection_env(system.id, manifest), settings)
+    dbgate = _dbgate_container(system, manifest, settings)
+    agent_env = {e.name: e.value for e in agent.env}
+    dbgate_env = {e.name: e.value for e in dbgate.env}
+    assert agent_env["DATABASE_URL_DADOS"] == "bigquery://proj/ds?user_supplied_client=True"
+    assert "BIGQUERY_ENDPOINT_DADOS" in agent_env
+    assert "credentials_base64" not in json.dumps(agent_env) and "segredo-bq" not in json.dumps(agent_env)
+    assert "credentials_base64" in dbgate_env["APPAIFORGE_DB_CONNECTIONS"]
 
 
 def test_com_conexao_de_banco_o_loopback_fica_fora_do_proxy_de_saida(editor, tmp_path, monkeypatch, active_connection):

@@ -41,7 +41,12 @@ no topo da página.
 
 - **Catálogo**: *Nova conexão* → tipo, nome, endereço e credencial, testados antes de salvar.
   - **PostgreSQL / MySQL**: host, porta, banco, usuário e senha.
-  - **BigQuery**: projeto, dataset e JSON de Service Account (guardado cifrado).
+  - **BigQuery**: projeto, dataset e JSON de Service Account (guardado cifrado). A chave nunca vai
+    para o container do sistema: a app gerada fala com o BigQuery por um gateway local do sidecar,
+    usando o helper `portal_templates/bigquery_client.py`. Apps antigas que montavam o
+    cliente com `credentials_base64` deixam de conectar depois do reprovisionamento; peça ao agente
+    para trocar o cliente pelo helper. Recomenda-se rotacionar no GCP a chave das Service Accounts
+    que já foram usadas nesses sistemas.
   - Editar endereço ou credencial vale na hora para todo sistema em que a conexão está ativa (eles
     são reiniciados). O tipo não muda depois do cadastro. Renomear no catálogo não afeta ninguém.
   - Excluir uma conexão em uso pede confirmação, lista os sistemas afetados e revoga todos na hora.

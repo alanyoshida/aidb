@@ -49,3 +49,22 @@ def test_agents_md_materializado_inclui_a_secao(editor, active_connection):
     content = guidelines._agents_md(system)
     assert content.startswith(guidelines.current_content())
     assert "`logistica`" in content
+
+
+def test_bigquery_ativo_ensina_a_app_a_usar_o_helper(editor, active_connection):
+    """change bigquery-credential-out-of-app, task 3.2."""
+    system = create_system(editor, "S", "agmd-bq")
+    active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password='{"private_key": "segredo-bq"}')
+    section = connections_agents_md_section(system.id)
+    assert "### BigQuery na app (`dados`)" in section
+    assert "portal_templates/bigquery_client.py" in section
+    assert "bigquery_engine" in section and "create_bqstorage_client=False" in section
+    assert "não conecta mais" in section  # migração de app antiga
+    assert "segredo-bq" not in section and "proj" not in section.replace("projeto", "")
+
+
+def test_sem_bigquery_nao_fala_do_helper(editor, active_connection):
+    system = create_system(editor, "S", "agmd-sem-bq")
+    active_connection(system, "logistica")
+    assert "BigQuery na app" not in connections_agents_md_section(system.id)

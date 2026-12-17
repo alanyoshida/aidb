@@ -528,7 +528,7 @@ def test_broker_credential_env_injeta_token_e_nao_chave(editor, monkeypatch):
 
 # ---------- manifesto do sidecar de gate de banco (task 5.1/5.2) ----------
 
-def test_db_connections_manifest_inclui_bigquery_so_com_mcp(editor, target, active_connection):
+def test_db_connections_manifest_inclui_bigquery_com_mcp_e_gateway(editor, target, active_connection):
     from appaiforge.db import session_scope
     from appaiforge.models import DbConnection
     from appaiforge.provisioning import db_connections_manifest
@@ -548,8 +548,10 @@ def test_db_connections_manifest_inclui_bigquery_so_com_mcp(editor, target, acti
     assert [m["name"] for m in manifest] == ["pg1", "bq1"]
     pg, bq = manifest
     assert {"agent_port", "app_port", "mcp_port"} <= set(pg)
-    # BigQuery não tem proxy de wire protocol: só a porta do MCP, que roda no sidecar
-    assert bq["kind"] == "bigquery" and "agent_port" not in bq and "app_port" not in bq
+    # BigQuery não tem proxy de wire protocol: porta do MCP e a do gateway da app, sem listener
+    # de agente (change bigquery-credential-out-of-app, D6)
+    assert bq["kind"] == "bigquery" and "agent_port" not in bq
+    assert bq["app_port"] not in (pg["agent_port"], pg["app_port"])
     assert bq["dsn"].startswith("bigquery://meuproj/meudataset")
     assert pg["mcp_port"] != bq["mcp_port"]
 

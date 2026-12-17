@@ -234,7 +234,9 @@ def db_connections_manifest(system_id: str) -> list[dict]:
 
     Postgres/MySQL ganham as duas portas de loopback do proxy (agente/app, D4). Toda conexão,
     inclusive BigQuery, ganha a porta do MCP de banco que o sidecar serve (`mcp_port`, change
-    agent-db-access-via-mcp-only, D1/D7); BigQuery não tem proxy de wire protocol (é HTTPS).
+    agent-db-access-via-mcp-only, D1/D7). BigQuery não tem proxy de wire protocol (é HTTPS): ganha
+    só a `app_port` do par, onde o sidecar serve o gateway HTTP da app (change
+    bigquery-credential-out-of-app, D1/D6); o slot de agente do par fica sem uso.
 
     Desde a change add-db-manager-role (D6, D8) a entrada é identificada pelo alias da
     ativação, e leva o modo vigente: o sidecar libera DDL no listener do agente só em
@@ -258,25 +260,37 @@ def db_connections_manifest(system_id: str) -> list[dict]:
             entry["agent_port"] = agent_port
             entry["app_port"] = agent_port + 1
             proxied_index += 1
+        elif active.kind == "bigquery":
+            entry["app_port"] = DB_GATE_PORT_BASE + proxied_index * 2 + 1
+            proxied_index += 1
         manifest.append(entry)
     return manifest
 
 
 def _connection_env(system_id: str, manifest: list[dict]) -> dict[str, str]:
-    """`DATABASE_URL_<ALIAS>` do container do sistema — loopback (porta
-    `app`) sem credencial para Postgres/MySQL; BigQuery segue com a
-    credencial real (não tem sidecar, é HTTPS). Só conexões ativas."""
-    from .services.connections import active_connections, get_connection_secret
+    """`DATABASE_URL_<ALIAS>` do container do sistema, sem credencial em nenhum tipo. Só
+    conexões ativas que estão no manifesto do sidecar.
+
+    - Postgres/MySQL: loopback na porta `app` do proxy (task 5.2).
+    - BigQuery: `bigquery://<project>/<dataset>?user_supplied_client=True` mais
+      `BIGQUERY_ENDPOINT_<ALIAS>`, o gateway HTTP do sidecar que põe o token da Service Account
+      (change bigquery-credential-out-of-app, D4). A chave nunca entra neste env."""
+    from .services.connections import active_connections
 
     manifest_by_name = {m["name"]: m for m in manifest}
     env: dict[str, str] = {}
     for active in active_connections(system_id):
         entry = manifest_by_name.get(active.alias)
-        if entry is not None and "app_port" in entry:
+        if entry is None or "app_port" not in entry:
+            log.warning("conexão %s do sistema %s sem porta no sidecar; a app não a recebe",
+                        active.alias, system_id)
+            continue
+        if active.kind == "bigquery":
+            env[f"DATABASE_URL_{active.env_name}"] = (
+                f"bigquery://{active.host}/{active.database}?user_supplied_client=True")
+            env[f"BIGQUERY_ENDPOINT_{active.env_name}"] = f"http://127.0.0.1:{entry['app_port']}"
+        else:
             env[f"DATABASE_URL_{active.env_name}"] = _loopback_dsn(active.kind, entry["app_port"], active.database)
-        else:  # bigquery (ou kind fora do proxy): sem sidecar, credencial real como antes
-            conn, secret = get_connection_secret(active.connection_id)
-            env[f"DATABASE_URL_{active.env_name}"] = connection_string(conn, secret)
     return env
 
 
@@ -621,6 +635,14 @@ def provision_system(system: System) -> str:
     container_id = driver.provision(system, env=env, manifest=manifest)
     set_container(system.id, container_id)
     return container_id
+
+
+def dbgate_test_env() -> dict[str, str]:
+    """Env extra do sidecar de banco só para teste: com `BIGQUERY_EMULATOR_HOST` no env do portal
+    (e2e com o emulador do BigQuery), o gateway e o MCP do BigQuery falam com o emulador, sem
+    token (change bigquery-credential-out-of-app, D7). Em produção a variável não existe."""
+    emulator = os.environ.get("BIGQUERY_EMULATOR_HOST", "")
+    return {"BIGQUERY_EMULATOR_HOST": emulator} if emulator else {}
 
 
 def dbgate_sidecar_name(slug: str) -> str:

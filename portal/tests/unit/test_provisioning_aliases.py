@@ -93,15 +93,39 @@ def test_rotulo_da_ferramenta_leva_descricao_e_modo(editor, tmp_path, active_con
     assert art["claude"]["ddl"]["url"] == art["opencode"]["ddl [Banco novo] (DDL liberada)"]["url"]
 
 
-def test_bigquery_app_recebe_credencial_e_agente_so_o_endereco_do_mcp(editor, tmp_path, active_connection):
-    """change agent-db-access-via-mcp-only, D7: o BigQuery entra no manifesto do sidecar (só
-    com `mcp_port`); a app segue recebendo a credencial, a config do agente não."""
+def test_bigquery_app_recebe_gateway_sem_a_chave_e_agente_so_o_mcp(editor, tmp_path, active_connection):
+    """change bigquery-credential-out-of-app, D4/D6: a chave da Service Account só vai ao manifesto
+    do sidecar; a app recebe a URL sem credencial e o endereço do gateway, o agente só o MCP."""
     x = create_system(editor, "X", "alias-bq")
     active_connection(x, "dados", kind="bigquery", host="proj", port=0, database="ds",
                       username="sa@proj.iam.gserviceaccount.com", password='{"private_key": "segredo-bq"}')
     art = _artifacts(x, tmp_path)
-    assert art["env"]["DATABASE_URL_DADOS"].startswith("bigquery://proj/ds?credentials_base64=")
-    assert [m["name"] for m in art["manifest"]] == ["dados"]
+    (bq,) = art["manifest"]
+    assert bq["name"] == "dados" and "agent_port" not in bq
+    assert art["env"] == {
+        "DATABASE_URL_DADOS": "bigquery://proj/ds?user_supplied_client=True",
+        "BIGQUERY_ENDPOINT_DADOS": f"http://127.0.0.1:{bq['app_port']}",
+    }
+    assert "credentials_base64" in bq["dsn"]  # a chave fica no sidecar
     assert set(art["opencode"]) == {"dados"} and set(art["claude"]) == {"dados"}
+    system_side = json.dumps([art["env"], art["opencode"], art["claude"]])
+    assert "credentials_base64" not in system_side and "segredo-bq" not in system_side
     agent_side = json.dumps([art["opencode"], art["claude"]])
-    assert "credentials_base64" not in agent_side and "bigquery://" not in agent_side
+    assert "bigquery://" not in agent_side and str(bq["app_port"]) not in agent_side
+
+
+def test_portas_em_pares_distintas_com_bigquery_no_meio(editor, tmp_path, active_connection):
+    """O gateway do BigQuery ocupa a `app_port` de um par da sequência do proxy; as portas de
+    todas as conexões seguem distintas e cada Postgres/MySQL mantém o par agente/app."""
+    x = create_system(editor, "X", "alias-bq-meio")
+    active_connection(x, "vendas")
+    active_connection(x, "dados", kind="bigquery", host="proj", port=0, database="ds",
+                      username="sa@proj.iam.gserviceaccount.com", password="{}")
+    active_connection(x, "estoque")
+    art = _artifacts(x, tmp_path)
+    ports = [p for m in art["manifest"] for k, p in m.items() if k.endswith("_port")]
+    assert len(ports) == len(set(ports))
+    for m in art["manifest"]:
+        if m["kind"] != "bigquery":
+            assert m["app_port"] == m["agent_port"] + 1
+            assert art["env"][f"DATABASE_URL_{m['name'].upper()}"].endswith(f"127.0.0.1:{m['app_port']}/{m['database']}")
