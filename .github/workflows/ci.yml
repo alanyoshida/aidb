@@ -344,5 +344,13 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          helm push "$PACKAGE" "oci://$REGISTRY/charts"
+          # O GHCR às vezes ainda não acha o manifest recém-enviado quando o helm aplica a tag
+          # ("failed to perform Tag on destination ... not found", visto na v1.17.0). Reenviar o
+          # mesmo pacote na mesma tag é seguro, então tenta de novo com espera crescente.
+          ok=""
+          for attempt in 1 2 3 4 5; do
+            if helm push "$PACKAGE" "oci://$REGISTRY/charts"; then ok=1; break; fi
+            [ "$attempt" = 5 ] || { echo "helm push falhou (tentativa $attempt de 5); nova tentativa em $((attempt * 10)) s"; sleep $((attempt * 10)); }
+          done
           helm registry logout ghcr.io
+          [ -n "$ok" ] || { echo "helm push falhou nas 5 tentativas"; exit 1; }
