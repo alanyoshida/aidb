@@ -132,6 +132,11 @@ Materializa cada sistema como um Pod em vez de container Docker; só validado co
 `kind` local (nunca contra um cluster gerenciado real). Detalhes, pré-requisitos (Traefik no
 cluster) e o chart Helm completo: [Driver Kubernetes](docs/driver-kubernetes.md).
 
+Sem construir imagens: cada release publica o chart como OCI em `oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal`, já apontando para as
+imagens da mesma versão no GHCR. Instale e atualize com
+`helm upgrade --install <release> oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão>`. O uso com um Argo CD está em
+[Operação](docs/operacao.md#8-argo-cd).
+
 ## Segurança
 
 Cada sistema roda isolado, com várias camadas independentes — uma falha numa não derruba as outras:

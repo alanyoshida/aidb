@@ -13,6 +13,29 @@ Docker, `deploy/docker-compose.yml`) não tem nenhuma relação com este chart.
 > contra um cluster gerenciado real (EKS/GKE/AKS). Ver `docs/roadmap-confinamento-do-agente.md`,
 > etapa 8.
 
+## Chart publicado no GHCR
+
+Cada release publica este chart como OCI em `oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal`, na versão da release. No pacote publicado,
+a imagem do portal e as dos sistemas apontam para as imagens da mesma release no GHCR
+(`ghcr.io/alanyoshida/appaiforge/{portal,base,claude-code}:<versão>`), então quem não constrói as
+imagens instala e atualiza sem checkout e sem `--set` de imagem:
+
+```bash
+helm upgrade --install aidb-prod oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão> \
+  -n aidb-prod -f values-production.yaml
+```
+
+- Para ver os valores do pacote: `helm show values oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão>`. O
+  `values-production.yaml` do pacote já aponta para o GHCR; pegue-o com
+  `helm pull oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão> --untar`.
+- Uma cópia do `values-production.yaml` **deste repositório** traz `image.repository:
+  appaiforge/portal`, que prevalece sobre o padrão do pacote. Apague essa linha se partir dela.
+- Para atualizar, troque `--version` e leia as notas da release antes.
+- Para usar com um Argo CD (repositório OCI, `Application` e CRDs), veja
+  [Argo CD em `docs/operacao.md`](../../../docs/operacao.md#8-argo-cd).
+
+As seções abaixo usam o chart pela pasta, como no `kind` de validação local.
+
 ## Pré-requisitos
 
 - Um cluster Kubernetes. O chart instala o Traefik como subchart (`traefik.enabled=true`, padrão),
@@ -44,10 +67,10 @@ admin semeado em dev.
 
 | Valor | Default | O quê |
 |---|---|---|
-| `image.repository` / `image.tag` | `appaiforge/portal` / `1.16.0` | imagem do portal |
+| `image.repository` / `image.tag` | `appaiforge/portal` / `1.16.0` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
 | `portal.harnessMode` | `fake` | `fake` = sem LLM real (dev/E2E); `opencode` = chat real |
-| `portal.baseImage` | `appaiforge/base:1.16.0` (padrão do portal) | imagem dos Pods de sistema |
-| `portal.claudeCodeImage` | `appaiforge/claude-code:1.16.0` (padrão do portal) | imagem dos sistemas com o perfil de agente `claude-code` |
+| `portal.baseImage` | `appaiforge/base:1.16.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
+| `portal.claudeCodeImage` | `appaiforge/claude-code:1.16.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
 | `portal.systemImagePullSecrets` | `[]` | Secrets de pull dos Pods de sistema (registro privado), criados no namespace dos sistemas |
 | `portal.systemsNamespace` | namespace da release | onde o driver provisiona os Pods de sistema; a Role do portal é criada nele, e um namespace diferente do da release precisa existir antes do `helm install` |
 | `portal.seedDemoAdmin` | `true` | semeia `admin@appaiforge.local` / `admin123` (nunca em produção) |
@@ -87,6 +110,10 @@ kubectl -n aidb-prod create secret generic aidb-prod-portal-secrets \
 helm install aidb-prod deploy/helm/appaiforge-portal -n aidb-prod \
   -f deploy/helm/appaiforge-portal/values-production.yaml
 ```
+
+Pelo chart publicado, o último comando vira `helm install aidb-prod oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão>
+-n aidb-prod -f values-production.yaml`, com o `values-production.yaml` do pacote (ver
+[Chart publicado no GHCR](#chart-publicado-no-ghcr)).
 
 O passo a passo completo (primeiro acesso, GitLab, webhook, atualização e backup) está em
 [`docs/operacao.md`](../../../docs/operacao.md#instalar-um-portal-de-produção).

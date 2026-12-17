@@ -52,19 +52,36 @@ O portal de produção só serve sistemas só implantação: roda as versões ap
 ### 2b. Instalar por Helm (driver Kubernetes)
 
 1. Crie o namespace e o Secret, com as chaves `secretKey`, `dbGateProxyServiceToken`, `postgresPassword` e `breakglassPasswordHash`. Os comandos estão no [README do chart](../deploy/helm/appaiforge-portal/README.md#portal-de-produção).
-2. Publique no registro do cluster as imagens do portal (`deploy/portal.Dockerfile`) e a base dos sistemas (`base-image/Dockerfile`). Num `kind`, carregue-as com `kind load docker-image`.
-3. Ajuste uma cópia de [`values-production.yaml`](../deploy/helm/appaiforge-portal/values-production.yaml):
+2. Escolha de onde vêm o chart e as imagens:
+   - **Do GHCR**, se você não constrói as imagens: o chart publicado em `oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal` já aponta para as imagens da mesma release no GHCR (`ghcr.io/alanyoshida/appaiforge/{portal,base,claude-code}:<versão>`). Veja [Imagens e chart no GHCR](#imagens-e-chart-no-github-container-registry).
+   - **Do checkout**: publique no registro do cluster as imagens do portal (`deploy/portal.Dockerfile`) e a base dos sistemas (`base-image/Dockerfile`). Num `kind`, carregue-as com `kind load docker-image`.
+3. Ajuste uma cópia de [`values-production.yaml`](../deploy/helm/appaiforge-portal/values-production.yaml). Com o chart do GHCR, copie a do próprio pacote, que já aponta para as imagens publicadas:
+
+   ```bash
+   helm pull oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão> --untar -d /tmp/aidb-chart
+   cp /tmp/aidb-chart/appaiforge-portal/values-production.yaml values-production.yaml
+   ```
+
+   A cópia do repositório traz `image.repository: appaiforge/portal`, o nome local, que prevalece sobre o padrão do chart publicado. Se partir dela, apague essa linha. Ajuste:
    - imagem do portal (`image.repository` e `image.tag`) e imagem base dos sistemas (`portal.baseImage`; `portal.claudeCodeImage` para o perfil `claude-code`). Com registro privado, use `imagePullSecrets` para o portal e `portal.systemImagePullSecrets` para os Pods de sistema, com o Secret criado no namespace dos sistemas. Ao trocar imagens ou Secrets numa instalação existente, a reconciliação recria os Pods de sistema que ainda usam os valores anteriores;
    - host da rota do portal (`portalRoute.host`);
    - `auth.publicBaseUrl`;
    - `portal.webhookBaseUrl`;
    - e-mail do admin de emergência.
 
-   Instale:
+   Instale pelo GHCR:
+
+   ```bash
+   helm install aidb-prod oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão> -n aidb-prod -f values-production.yaml
+   ```
+
+   Ou pelo checkout:
 
    ```bash
    helm install aidb-prod deploy/helm/appaiforge-portal -n aidb-prod -f values-production.yaml
    ```
+
+   Para instalar por um Argo CD, veja a [seção 8](#8-argo-cd).
 
 O chart instala o Traefik junto (subchart, `traefik.enabled=true`), com os CRDs dele e os da Gateway API. Se o cluster já tem um Traefik, desligue o subchart; no modo de roteamento `gateway`, informe então o `Gateway` dele em `gateway.existing` (ver [Roteamento no Kubernetes](#7-roteamento-no-kubernetes)).
 
@@ -90,8 +107,14 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 1. Leia as notas da versão.
 2. Aplique as migrações antes de reiniciar:
    - **Compose:** os comandos `build portal` e `run --rm ... alembic upgrade head` do passo 2a, depois `up -d --build`.
-   - **Helm:** com `portal.migrateOnStart: true` (ligado no `values-production.yaml`), um initContainer roda `alembic upgrade head` com a imagem nova antes de o portal subir. O `helm upgrade` já basta.
-3. **Imagens dos sistemas.** Elas têm a tag da versão do portal: `appaiforge/base:<versão>` e `appaiforge/claude-code:<versão>`. Antes de subir um portal de versão nova, construa as duas com a tag nova:
+   - **Helm:** com `portal.migrateOnStart: true` (ligado no `values-production.yaml`), um initContainer roda `alembic upgrade head` com a imagem nova antes de o portal subir. O `helm upgrade` já basta. Pelo GHCR:
+
+     ```bash
+     helm upgrade aidb-prod oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão nova> -n aidb-prod -f values-production.yaml
+     ```
+
+     Pelo checkout, na tag da versão nova: `helm upgrade aidb-prod deploy/helm/appaiforge-portal -n aidb-prod -f values-production.yaml`.
+3. **Imagens dos sistemas.** Com o chart do GHCR não há nada a construir: o chart da versão nova já aponta para as imagens dela no GHCR. Nos outros casos, elas têm a tag da versão do portal: `appaiforge/base:<versão>` e `appaiforge/claude-code:<versão>`. Antes de subir um portal de versão nova, construa as duas com a tag nova:
    ```bash
    docker build -t appaiforge/base:<versão> -f base-image/Dockerfile base-image
    docker build -t appaiforge/claude-code:<versão> -f base-image/Dockerfile.claude-code base-image
@@ -146,6 +169,67 @@ kubectl apply --server-side -f deploy/helm/appaiforge-portal/crds/
 A versão dos CRDs da Gateway API que o chart traz está no nome do arquivo em `deploy/helm/appaiforge-portal/crds/`.
 
 **Voltar a versão do portal** (`helm rollback`) para uma anterior ao Traefik no chart: a versão anterior não sabe apagar os `HTTPRoute`. Se o modo está em `gateway`, volte antes para `ingressroute` (`helm upgrade ... --set routing.mode=ingressroute`) e espere a reconciliação depois da subida: ela recria as `IngressRoute` dos sistemas e apaga os `HTTPRoute`. Só então rode o `helm rollback`. Ele remove o Traefik do chart; reinstale o release `traefik` à parte.
+
+### 8. Argo CD
+
+O chart publicado no GHCR serve a um Argo CD como repositório Helm OCI. Cadastre o repositório uma vez, no namespace do Argo CD. A URL vai **sem** o prefixo `oci://`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repo-aidb-charts
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  type: helm
+  name: aidb
+  url: ghcr.io/alanyoshida/appaiforge/charts
+  enableOCI: "true"
+  # com o pacote privado, também:
+  # username: <usuário do GitHub>
+  # password: <token com read:packages>
+```
+
+Crie o namespace e o Secret do portal como no [passo 2b](#2b-instalar-por-helm-driver-kubernetes). Depois declare a `Application`:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aidb-prod
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ghcr.io/alanyoshida/appaiforge/charts
+    chart: appaiforge-portal
+    targetRevision: 1.16.0   # versão fixa; suba por PR
+    helm:
+      releaseName: aidb-prod
+      valuesObject:
+        auth:
+          publicBaseUrl: https://aidb-prod.exemplo.com
+        portal:
+          installationRole: production
+          migrateOnStart: true
+          seedDemoAdmin: false
+        secrets:
+          existingSecret: aidb-prod-portal-secrets
+        # ... o resto da sua cópia de values-production.yaml, sem image.repository
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aidb-prod
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+```
+
+- **Versão fixa e PR para atualizar.** Mantenha `targetRevision` numa versão exata e suba por PR no repositório GitOps, depois de ler as notas da release. As notas trazem passos que o sync não faz por você, como trocar imagens fixadas ou migrar apps. Faixas como `1.*` funcionam, mas atualizam sem essa leitura. O Renovate sabe abrir esses PRs para charts OCI.
+- **Valores.** Parta do `values-production.yaml` do pacote (passo 2b) e não defina `image.repository`: o padrão do chart publicado já é a imagem da mesma versão no GHCR. Valores com segredo continuam no Secret externo (`secrets.existingSecret`), nunca na `Application`.
+- **CRDs.** O Argo CD renderiza o chart com `helm template` e aplica o resultado, incluindo os CRDs de `crds/` (os do Traefik e os da Gateway API), salvo com `helm.skipCrds: true`. Ao contrário do `helm upgrade`, ele aplica os CRDs novos quando uma versão do portal traz outro Traefik. Os passos manuais de "CRDs ao atualizar o Traefik" ([seção 7](#7-roteamento-no-kubernetes)) não são necessários. Esses CRDs são grandes demais para o apply do lado do cliente, por isso o `ServerSideApply=true` no exemplo.
+- **Migrações.** Rodam no initContainer do portal (`portal.migrateOnStart`), como no `helm upgrade`.
 
 ## Observabilidade (Elastic APM)
 
@@ -202,23 +286,30 @@ O portal, o chart e as imagens padrão dos sistemas levam uma versão só, a do 
 4. Publique a release no merge commit: `gh release create v<versão> --target <merge commit> --notes-file <notas>`.
 
    Se as imagens dos sistemas mudaram de tag, as notas dizem como reconstruí-las (passo 3 de [Atualizar o portal](#5-atualizar-o-portal)).
-5. A release publicada dispara o job `publicar` da CI, que envia as três imagens ao GHCR. Confira em *Actions* e em *Packages* do repositório.
+5. A release publicada dispara o job `publicar` da CI, que envia as três imagens ao GHCR, e depois o job `publicar-chart`, que envia o chart. Confira em *Actions* e em *Packages* do repositório.
 
-### Imagens no GitHub Container Registry
+### Imagens e chart no GitHub Container Registry
 
-Cada release publica, com as tags `<versão>` e `latest`:
+Cada release publica as imagens com as tags `<versão>` e `latest`:
 - `ghcr.io/alanyoshida/appaiforge/portal` (portal e broker);
 - `ghcr.io/alanyoshida/appaiforge/base`;
 - `ghcr.io/alanyoshida/appaiforge/claude-code`.
 
-A publicação só acontece se os testes, as specs, o chart e a busca de segredos passarem, e se a versão da tag for igual à do `pyproject.toml`. Antes do envio, cada imagem passa pela checagem de segredos ([Segurança](seguranca.md#nenhum-segredo-nas-imagens)). Branches e PRs só constroem e checam, sem publicar.
+E publica o chart como OCI em `oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal`, só com a tag `<versão>`.
 
-- **Release antiga, de antes da CI:** dispare a publicação a partir da `main`, com `gh workflow run ci.yml --ref main -f tag=v1.11.0`. O código da imagem vem da tag. O script e as configurações de checagem vêm da `main`.
-- **Pacotes privados:** os pacotes nascem privados. Para puxar sem login, abra cada pacote em *Packages*, depois *Package settings*, e mude a visibilidade para pública. Com eles privados, faça `docker login ghcr.io` com um token que tenha `read:packages`.
-- **Usar as imagens do GHCR.** Os padrões do portal e do chart continuam com os nomes locais (`appaiforge/<nome>:<versão>`). Para usar as do GHCR:
+A publicação das imagens só acontece se os testes, as specs, o chart e a busca de segredos passarem, e se a versão da tag for igual à do `pyproject.toml`. Antes do envio, cada imagem passa pela checagem de segredos ([Segurança](seguranca.md#nenhum-segredo-nas-imagens)).
+
+O chart sai depois das três imagens e só se a versão do `Chart.yaml` for igual à da tag. No pacote publicado, a imagem do portal e as dos sistemas apontam para as imagens da mesma release no GHCR. O chart do repositório continua com os nomes locais. Uma imagem que você definir nos valores prevalece.
+
+Branches e PRs só constroem e checam, sem publicar. O job `chart` empacota o chart como na release, sem enviar.
+
+- **Release antiga, de antes da CI ou do chart no GHCR:** dispare a publicação a partir da `main`, com `gh workflow run ci.yml --ref main -f tag=v1.11.0`. Ela reenvia as imagens e o chart da release. O código da imagem e o chart vêm da tag. Os scripts e as configurações de checagem vêm da `main`.
+- **Pacotes privados:** os pacotes nascem privados, inclusive o do chart (`appaiforge/charts/appaiforge-portal`) na primeira publicação. Para puxar sem login, abra cada pacote em *Packages*, depois *Package settings*, e mude a visibilidade para pública. Com eles privados, faça `docker login ghcr.io` (imagens) e `helm registry login ghcr.io` (chart) com um token que tenha `read:packages`.
+- **Usar as imagens do GHCR.** Os padrões do portal e do chart do repositório continuam com os nomes locais (`appaiforge/<nome>:<versão>`). Para usar as do GHCR:
   - **compose:** `APPAIFORGE_BASE_IMAGE=ghcr.io/alanyoshida/appaiforge/base:<versão>` e `APPAIFORGE_CLAUDE_CODE_IMAGE=ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`. Ou puxe e dê o nome local:
     ```bash
     docker pull ghcr.io/alanyoshida/appaiforge/base:<versão>
     docker tag ghcr.io/alanyoshida/appaiforge/base:<versão> appaiforge/base:<versão>
     ```
-  - **chart:** `--set image.repository=ghcr.io/alanyoshida/appaiforge/portal`, `--set portal.baseImage=ghcr.io/alanyoshida/appaiforge/base:<versão>` e `--set portal.claudeCodeImage=ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`. Com os pacotes privados, use também `imagePullSecrets` e `portal.systemImagePullSecrets`.
+  - **chart do GHCR:** já usa as imagens do GHCR, sem `--set`. Com os pacotes privados, use `imagePullSecrets` e `portal.systemImagePullSecrets`.
+  - **chart do checkout:** `--set image.repository=ghcr.io/alanyoshida/appaiforge/portal`, `--set portal.baseImage=ghcr.io/alanyoshida/appaiforge/base:<versão>` e `--set portal.claudeCodeImage=ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`. Com os pacotes privados, use também `imagePullSecrets` e `portal.systemImagePullSecrets`.
