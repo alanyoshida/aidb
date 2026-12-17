@@ -97,6 +97,19 @@ O chart instala o portal, o Postgres dele e o Traefik (subchart), com os CRDs da
 antes o namespace e o Secret com `secretKey`, `dbGateProxyServiceToken`, `postgresPassword` e
 `breakglassPasswordHash`.
 
+Sem construir imagens, instale o chart publicado no GitHub Container Registry. Ele já aponta para
+as imagens da mesma versão:
+
+<Code
+	lang="bash"
+	code={`helm install aidb-prod oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal \\
+  --version ${version} -n aidb-prod -f values-production.yaml`}
+/>
+
+Para atualizar, troque `--version`. O chart também serve a um Argo CD como repositório OCI: veja
+[Argo CD](/aidb/referencia/operacao/#8-argo-cd). Para construir as imagens você mesmo, use o chart
+do checkout:
+
 <Code
 	lang="bash"
 	code={`docker build -f deploy/portal.Dockerfile -t appaiforge/portal:${version} .
@@ -109,9 +122,9 @@ gerenciado.
 </TabItem>
 </Tabs>
 
-## Imagens prontas
+## Imagens e chart prontos
 
-Cada versão publica no GitHub Container Registry, com a tag da versão e `latest`:
+Cada versão publica no GitHub Container Registry as imagens, com a tag da versão e `latest`:
 
 <Code
 	lang="text"
@@ -119,6 +132,10 @@ Cada versão publica no GitHub Container Registry, com a tag da versão e `lates
 ghcr.io/alanyoshida/appaiforge/base:${version}
 ghcr.io/alanyoshida/appaiforge/claude-code:${version}`}
 />
+
+E o chart Helm, como OCI, com a tag da versão:
+
+<Code lang="text" code={`oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal:${version}`} />
 
 ## Passo a passo completo
 

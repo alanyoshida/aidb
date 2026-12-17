@@ -121,6 +121,10 @@ jobs:
           version: v3.19.0
       - name: helm lint
         run: helm lint deploy/helm/appaiforge-portal
+      - name: Empacotamento da release, sem envio (change helm-chart-oci, D4)
+        run: |
+          VERSION="$(awk -F': *' '$1 == "version" { print $2 }' deploy/helm/appaiforge-portal/Chart.yaml)"
+          OUT_DIR="$RUNNER_TEMP/chart" bash .github/scripts/package-chart.sh "$VERSION" ghcr.io/exemplo/appaiforge
 
   segredos:
     # gitleaks no histórico inteiro, bloqueando (D6)
@@ -290,3 +294,55 @@ jobs:
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:latest"
           docker logout ghcr.io
+
+  publicar-chart:
+    # o chart da release vai ao GHCR como OCI depois das três imagens dela (change helm-chart-oci,
+    # D3): o pacote publicado aponta para essas imagens, que então já existem
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: [publicar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # a tag entra só por variável, nunca interpolada no script
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      # o script vem do commit do workflow; o chart, da tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          path: src
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+      - name: Versão da tag igual à do chart
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag inválida: $RELEASE_TAG"; exit 1; }
+          VERSION="${RELEASE_TAG#v}"
+          CHART=src/deploy/helm/appaiforge-portal/Chart.yaml
+          CHART_VERSION="$(awk -F': *' '$1 == "version" { print $2 }' "$CHART")"
+          APP_VERSION="$(awk -F': *' '$1 == "appVersion" { gsub(/"/, "", $2); print $2 }' "$CHART")"
+          [ "$CHART_VERSION" = "$VERSION" ] && [ "$APP_VERSION" = "$VERSION" ] || {
+            echo "tag $RELEASE_TAG, mas o Chart.yaml diz version $CHART_VERSION e appVersion $APP_VERSION"; exit 1; }
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            echo "VERSION=$VERSION"
+            echo "REGISTRY=ghcr.io/$OWNER/appaiforge"
+          } >> "$GITHUB_ENV"
+      - name: Empacotar
+        run: |
+          PACKAGE="$(OUT_DIR="$RUNNER_TEMP/chart" bash .github/scripts/package-chart.sh "$VERSION" "$REGISTRY" src/deploy/helm/appaiforge-portal)"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+      - name: Publicar no GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push "$PACKAGE" "oci://$REGISTRY/charts"
+          helm registry logout ghcr.io

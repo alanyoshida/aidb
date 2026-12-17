@@ -20,6 +20,11 @@ helm install appaiforge-portal deploy/helm/appaiforge-portal \
   --kube-context kind-appaiforge-dev
 ```
 
+Fora do `kind`, sem construir imagens, use o chart publicado a cada release em `oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal`. Ele já
+aponta para as imagens da mesma versão no GHCR: `helm upgrade --install <release> oci://ghcr.io/alanyoshida/appaiforge/charts/appaiforge-portal --version <versão>`.
+Ver [Imagens e chart no GHCR](operacao.md#imagens-e-chart-no-github-container-registry) e, para um Argo CD,
+[Argo CD](operacao.md#8-argo-cd).
+
 O chart instala o Traefik como subchart (`traefik.enabled=true`, padrão), com os CRDs dele e os da
 Gateway API. Num cluster que já tem um Traefik, desligue o subchart — ver [Roteamento](#roteamento).
 No `kind` de validação, o Traefik roda com `hostNetwork` (ver `deploy/pilot-k8s/`) e precisa de
