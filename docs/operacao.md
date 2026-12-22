@@ -106,7 +106,13 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 
 1. Leia as notas da versão.
 2. Aplique as migrações antes de reiniciar:
-   - **Compose:** os comandos `build portal` e `run --rm ... alembic upgrade head` do passo 2a, depois `up -d --build`.
+   - **Compose:** rode o script de atualização na raiz do checkout. Ele faz todos os passos desta seção na ordem segura (veja [Atualizar o compose pelo script](#atualizar-o-compose-pelo-script)):
+
+     ```bash
+     deploy/upgrade-compose.sh <versão nova>
+     ```
+
+     O `docker compose pull` sozinho não atualiza o portal: o serviço `portal` é construído do checkout, e quem define a versão é a tag. À mão, os passos são os comandos `build portal` e `run --rm ... alembic upgrade head` do passo 2a, depois `up -d --build`, com o checkout na tag da versão nova e as imagens dos sistemas do passo 3.
    - **Helm:** com `portal.migrateOnStart: true` (ligado no `values-production.yaml`), um initContainer roda `alembic upgrade head` com a imagem nova antes de o portal subir. O `helm upgrade` já basta. Pelo GHCR:
 
      ```bash
@@ -136,10 +142,42 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
 
+#### Atualizar o compose pelo script
+
+`deploy/upgrade-compose.sh <versão>` atualiza o portal do compose de produção. Rode-o na raiz do checkout, depois de ler as notas da versão. Ele para no primeiro passo que falhar e faz, nesta ordem:
+
+1. **Confere antes de mudar qualquer coisa.** Recusa uma versão mais antiga que a do portal no ar, porque as migrações não voltam. Recusa também uma versão sem a tag `v<versão>` e um checkout com alterações não commitadas. Se o portal não responder, segue com um aviso, sem conferir a versão.
+2. **Backup do banco** com `pg_dump -Fc`, em `deploy/backups/aidb-<versão atual>-<data>.dump`. Essa pasta está no `.gitignore`. Se o Postgres estiver parado, sobe só ele. Um backup vazio ou inválido para tudo antes do checkout.
+3. **Checkout da tag** `v<versão>`. O checkout fica nela.
+4. **Imagens dos sistemas.** Baixa `base` e `claude-code` da mesma release no GHCR e dá a elas o nome local que o portal usa: `appaiforge/base:<versão>` e `appaiforge/claude-code:<versão>`.
+5. **Imagem do portal, migrações e subida.** Roda `build portal`, `alembic upgrade head` com o portal antigo ainda no ar, e depois `up -d`.
+6. **Conferência.** Espera o `/api/health` do portal informar a versão nova.
+
+Opções:
+
+| Opção | Para quê |
+|-------|----------|
+| `--dry-run` | Mostra os comandos de cada passo sem rodar. As conferências do passo 1 rodam, então o ensaio já mostra uma recusa. |
+| `--build-imagens` | Constrói as imagens dos sistemas do checkout em vez de baixar do GHCR. |
+| `--registro <registro>` | Outro registro para as imagens dos sistemas, para forks. O padrão é `ghcr.io/alanyoshida/appaiforge`. |
+| `--env-file`, `--compose`, `--backup-dir` | Outro arquivo de ambiente, outro compose ou outra pasta de backups. |
+| `--timeout <segundos>` | Espera máxima pela saúde. O padrão é 180. |
+
+**Se falhar.** Depois do checkout, o script mostra a versão de onde partiu e os comandos para voltar. Depois do início das migrações, mostra também como restaurar o banco do backup:
+
+```bash
+git checkout <tag anterior>
+docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env exec -T postgres pg_restore -U appaiforge -d appaiforge --clean --if-exists < deploy/backups/<arquivo>.dump
+docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env up -d --build
+```
+
+O backup fica no mesmo host do portal. Copie-o para fora dele.
+
 ### 6. Backup
 
 - Volume do Postgres do portal (`pgdata` no compose, PVC do StatefulSet no Helm).
 - Diretório de workspaces (`APPAIFORGE_WORKSPACES_DIR`).
+- Os dumps que `deploy/upgrade-compose.sh` grava antes de cada atualização (`deploy/backups/`), copiados para fora do host.
 
 O código de cada sistema também está no GitLab, nas tags implantadas.
 
