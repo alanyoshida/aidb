@@ -9,3 +9,6 @@ node_modules/
 dist/
 build/
 deploy/production.env
+
+# backups do banco feitos por deploy/upgrade-compose.sh
+deploy/backups/

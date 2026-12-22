@@ -10,6 +10,9 @@
 #   cp deploy/production.env.example deploy/production.env   # e preencha
 #   docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env up -d --build
 #
+# Para atualizar para uma versão nova: deploy/upgrade-compose.sh <versão> (backup, checkout da tag,
+# imagens dos sistemas, migrações e subida, nessa ordem).
+#
 # Passo a passo completo: docs/operacao.md, "Instalar um portal de produção".
 name: aidb-prod
 
