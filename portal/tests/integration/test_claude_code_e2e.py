@@ -147,6 +147,21 @@ def test_sistema_claude_code_ponta_a_ponta_com_checkpoint(claude_code_e2e_system
     base_url = f"http://{ip}:{profile['harness_port']}"
     _wait_shim_ready(base_url)
 
+    # O shim exige o token do sistema, e o container só conhece o resumo dele (changes
+    # authenticate-agent-harness-api e keep-harness-token-out-of-container).
+    import httpx
+
+    from appaiforge.harness_auth import harness_token, harness_token_digest
+
+    token, digest = harness_token(system.slug), harness_token_digest(system.slug)
+    assert httpx.get(f"{base_url}/session", timeout=5.0).status_code == 401
+    for wrong in ("errado", digest):
+        headers = {"Authorization": f"Bearer {wrong}"}
+        assert httpx.get(f"{base_url}/session", headers=headers, timeout=5.0).status_code == 401
+    env = container.exec_run(["env"]).output.decode()
+    assert token not in env and "AIDB_HARNESS_TOKEN=" not in env
+    assert f"AIDB_HARNESS_TOKEN_SHA256={digest}" in env
+
     # `harness_for` só usa o harness injetado no construtor para o
     # protocolo PADRÃO da plataforma (opencode-http); para claude-code-headless
     # ele sempre resolve via HARNESS_IMPLEMENTATIONS[...] -> ClaudeCodeHarness(_harness_url),

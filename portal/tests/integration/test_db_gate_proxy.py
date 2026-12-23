@@ -269,6 +269,49 @@ def test_confirmavel_em_enforce_e_recusada_direto_sem_aprovacao(system, dbgate_p
     assert decision["classification"] == "confirmavel"
 
 
+@pytest.mark.parametrize("sql", [
+    "WITH d AS (DELETE FROM clientes RETURNING id) SELECT count(*) FROM d",
+    "SELECT * FROM (SELECT 1) s WHERE EXISTS (WITH d AS (DELETE FROM clientes RETURNING 1) SELECT 1 FROM d)",
+    "COPY clientes TO PROGRAM '/bin/sh -c id'",
+    "SELECT pg_read_file('/etc/passwd')",
+    "SELECT * INTO clientes_copia FROM clientes",
+    "DELETE FROM clientes WHERE id = 1 /*!50000 OR 1=1 */",
+])
+def test_desvios_do_pentest_sao_recusados_pelo_proxy_em_enforce(sql, system, dbgate_portal, live_pg, monkeypatch, register_connection):
+    """Statements que a v1.18.0 classificava como `normal` e o Postgres executava. Com o proxy
+    real na frente de um Postgres real, em enforce, o cliente recebe erro e a tabela não muda.
+    Uma leitura comum, pela mesma conexão, continua passando."""
+    from appaiforge.config import get_settings
+    from appaiforge.edge import system_container_name
+    from appaiforge.provisioning import provision_system
+
+    monkeypatch.setenv("APPAIFORGE_DB_GATE_MODE", "enforce")
+    get_settings.cache_clear()
+
+    _setup_clientes_table(live_pg)
+    provision_system(system)
+    register_connection(
+        system, "vendas", dbgate_portal, live_pg["port"], live_pg["database"], live_pg["username"], live_pg["password"],
+    )
+    _wait_sidecar_running(system.slug)
+    agent_port = _agent_port_for(system.id)
+    container = _client().containers.get(system_container_name(system.slug))
+    _wait_dbgate_port_ready(container, agent_port)
+
+    leitura = _exec_sql_via_proxy(container, agent_port, live_pg["database"], "SELECT count(*) FROM clientes")
+    assert leitura.exit_code == 0, leitura.output.decode()
+
+    result = _exec_sql_via_proxy(container, agent_port, live_pg["database"], sql)
+    output = result.output.decode()
+    assert result.exit_code != 0, output
+    assert "42501" in output or "InsufficientPrivilege" in output, output  # recusa do proxy, não erro do banco
+    assert _count_clientes(live_pg) == 2
+
+    decision = _wait_decision(system.id, sql)
+    assert decision["decision"] == "bloqueada"
+    assert decision["classification"] in ("confirmavel", "bloqueada")
+
+
 def test_modo_sombra_executa_tudo_e_so_audita(system, dbgate_portal, live_pg, monkeypatch, register_connection):
     """Task 8.2: modo sombra não segura nem bloqueia nada — só audita o que
     teria acontecido em cada classificação. Shadow não é mais o default da
