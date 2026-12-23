@@ -120,7 +120,8 @@ comparação em tempo constante.
   SHA-256, ou com um perfil que não declara a forma de autenticação, não sobe o agente. A app sobe
   normalmente. A variável antiga `AIDB_HARNESS_TOKEN` não é lida.
 - **App gerada no modo `sandboxed`**: sobe com uma regra de rede (Landlock) que nega conexão TCP
-  às portas do harness. Sem ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
+  às portas do harness, e com um filtro que nega MPTCP e SCTP, que contornariam essa regra. Sem
+  ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
   o namespace de rede. Dentro desse domínio a app também deixa de ler o ambiente dos outros
   processos do container pelo `/proc`.
 
@@ -162,7 +163,8 @@ agente gerar (bash, python, o script que ele escrever) e **irrevogáveis** depoi
 
 - **seccomp** nega um denylist de syscalls perigosas (`ptrace`, `bpf`, `mount`, `setns`,
   `perf_event_open`, `process_vm_readv`/`writev`, `pivot_root`, `io_uring_setup`, `unshare` com
-  `CLONE_NEWUSER`) — tudo o mais é permitido.
+  `CLONE_NEWUSER`) e socket IP de fluxo com protocolo diferente de TCP (MPTCP, SCTP), que o
+  Landlock de rede não confere — tudo o mais é permitido.
 - **Landlock de filesystem** nega acesso fora do declarado no perfil do agente
   (`appaiforge/agent_profiles.py`): leitura+execução só em `/workspace`, `/opencode-config`,
   `/usr`, `/lib`, `/opt`, `/proc`, `/dev` e um conjunto explícito de arquivos sob `/etc`

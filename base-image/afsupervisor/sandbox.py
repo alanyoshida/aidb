@@ -14,6 +14,7 @@ ver design.md da change `agent-sandbox-seccomp-landlock`.
 import ctypes
 import errno
 import os
+import socket
 import sys
 import typing
 
@@ -46,6 +47,22 @@ protegeria.
 """
 
 _CLONE_NEWUSER = 0x10000000
+_SOCK_TYPE_MASK = 0xF  # o resto do argumento são flags (SOCK_CLOEXEC, SOCK_NONBLOCK)
+
+
+def _deny_non_tcp_streams(sfilter, seccomp) -> None:
+    """Nega socket IP de fluxo com protocolo diferente de TCP (MPTCP, SCTP). O Landlock de rede só
+    confere `connect`/`bind` de TCP: por esses protocolos o processo confinado alcançaria qualquer
+    porta. EPROTONOSUPPORT é o erro de um kernel sem o protocolo: quem tenta MPTCP por padrão (Go)
+    volta ao TCP comum."""
+    for family in (socket.AF_INET, socket.AF_INET6):
+        sfilter.add_rule(
+            seccomp.ERRNO(errno.EPROTONOSUPPORT),
+            "socket",
+            seccomp.Arg(0, seccomp.EQ, int(family)),
+            seccomp.Arg(1, seccomp.MASKED_EQ, _SOCK_TYPE_MASK, int(socket.SOCK_STREAM)),
+            seccomp.Arg(2, seccomp.GT, int(socket.IPPROTO_TCP)),
+        )
 
 
 def build_seccomp_filter(deny_syscalls: list[str] | None = None) -> "seccomp.SyscallFilter":
@@ -70,6 +87,7 @@ def build_seccomp_filter(deny_syscalls: list[str] | None = None) -> "seccomp.Sys
         "unshare",
         seccomp.Arg(0, seccomp.MASKED_EQ, _CLONE_NEWUSER, _CLONE_NEWUSER),
     )
+    _deny_non_tcp_streams(sfilter, seccomp)
     return sfilter
 
 
@@ -346,6 +364,12 @@ def apply_app_net_deny(deny_connect_ports: list[int]) -> bool:
             raise OSError(ctypes.get_errno(), "landlock_restrict_self(app)")
     finally:
         os.close(ruleset_fd)
+    # sem isto a app chegaria às mesmas portas por MPTCP, que o Landlock não confere
+    import pyseccomp as seccomp
+
+    sfilter = seccomp.SyscallFilter(seccomp.ALLOW)
+    _deny_non_tcp_streams(sfilter, seccomp)
+    sfilter.load()
     return True
 
 
