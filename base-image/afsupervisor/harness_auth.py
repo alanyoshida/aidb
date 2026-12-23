@@ -1,12 +1,17 @@
 """Autenticação da API do agente dentro do container (change authenticate-agent-harness-api).
 
-O portal gera um token de serviço por sistema e o entrega ao container em `AIDB_HARNESS_TOKEN`.
-Este módulo tem as duas peças que o supervisor usa para guardá-lo e exigi-lo:
+O portal gera um token de serviço por sistema e fica com ele. O container recebe só o resumo
+SHA-256 do token, em `AIDB_HARNESS_TOKEN_SHA256` (change keep-harness-token-out-of-container):
+basta para conferir quem apresenta o token e não serve para apresentá-lo, então a env do container,
+que todo processo criado por `exec` herda, não carrega credencial nenhuma da API do agente.
+Este módulo tem as peças que o supervisor usa para exigir o token:
 
-- `set_non_dumpable`: tira do `/proc` o ambiente do processo que guarda o token;
+- `normalize_digest` e `bearer_matches`: leitura do resumo e conferência em tempo constante;
+- `set_non_dumpable`: tira do `/proc` o ambiente e a memória do processo que guarda a senha
+  interna do agente;
 - `start_proxy`: proxy HTTP autenticador, servido em threads do próprio supervisor na porta do
   harness, para agentes que não conferem o token eles mesmos (perfil com
-  `harness_auth: "supervisor-proxy"`). Confere `Authorization: Bearer <token>` em tempo constante
+  `harness_auth: "supervisor-proxy"`). Confere `Authorization: Bearer <token>` contra o resumo
   e repassa ao agente, que escuta só em loopback, trocando a credencial pela senha interna do boot.
 
 Só biblioteca padrão: roda no PID 1 da imagem base.
@@ -14,6 +19,7 @@ Só biblioteca padrão: roda no PID 1 da imagem base.
 
 import base64
 import ctypes
+import hashlib
 import hmac
 import http.client
 import json
@@ -21,7 +27,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN_ENV = "AIDB_HARNESS_TOKEN"
+# Precisa bater com `harness_auth.TOKEN_DIGEST_ENV` do portal e com o shim do claude-code.
+TOKEN_DIGEST_ENV = "AIDB_HARNESS_TOKEN_SHA256"
+_DIGEST_HEX_CHARS = 64
 
 _PR_SET_DUMPABLE = 4
 
@@ -46,13 +54,27 @@ def set_non_dumpable() -> bool:
         return False
 
 
-def bearer_matches(header: str | None, token: str) -> bool:
-    """`header` é `Bearer <token>` com o token certo? Comparação em tempo constante; token vazio
-    nunca casa (um supervisor sem token não pode aceitar `Bearer ` vazio)."""
+def normalize_digest(value: str | None) -> str:
+    """Resumo SHA-256 do token como o portal o entrega (64 dígitos hexadecimais), em minúsculas;
+    string vazia se faltar ou estiver malformado. Malformado conta como ausente: quem chama falha
+    fechado em vez de subir uma API que nenhum token abriria (ou que um valor truncado abriria)."""
+    digest = (value or "").strip().lower()
+    if len(digest) != _DIGEST_HEX_CHARS or any(c not in "0123456789abcdef" for c in digest):
+        return ""
+    return digest
+
+
+def bearer_matches(header: str | None, token_digest: str) -> bool:
+    """`header` é `Bearer <token>` e o SHA-256 do token é `token_digest`? Comparação em tempo
+    constante; resumo vazio nunca casa (um supervisor sem resumo não pode aceitar ninguém).
+
+    SHA-256 simples, sem sal nem derivação lenta: o token tem 256 bits aleatórios, não há
+    dicionário a tentar contra o resumo."""
     supplied = ""
     if header and header[:7].lower() == "bearer ":
         supplied = header[7:].strip()
-    return bool(token) and hmac.compare_digest(supplied.encode(), token.encode())
+    supplied_digest = hashlib.sha256(supplied.encode()).hexdigest()
+    return bool(token_digest) and hmac.compare_digest(supplied_digest.encode(), token_digest.encode())
 
 
 def basic_header(username: str, password: str) -> str:
@@ -68,7 +90,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # e não manda nada não segura uma thread do supervisor para sempre. Não limita a duração de
     # um stream: a espera longa é na leitura do agente, que é outro socket.
     timeout = 30
-    token: str
+    token_digest: str
     backend_port: int
     backend_authorization: str
 
@@ -88,7 +110,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def _handle(self) -> None:
         self.close_connection = True
-        if not bearer_matches(self.headers.get("Authorization"), self.token):
+        if not bearer_matches(self.headers.get("Authorization"), self.token_digest):
             self._reply(401, "token do harness ausente ou inválido", {"WWW-Authenticate": "Bearer"})
             return
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -152,16 +174,17 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def start_proxy(token: str, listen_port: int, backend_port: int, backend_password: str,
+def start_proxy(token_digest: str, listen_port: int, backend_port: int, backend_password: str,
                 backend_username: str = "opencode", listen_host: str = "0.0.0.0") -> ThreadingHTTPServer:
     """Sobe o proxy em threads daemon e devolve o servidor (`server_address`, `shutdown()`).
 
-    `token` vazio é recusado aqui: um proxy sem token aceitaria ninguém, mas quem chama deve ter
-    falhado antes, sem subir o agente."""
-    if not token:
-        raise ValueError("proxy do harness sem token")
+    `token_digest` é o SHA-256 do token do sistema (`normalize_digest`). Vazio é recusado aqui:
+    um proxy sem resumo não aceitaria ninguém, mas quem chama deve ter falhado antes, sem subir
+    o agente."""
+    if not token_digest:
+        raise ValueError("proxy do harness sem o resumo do token")
     handler = type("BoundProxyHandler", (_ProxyHandler,), {
-        "token": token,
+        "token_digest": token_digest,
         "backend_port": backend_port,
         "backend_authorization": basic_header(backend_username, backend_password),
     })

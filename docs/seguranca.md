@@ -91,19 +91,26 @@ O portal fala com o agente de cada sistema por HTTP (o `opencode serve` ou o shi
 do sistema** (`Authorization: Bearer`); sem token ou com token errado a resposta é 401, com
 comparação em tempo constante.
 
-- **Token**: aleatório, um por sistema, gerado pelo portal e guardado cifrado. Chega ao container
-  pela variável `AIDB_HARNESS_TOKEN`; nunca entra no arquivo de perfil.
-- **Supervisor**: retira o token do próprio ambiente antes de criar qualquer processo e se marca
-  como não inspecionável (`PR_SET_DUMPABLE=0`). A app gerada não herda o token nem o lê pelo
-  `/proc` do supervisor.
+- **Token**: aleatório (256 bits), um por sistema, gerado pelo portal e guardado cifrado. **Só o
+  portal o conhece.** O container recebe apenas o resumo SHA-256 dele, na variável
+  `AIDB_HARNESS_TOKEN_SHA256`; nem o token nem o resumo entram no arquivo de perfil.
+- **Conferência pelo resumo**: quem atende a API calcula o SHA-256 do token apresentado e compara
+  com o resumo. O resumo não abre a API (apresentá-lo como token dá 401) e não permite recuperar o
+  token. Por isso pode ficar na env do container: um processo criado por `docker exec` ou pelo exec
+  do Kubernetes herda essa env e não encontra nela credencial da API do agente. Vale também para os
+  comandos que o portal executa no container, como a instalação de dependências de uma implantação.
+- **Supervisor**: retira o resumo do próprio ambiente antes de criar qualquer processo e se marca
+  como não inspecionável (`PR_SET_DUMPABLE=0`), o que protege a senha interna do agente. A app
+  gerada não herda o resumo.
 - **opencode**: quem atende a porta do harness (4096) é um proxy do supervisor, que confere o token
   e repassa ao `opencode serve`, agora só em loopback (`127.0.0.1:4097`). Esse trecho interno usa
   a autenticação nativa do opencode com uma senha gerada a cada boot. O token do sistema nunca
-  chega ao processo do agente.
-- **claude-code**: o shim confere o token em toda rota, não o repassa à CLI e também se marca como
-  não inspecionável.
-- **Sem token, sem agente**: container sem `AIDB_HARNESS_TOKEN`, ou com um perfil que não declara a
-  forma de autenticação, não sobe o agente. A app sobe normalmente.
+  chega ao container.
+- **claude-code**: o shim recebe o resumo do supervisor, confere o token em toda rota, não repassa
+  o resumo à CLI e também se marca como não inspecionável.
+- **Sem resumo, sem agente**: container sem `AIDB_HARNESS_TOKEN_SHA256`, com um valor que não é um
+  SHA-256, ou com um perfil que não declara a forma de autenticação, não sobe o agente. A app sobe
+  normalmente. A variável antiga `AIDB_HARNESS_TOKEN` não é lida.
 - **App gerada no modo `sandboxed`**: sobe com uma regra de rede (Landlock) que nega conexão TCP
   às portas do harness. Sem ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
   o namespace de rede. Dentro desse domínio a app também deixa de ler o ambiente dos outros
@@ -114,9 +121,6 @@ Limites conhecidos:
 - **Modos `legacy` e `reduced`**: o agente não tem Landlock. O bash dele enxerga a senha interna
   no próprio ambiente e conecta ao opencode em loopback. Nesses modos o token barra outros
   workloads da rede, não o agente do próprio container. Só o `sandboxed` promete conter o agente.
-- **Comandos que o portal executa dentro do container** (por exemplo a instalação de dependências
-  de uma implantação) herdam o ambiente do container, token incluído, e rodam fora do confinamento.
-  Código do workspace executado por esse caminho leria o token.
 - **Kernel com Landlock sem direitos de rede** (ABI abaixo de 4): a regra de rede da app não é
   instalada, como já ocorre com a rede do agente, e o supervisor registra o aviso.
 - **Sistemas criados antes desta proteção** seguem com a API aberta até serem reprovisionados com

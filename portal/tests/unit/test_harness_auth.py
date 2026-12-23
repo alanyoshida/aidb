@@ -3,9 +3,11 @@
 Cobre o caminho inteiro sem container: o proxy autenticador real do supervisor
 (`afsupervisor.harness_auth`) na frente de um opencode falso que exige a senha interna, e os
 clientes do portal (`OpencodeHarness`, `ClaudeCodeHarness`) falando com ele com e sem o token do
-sistema; mais a geração/guarda do token no portal e a entrega dele no provisionamento."""
+sistema; mais a geração/guarda do token no portal e a entrega, no provisionamento, só do resumo
+SHA-256 dele (change keep-harness-token-out-of-container)."""
 
 import base64
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +26,8 @@ OTHER_TOKEN = "token-do-sistema-b"
 BACKEND_PASSWORD = "senha-interna-do-boot"
 SESSION = "ses_1"
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
+# O container só tem o resumo do token (change keep-harness-token-out-of-container).
+DIGEST = hashlib.sha256(TOKEN.encode()).hexdigest()
 
 
 def _sse(events: list[dict]) -> bytes:
@@ -107,7 +111,7 @@ def backend():
 
 @pytest.fixture()
 def proxy(backend):
-    server = proxy_auth.start_proxy(TOKEN, 0, backend["port"], BACKEND_PASSWORD, listen_host="127.0.0.1")
+    server = proxy_auth.start_proxy(DIGEST, 0, backend["port"], BACKEND_PASSWORD, listen_host="127.0.0.1")
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
 
@@ -163,7 +167,7 @@ def test_proxy_responde_502_com_o_agente_fora_do_ar():
     with socket.socket() as s:  # porta livre, sem ninguém escutando
         s.bind(("127.0.0.1", 0))
         dead_port = s.getsockname()[1]
-    server = proxy_auth.start_proxy(TOKEN, 0, dead_port, BACKEND_PASSWORD, listen_host="127.0.0.1")
+    server = proxy_auth.start_proxy(DIGEST, 0, dead_port, BACKEND_PASSWORD, listen_host="127.0.0.1")
     try:
         resp = httpx.get(f"http://127.0.0.1:{server.server_address[1]}/session", headers=BEARER, timeout=5)
         assert resp.status_code == 502
@@ -173,7 +177,7 @@ def test_proxy_responde_502_com_o_agente_fora_do_ar():
 
 def test_proxy_nao_esconde_falha_de_credencial_interna(backend):
     """Senha interna divergente: o 401 do agente volta ao cliente, mas sem pedir Basic."""
-    server = proxy_auth.start_proxy(TOKEN, 0, backend["port"], "outra-senha", listen_host="127.0.0.1")
+    server = proxy_auth.start_proxy(DIGEST, 0, backend["port"], "outra-senha", listen_host="127.0.0.1")
     try:
         resp = httpx.get(f"http://127.0.0.1:{server.server_address[1]}/session", headers=BEARER, timeout=5)
         assert resp.status_code == 401
@@ -182,7 +186,7 @@ def test_proxy_nao_esconde_falha_de_credencial_interna(backend):
         server.shutdown()
 
 
-def test_proxy_nao_sobe_sem_token():
+def test_proxy_nao_sobe_sem_o_resumo_do_token():
     with pytest.raises(ValueError):
         proxy_auth.start_proxy("", 0, 1, BACKEND_PASSWORD, listen_host="127.0.0.1")
 
@@ -191,11 +195,32 @@ def test_comparacao_do_token_e_em_tempo_constante(monkeypatch):
     seen = []
     real = proxy_auth.hmac.compare_digest
     monkeypatch.setattr(proxy_auth.hmac, "compare_digest", lambda a, b: seen.append((a, b)) or real(a, b))
-    assert proxy_auth.bearer_matches(f"Bearer {TOKEN}", TOKEN) is True
-    assert proxy_auth.bearer_matches("Bearer errado", TOKEN) is False
-    assert proxy_auth.bearer_matches(None, TOKEN) is False
-    assert proxy_auth.bearer_matches("Bearer ", "") is False  # token vazio nunca casa
-    assert len(seen) == 3 and all(b == TOKEN.encode() for _, b in seen)
+    assert proxy_auth.bearer_matches(f"Bearer {TOKEN}", DIGEST) is True
+    assert proxy_auth.bearer_matches("Bearer errado", DIGEST) is False
+    assert proxy_auth.bearer_matches(None, DIGEST) is False
+    assert proxy_auth.bearer_matches("Bearer ", "") is False  # resumo vazio nunca casa
+    assert len(seen) == 3 and all(b == DIGEST.encode() for _, b in seen)
+
+
+def test_o_resumo_confere_mas_nao_serve_de_credencial():
+    """Quem lê o resumo (a env do container, um exec) não abre a API apresentando-o."""
+    assert proxy_auth.bearer_matches(f"Bearer {DIGEST}", DIGEST) is False
+    assert proxy_auth.bearer_matches(f"Bearer {TOKEN}", TOKEN) is False  # token em claro não é resumo
+
+
+@pytest.mark.parametrize("value", [None, "", "abc", "g" * 64, "a" * 63, "a" * 65, TOKEN])
+def test_resumo_malformado_vale_como_ausente(value):
+    assert proxy_auth.normalize_digest(value) == ""
+
+
+def test_resumo_e_normalizado():
+    assert proxy_auth.normalize_digest(f" {DIGEST.upper()}\n") == DIGEST
+
+
+def test_proxy_recusa_quem_apresenta_o_resumo(proxy, backend):
+    """O que a env do container mostra não autentica ninguém."""
+    resp = httpx.get(proxy + "/session", headers={"Authorization": f"Bearer {DIGEST}"}, timeout=5)
+    assert resp.status_code == 401 and backend["calls"] == []
 
 
 # --- portal -> proxy -> agente ----------------------------------------------------------------
@@ -395,14 +420,44 @@ def _provision(system, monkeypatch) -> dict:
     return driver.env
 
 
-def test_provisionamento_entrega_o_token_na_env_do_container(editor, monkeypatch):
+def test_provisionamento_entrega_so_o_resumo_do_token_ao_driver(editor, monkeypatch):
+    """A env que o driver recebe (e que todo exec no container herda) não tem o token."""
     from appaiforge.harness_auth import harness_token
     from appaiforge.services.systems import create_system
 
     system = create_system(editor, "Prov", "auth-prov")
     env = _provision(system, monkeypatch)
-    assert env["AIDB_HARNESS_TOKEN"] == harness_token(system.slug)
-    assert _provision(system, monkeypatch)["AIDB_HARNESS_TOKEN"] == env["AIDB_HARNESS_TOKEN"]
+    token = harness_token(system.slug)
+    assert "AIDB_HARNESS_TOKEN" not in env
+    assert all(token not in str(value) for value in env.values())
+    assert env["AIDB_HARNESS_TOKEN_SHA256"] == hashlib.sha256(token.encode()).hexdigest()
+    # estável entre reprovisionamentos: o container reiniciado ou recriado confere o mesmo token
+    assert _provision(system, monkeypatch)["AIDB_HARNESS_TOKEN_SHA256"] == env["AIDB_HARNESS_TOKEN_SHA256"]
+
+
+def test_supervisor_confere_o_token_do_portal_com_o_resumo_provisionado(editor, monkeypatch):
+    """De ponta a ponta sem container: o que o provisionamento entrega basta ao supervisor para
+    aceitar o token que o portal envia, e só ele."""
+    from appaiforge.harness_auth import auth_headers
+    from appaiforge.services.systems import create_system
+
+    system = create_system(editor, "Ponta", "auth-ponta")
+    other = create_system(editor, "Outro", "auth-outro")
+    digest = proxy_auth.normalize_digest(_provision(system, monkeypatch)["AIDB_HARNESS_TOKEN_SHA256"])
+    assert digest
+    assert proxy_auth.bearer_matches(auth_headers({"slug": system.slug})["Authorization"], digest) is True
+    assert proxy_auth.bearer_matches(auth_headers({"slug": other.slug})["Authorization"], digest) is False
+    assert proxy_auth.bearer_matches(f"Bearer {digest}", digest) is False
+
+
+def test_sistema_so_implantacao_nao_recebe_resumo(editor, monkeypatch, tmp_path):
+    from appaiforge.config import get_settings
+    from appaiforge.services.systems import KIND_DEPLOY_ONLY, create_system
+
+    monkeypatch.setattr(get_settings(), "configs_dir", str(tmp_path))
+    system = create_system(editor, "Deploy", "auth-deploy", kind=KIND_DEPLOY_ONLY)
+    env = _provision(system, monkeypatch)
+    assert "AIDB_HARNESS_TOKEN_SHA256" not in env and "AIDB_HARNESS_TOKEN" not in env
 
 
 def test_perfil_entregue_declara_a_autenticacao_e_nao_carrega_o_token(editor, tmp_path):
