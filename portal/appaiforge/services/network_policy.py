@@ -11,7 +11,7 @@ from sqlalchemy import select
 from .. import telemetry
 from ..db import session_scope
 from ..models import AllowedDomain, System, User
-from ..provisioning import PACKAGE_REGISTRY_HOSTS, default_https_allowlist
+from ..provisioning import PACKAGE_REGISTRY_HOSTS, broker_allowlist, default_https_allowlist
 from ..rbac import require_configurator
 
 _log = telemetry.get_logger()
@@ -187,12 +187,16 @@ def set_restricted_network(system_id: str, restricted: bool, actor: User) -> Non
 
 def final_https_allowlist(system: System) -> list[tuple[str, int]]:
     """Allow-list final do proxy HTTP(S) de saída pra este sistema (task
-    4.3): `internet_enabled=False` esvazia tudo (D6); senão,
+    4.3): `internet_enabled=False` tira todo destino externo (D6); senão,
     `restricted_network=True` substitui a allow-list padrão pela lista de
-    domínios cadastrada, porta 443 (D7); senão, a allow-list padrão (D2)."""
+    domínios cadastrada, porta 443 (D7); senão, a allow-list padrão (D2).
+
+    O broker de inferência não é destino externo: ligado, está sempre na lista, porque o agente só o
+    alcança por este proxy."""
+    broker = broker_allowlist(system)
     if not system.internet_enabled:
-        return []
+        return broker
     if system.restricted_network:
         domains = list_allowed_domains(system.id)
-        return [(d["domain"], 443) for d in domains]
+        return [(d["domain"], 443) for d in domains] + broker
     return default_https_allowlist(system)

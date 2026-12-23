@@ -267,7 +267,7 @@ def test_connect_tcp_ports_libera_so_as_portas_mcp_do_manifesto(editor, tmp_path
     for port in (15400, 15401, 15402, 15403):
         assert port not in payload["connect_tcp_ports"]
     assert payload["wait_tcp_ports"] == [15450, 15451, 15452]
-    assert 53 in payload["connect_tcp_ports"]
+    assert 53 not in payload["connect_tcp_ports"]  # quem resolve nomes é o proxy de saída
     # 443/80 saíram da lista estática (change agent-https-forward-proxy) — só
     # a porta do proxy HTTP(S) de saída continua liberada pra essa faixa
     assert 443 not in payload["connect_tcp_ports"]
@@ -283,20 +283,22 @@ def test_connect_tcp_ports_sem_manifesto_mantem_so_as_estaticas(editor, tmp_path
     system = create_system(editor, "NET2", "prov-net-vazio")
     payload = write_agent_profile(system, str(tmp_path), [])
 
-    assert payload["connect_tcp_ports"] == [53, HTTPS_PROXY_PORT]
+    assert payload["connect_tcp_ports"] == [HTTPS_PROXY_PORT]
     assert payload["wait_tcp_ports"] == []
 
 
-def test_connect_tcp_ports_inclui_porta_do_broker_quando_habilitado(editor, tmp_path, monkeypatch):
+def test_broker_so_e_alcancado_pelo_proxy_de_saida(editor, tmp_path, monkeypatch):
+    """A regra do Landlock é por porta: liberar a do broker abriria a mesma porta em qualquer host."""
     monkeypatch.setenv("APPAIFORGE_INFERENCE_BROKER_ENABLED", "true")
     monkeypatch.setenv("APPAIFORGE_INFERENCE_BROKER_URL", "http://broker:4001")
     get_settings.cache_clear()
     try:
-        from appaiforge.provisioning import write_agent_profile
+        from appaiforge.provisioning import default_https_allowlist, write_agent_profile
 
         system = create_system(editor, "NET3", "prov-net-broker")
         payload = write_agent_profile(system, str(tmp_path), [])
-        assert 4001 in payload["connect_tcp_ports"]
+        assert 4001 not in payload["connect_tcp_ports"]
+        assert ("broker", 4001) in default_https_allowlist(system)
     finally:
         get_settings.cache_clear()
 

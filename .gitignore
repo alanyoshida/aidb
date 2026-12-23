@@ -9,6 +9,8 @@ node_modules/
 dist/
 build/
 deploy/production.env
+# segredos dos stacks de teste, criados por deploy/e2e_secrets.py
+deploy/e2e.env
 
 # backups do banco feitos por deploy/upgrade-compose.sh
 deploy/backups/

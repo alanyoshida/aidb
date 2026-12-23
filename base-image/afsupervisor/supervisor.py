@@ -362,6 +362,20 @@ class Supervisor:
         """Ambiente dos filhos: o do supervisor sem o token do harness."""
         return {k: v for k, v in os.environ.items() if k != harness_auth.TOKEN_DIGEST_ENV}
 
+    def _app_env(self) -> dict:
+        """Ambiente da app gerada: o dos filhos sem a credencial do provedor de LLM, que é do agente,
+        e sem as variáveis internas do supervisor. O segredo de identidade fica: é com ele que a app
+        confere quem está acessando."""
+        credential = (self.agent_profile or {}).get("credential_env")
+        return {k: v for k, v in self._child_env().items() if k != credential and not k.startswith("AIDB_")}
+
+    def _app_denied_ports(self) -> list[int]:
+        """Portas que a app não pode alcançar: as da API do agente e, no sidecar de banco, as de
+        origem `agente` e as do MCP (`AIDB_APP_DENIED_PORTS`, que o portal calcula). Os listeners
+        não pedem credencial; é o kernel que garante quem chega em cada um."""
+        extra = [int(p) for p in os.environ.get("AIDB_APP_DENIED_PORTS", "").split(",") if p.strip().isdigit()]
+        return self._harness_ports() + extra
+
     def _harness_ports(self) -> list[int]:
         """Portas da API do agente neste container: a do harness e, com o proxy do supervisor
         na frente, a interna do agente."""
@@ -453,13 +467,12 @@ class Supervisor:
         return venv_python if os.path.isfile(venv_python) else sys.executable
 
     def app_command(self) -> list[str]:
-        """Comando da app gerada. No modo `sandboxed`, com agente no container, a app sobe pelo
-        lançador que nega conexão às portas da API do agente (change
-        authenticate-agent-harness-api, D5): sem isso a app, no mesmo namespace de rede, falaria
-        com o agente por loopback. `-P` impede que um pacote `afsupervisor` plantado no diretório
+        """Comando da app gerada. No modo `sandboxed`, a app sobe pelo lançador que nega conexão às
+        portas que não são dela (`_app_denied_ports`): sem isso a app, no mesmo namespace de rede,
+        falaria com o agente por loopback e com o banco como se fosse o agente. `-P` impede que um pacote `afsupervisor` plantado no diretório
         da app (o cwd) tome o lugar do lançador."""
         command = [self.app_python(), "main.py"]
-        ports = self._harness_ports()
+        ports = self._app_denied_ports()
         if self.execution_mode != "sandboxed" or not ports:
             return command
         return [sys.executable, "-P", "-m", "afsupervisor.appconfine",
@@ -470,7 +483,7 @@ class Supervisor:
             self.runner.kill(self.app_pid)
             self.app_pid = None
         if app_entry_exists(self.app_dir):
-            env = {**self._child_env(), "PORT": str(self.app_port), "APP_ROOT_PATH": self.root_path}
+            env = {**self._app_env(), "PORT": str(self.app_port), "APP_ROOT_PATH": self.root_path}
             self.app_pid = self.runner.spawn(self.app_command(), env=env, cwd=self.app_dir)
             self._signature = dir_signature(self.app_dir)
             self.is_placeholder = False

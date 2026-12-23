@@ -240,6 +240,84 @@ def test_inatividade_desligada_por_configuracao(clean_db, monkeypatch):
     assert auth.resolve_principal(token) is not None
 
 
+# --- Troca periódica do token da sessão ---
+
+def _envelhece(token, *, horas):
+    """Recua no tempo a criação e a última troca da sessão."""
+    from appaiforge.db import session_scope
+
+    with session_scope() as s:
+        sess = auth._find_session(s, token)
+        sess.created_at -= timedelta(hours=horas)
+        if sess.rotated_at is not None:
+            sess.rotated_at -= timedelta(hours=horas)
+
+
+def test_token_da_sessao_e_trocado_e_o_anterior_vale_por_pouco_tempo(clean_db):
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    primeiro = auth.create_session(user.id)
+    tela = auth.resolve_principal(primeiro)
+    assert auth.rotate_session_token(primeiro) is None  # ainda não passou o prazo
+    _envelhece(primeiro, horas=25)
+
+    segundo, resta = auth.rotate_session_token(primeiro)
+    assert segundo != primeiro and resta > 0
+    # segunda página aberta junto, ainda com o token anterior: entra, mas não troca de novo
+    assert auth.rotate_session_token(primeiro) is None
+    assert auth.resolve_principal(primeiro).id == auth.resolve_principal(segundo).id == user.id
+    # a tela aberta antes da troca continua podendo agir
+    assert auth.current_identity(tela) is not None
+
+    _envelhece(segundo, horas=13)
+    assert auth.resolve_principal(primeiro) is None
+    assert auth.resolve_principal(segundo) is not None
+
+    _envelhece(segundo, horas=12)
+    terceiro, _ = auth.rotate_session_token(segundo)
+    assert auth.resolve_principal(primeiro) is None and auth.resolve_principal(terceiro) is not None
+
+
+def test_sair_com_o_token_anterior_encerra_a_sessao(clean_db):
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    primeiro = auth.create_session(user.id)
+    _envelhece(primeiro, horas=25)
+    segundo, _ = auth.rotate_session_token(primeiro)
+    auth.logout(primeiro)
+    assert auth.resolve_principal(segundo) is None
+
+
+def test_troca_nao_estende_o_prazo_e_pode_ser_desligada(clean_db, monkeypatch):
+    from appaiforge.config import get_settings
+
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id, ttl=timedelta(hours=2))
+    _envelhece(token, horas=25)
+    monkeypatch.setattr(get_settings(), "session_rotate_hours", 0)
+    assert auth.rotate_session_token(token) is None
+    monkeypatch.setattr(get_settings(), "session_rotate_hours", 24)
+    assert auth.rotate_session_token(token)[1] <= 2 * 3600
+
+
+def test_cookie_novo_so_na_abertura_de_pagina(clean_db):
+    from fastapi.responses import HTMLResponse
+
+    from appaiforge.http_hardening import security_headers
+
+    app = FastAPI()
+    app.middleware("http")(security_headers)
+    for path in ("/", "/api/x"):
+        app.add_api_route(path, lambda: HTMLResponse("ok"))
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id)
+    _envelhece(token, horas=25)
+    http = TestClient(app, cookies={auth.COOKIE_NAME: token})
+    html = {"accept": "text/html"}
+    assert "set-cookie" not in http.get("/api/x", headers=html).headers
+    assert "set-cookie" not in http.get("/", headers={"accept": "*/*"}).headers
+    cookie = http.get("/", headers=html).headers["set-cookie"]
+    assert cookie.startswith(auth.COOKIE_NAME) and token not in cookie and "HttpOnly" in cookie
+
+
 # --- Toda recusa de login custa o mesmo ---
 
 def test_toda_recusa_de_login_faz_o_mesmo_trabalho(clean_db, monkeypatch):

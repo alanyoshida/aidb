@@ -40,14 +40,14 @@ def test_perfil_opencode_e_bit_a_bit_igual_aos_literais_que_substituiu():
     assert profile["harness_port"] == 4096
 
 
-def test_connect_tcp_ports_estaticas_so_tem_dns():
+def test_perfil_opencode_sem_porta_de_saida_fixa():
     """443/80 saíram da lista estática (change agent-https-forward-proxy):
     toda saída HTTP(S) do agente passa a depender do proxy de saída, cuja
     porta é calculada por sistema em provisioning.write_agent_profile, não
-    aqui. 53 continua: é o fallback raro de DNS por TCP. As portas do proxy
-    de gate de banco e do broker também são dinâmicas, calculadas lá."""
+    aqui. DNS e broker também passam por ele: a regra é por porta, sem
+    olhar o endereço."""
     profile = get_profile("opencode")
-    assert profile["connect_tcp_ports"] == [53]
+    assert profile["connect_tcp_ports"] == []
 
 
 def test_readable_paths_inclui_proc_achado_da_verificacao_real_da_etapa_2():
@@ -224,9 +224,9 @@ def test_perfil_claude_code_writable_paths_inclui_achados_reais_do_strace():
         assert caminho in profile["writable_paths"]
 
 
-def test_perfil_claude_code_connect_tcp_ports_so_tem_dns():
+def test_perfil_claude_code_sem_porta_de_saida_fixa():
     profile = get_profile("claude-code")
-    assert profile["connect_tcp_ports"] == [53]
+    assert profile["connect_tcp_ports"] == []
 
 
 def test_create_system_persiste_perfil_claude_code(clean_db):

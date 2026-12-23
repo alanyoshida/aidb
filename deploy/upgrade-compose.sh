@@ -192,7 +192,7 @@ system_images() {
 build_portal() {
   STEP="build do portal"
   say "construindo a imagem do portal"
-  run "${COMPOSE[@]}" build portal
+  run "${COMPOSE[@]}" build portal docker-filter
 }
 
 migrate() {

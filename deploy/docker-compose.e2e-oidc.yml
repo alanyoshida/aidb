@@ -1,7 +1,8 @@
 # Stack E2E do modo OIDC (change add-oidc-sso, D11): portal com APPAIFORGE_AUTH_MODE=oidc
 # contra um Keycloak local com o realm `aidb` importado (deploy/keycloak/aidb-realm.json).
 #
-#   docker compose -f deploy/docker-compose.e2e-oidc.yml up -d --build
+#   python3 deploy/e2e_secrets.py  # sorteia as senhas em deploy/e2e.env (uma vez)
+#   docker compose -f deploy/docker-compose.e2e-oidc.yml --env-file deploy/e2e.env up -d --build
 #   cd portal && uv run pytest tests/e2e_oidc
 #
 # Separado do stack E2E local (deploy/docker-compose.e2e.yml) porque o modo de autenticação
@@ -11,7 +12,7 @@
 # local apaga workspaces sem sistema correspondente na base dela.
 #
 # Endereços: portal em http://localhost:8082, Keycloak em http://localhost:8180
-# (console admin: admin/admin). O navegador usa o endereço público do Keycloak
+# (console: usuário admin, senha em deploy/e2e.env). O navegador usa o endereço público do Keycloak
 # (KC_HOSTNAME) e o portal fala com ele pela rede interna (APPAIFORGE_OIDC_INTERNAL_BASE_URL);
 # o `iss` dos tokens continua sendo o público.
 name: appaiforge-e2e-oidc
@@ -36,7 +37,10 @@ services:
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${E2E_KEYCLOAK_ADMIN_PASSWORD:?rode python3 deploy/e2e_secrets.py e use --env-file deploy/e2e.env}
+      # preenchem os ${...} do realm na importação
+      E2E_KEYCLOAK_USER_PASSWORD: ${E2E_KEYCLOAK_USER_PASSWORD:?rode python3 deploy/e2e_secrets.py e use --env-file deploy/e2e.env}
+      E2E_OIDC_CLIENT_SECRET: ${E2E_OIDC_CLIENT_SECRET:?rode python3 deploy/e2e_secrets.py e use --env-file deploy/e2e.env}
       KC_HOSTNAME: http://localhost:8180
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HEALTH_ENABLED: "true"
@@ -63,11 +67,40 @@ services:
       portal:
         condition: service_healthy
 
+  # Único container com o docker.sock: escrever nele é ser root no host. Só repassa ao Docker o que o
+  # portal usa (rede, imagens do AIDB e containers geridos) e recusa container privilegiado ou com
+  # pasta do host fora das dos sistemas. Fica numa rede interna em que os sistemas não entram.
+  docker-filter:
+    build:
+      context: ..
+      dockerfile: deploy/portal.Dockerfile
+    command: ["python", "-I", "/app/portal/appaiforge/docker_filter.py"]
+    environment:
+      DOCKER_FILTER_NETWORK: appaiforge-e2e-oidc-net
+      DOCKER_FILTER_BIND_ROOTS: ${APPAIFORGE_E2E_OIDC_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-oidc},${APPAIFORGE_E2E_OIDC_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-oidc}
+      DOCKER_FILTER_IMAGE_PREFIXES: ${APPAIFORGE_DOCKER_IMAGE_PREFIXES:-appaiforge/,ghcr.io/alanyoshida/appaiforge/}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # no mesmo caminho do host, para recusar montagem por link simbólico
+      - ${APPAIFORGE_E2E_OIDC_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-oidc}:${APPAIFORGE_E2E_OIDC_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-oidc}:ro
+      - ${APPAIFORGE_E2E_OIDC_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-oidc}:${APPAIFORGE_E2E_OIDC_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-oidc}:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [docker-filter-net]
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
   portal:
     build:
       context: ..
       dockerfile: deploy/portal.Dockerfile
     environment:
+      DOCKER_HOST: tcp://docker-filter:2375
       APPAIFORGE_DATABASE_URL: postgresql+psycopg://appaiforge:appaiforge@postgres:5432/appaiforge
       APPAIFORGE_SECRET_KEY: e2e-oidc-secret
       APPAIFORGE_DOCKER_NETWORK: appaiforge-e2e-oidc-net
@@ -89,10 +122,10 @@ services:
       APPAIFORGE_OIDC_ISSUER: http://localhost:8180/realms/aidb
       APPAIFORGE_OIDC_INTERNAL_BASE_URL: http://keycloak:8080
       APPAIFORGE_OIDC_CLIENT_ID: aidb-portal
-      APPAIFORGE_OIDC_CLIENT_SECRET: aidb-e2e-client-secret
-      # Break-glass de teste. Senha só de E2E: bg-e2e-senha ($$ escapa o $ do hash).
+      APPAIFORGE_OIDC_CLIENT_SECRET: ${E2E_OIDC_CLIENT_SECRET}
+      # Break-glass de teste. Senha em deploy/e2e.env.
       APPAIFORGE_BREAKGLASS_EMAIL: breakglass@appaiforge.local
-      APPAIFORGE_BREAKGLASS_PASSWORD_HASH: "scrypt$$16384$$8$$1$$3EeR8N0OFgBPKuKIdmcdfw==$$ibnzfUIG5ffad/t5NwOpxlYCvyUd+yLgsAxHqOMRXRE="
+      APPAIFORGE_BREAKGLASS_PASSWORD_HASH: ${E2E_BREAKGLASS_PASSWORD_HASH}
     volumes:
       - ${APPAIFORGE_E2E_OIDC_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-oidc}:/workspaces
       - ${APPAIFORGE_E2E_OIDC_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-oidc}:/configs
@@ -100,8 +133,10 @@ services:
       - gitdirs:/gitdirs
       - git-relays:/git-relays
       - dynamic:/dynamic
-      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, docker-filter-net]
     depends_on:
+      docker-filter:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       keycloak:
@@ -116,6 +151,8 @@ services:
 networks:
   default:
     name: appaiforge-e2e-oidc-net
+  docker-filter-net:
+    internal: true
 
 volumes:
   gitdirs:

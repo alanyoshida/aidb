@@ -49,11 +49,40 @@ services:
       portal:
         condition: service_healthy
 
+  # Único container com o docker.sock: escrever nele é ser root no host. Só repassa ao Docker o que o
+  # portal usa (rede, imagens do AIDB e containers geridos) e recusa container privilegiado ou com
+  # pasta do host fora das dos sistemas. Fica numa rede interna em que os sistemas não entram.
+  docker-filter:
+    build:
+      context: ..
+      dockerfile: deploy/portal.Dockerfile
+    command: ["python", "-I", "/app/portal/appaiforge/docker_filter.py"]
+    environment:
+      DOCKER_FILTER_NETWORK: appaiforge-net
+      DOCKER_FILTER_BIND_ROOTS: ${APPAIFORGE_WORKSPACES_DIR:-/opt/appaiforge/workspaces},${APPAIFORGE_CONFIGS_DIR:-/opt/appaiforge/configs}
+      DOCKER_FILTER_IMAGE_PREFIXES: ${APPAIFORGE_DOCKER_IMAGE_PREFIXES:-appaiforge/,ghcr.io/alanyoshida/appaiforge/}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # no mesmo caminho do host, para recusar montagem por link simbólico
+      - ${APPAIFORGE_WORKSPACES_DIR:-/opt/appaiforge/workspaces}:${APPAIFORGE_WORKSPACES_DIR:-/opt/appaiforge/workspaces}:ro
+      - ${APPAIFORGE_CONFIGS_DIR:-/opt/appaiforge/configs}:${APPAIFORGE_CONFIGS_DIR:-/opt/appaiforge/configs}:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [docker-filter-net]
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
   portal:
     build:
       context: ..
       dockerfile: deploy/portal.Dockerfile
     environment:
+      DOCKER_HOST: tcp://docker-filter:2375
       APPAIFORGE_DATABASE_URL: postgresql+psycopg://appaiforge:appaiforge@postgres:5432/appaiforge
       APPAIFORGE_SECRET_KEY: ${APPAIFORGE_SECRET_KEY:-change-me-in-production}
       APPAIFORGE_SECRET_KEY_PREVIOUS: ${APPAIFORGE_SECRET_KEY_PREVIOUS:-}
@@ -119,8 +148,10 @@ services:
       - gitdirs:/gitdirs
       - git-relays:/git-relays
       - dynamic:/dynamic
-      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, docker-filter-net]
     depends_on:
+      docker-filter:
+        condition: service_healthy
       postgres:
         condition: service_healthy
     healthcheck:
@@ -328,6 +359,8 @@ services:
 networks:
   default:
     name: appaiforge-net
+  docker-filter-net:
+    internal: true
 
 volumes:
   gitdirs:

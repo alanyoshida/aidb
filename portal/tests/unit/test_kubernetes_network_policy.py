@@ -243,6 +243,9 @@ class _Core:
     def delete_namespaced_config_map(self, name, namespace):
         raise ApiException(status=404)
 
+    def delete_namespaced_secret(self, name, namespace):
+        self.log.append("secret:delete")
+
 
 def _wire_driver(monkeypatch, log):
     monkeypatch.setattr(kd, "_api", lambda: _Core(log))
@@ -258,6 +261,9 @@ def test_provision_aplica_a_politica_antes_de_criar_o_pod(monkeypatch, settings)
         monkeypatch.setattr(kd, helper, lambda *args, **kwargs: None)
     for helper in ("_agent_container", "_httpsproxy_container", "_git_container"):
         monkeypatch.setattr(kd, helper, lambda *args, **kwargs: None)
+    monkeypatch.setattr(kd, "_credential_env_name", lambda system, profile: "")
+    monkeypatch.setattr(kd, "_externalize_secrets", lambda *args: {})
+    monkeypatch.setattr(kd, "_upsert_secret", lambda *args: log.append("secret:apply"))
     monkeypatch.setattr(kd.k8s, "V1PodSpec", lambda **kwargs: None)
 
     from appaiforge.models import ExecutionMode
@@ -265,6 +271,7 @@ def test_provision_aplica_a_politica_antes_de_criar_o_pod(monkeypatch, settings)
     system = _system(execution_mode=ExecutionMode.sandboxed)
     assert kd.KubernetesProvisioningDriver().provision(system, env={}, manifest=[]) == "uid-1"
     assert log.index("policy:apply") < log.index("pod:create")
+    assert log.index("secret:apply") < log.index("pod:create")  # o Pod referencia o Secret
 
 
 def test_remove_apaga_a_politica_depois_do_pod(monkeypatch, settings):
@@ -272,7 +279,7 @@ def test_remove_apaga_a_politica_depois_do_pod(monkeypatch, settings):
     log: list[str] = []
     _wire_driver(monkeypatch, log)
     kd.KubernetesProvisioningDriver().remove(_system())
-    assert log == ["pod:delete", "policy:delete"]
+    assert log == ["pod:delete", "secret:delete", "policy:delete"]
 
 
 def test_reconciliacao_reaplica_a_politica_sem_recriar_o_pod(monkeypatch, settings):

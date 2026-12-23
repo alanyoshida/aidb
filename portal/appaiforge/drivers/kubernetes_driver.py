@@ -18,6 +18,7 @@ import io
 import json
 import logging
 import os
+import re
 import shlex
 import tarfile
 import time
@@ -131,6 +132,9 @@ class KubernetesProvisioningDriver:
             containers.append(_dbgate_container(system, manifest, settings))
         containers.append(_httpsproxy_container(system, settings))
         containers.append(_git_container(system, settings))
+        # antes do Pod, que o referencia
+        _upsert_secret(api, namespace, _secret_name(system.slug),
+                       _externalize_secrets(containers, _secret_name(system.slug), _credential_env_name(system, profile)))
 
         pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
@@ -184,6 +188,11 @@ class KubernetesProvisioningDriver:
         _delete_pod_if_exists(api, namespace, name)
         try:
             api.delete_namespaced_config_map(_config_map_name(system.slug), namespace)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        try:
+            api.delete_namespaced_secret(_secret_name(system.slug), namespace)
         except ApiException as exc:
             if exc.status != 404:
                 raise
@@ -571,6 +580,18 @@ def _auth_middleware(namespace: str, name: str, slug: str) -> dict:
     }
 
 
+def _headers_middleware(namespace: str, name: str) -> dict:
+    """Middleware dos cabeçalhos de segurança da app, o mesmo nos dois modos de roteamento."""
+    from ..edge import APP_SECURITY_HEADERS
+
+    return {
+        "apiVersion": f"{_TRAEFIK_GROUP}/{_TRAEFIK_VERSION}",
+        "kind": "Middleware",
+        "metadata": {"name": f"{name}-headers", "namespace": namespace},
+        "spec": {"headers": dict(APP_SECURITY_HEADERS)},
+    }
+
+
 def app_route_objects(namespace: str, name: str, slug: str, app_port: int) -> list[tuple[str, dict]]:
     """Modo `ingressroute`: Middlewares (forwardAuth + stripPrefix) e IngressRoute de
     `/apps/{slug}` — equivalentes ao `apps-<slug>.yml` do driver Docker (`edge.app_route_config`).
@@ -596,13 +617,14 @@ def app_route_objects(namespace: str, name: str, slug: str, app_port: int) -> li
                     "match": app_route_rule(slug),
                     "kind": "Rule",
                     "priority": 100,
-                    "middlewares": [{"name": f"{name}-auth"}, {"name": f"{name}-strip"}],
+                    "middlewares": [{"name": f"{name}-headers"}, {"name": f"{name}-auth"}, {"name": f"{name}-strip"}],
                     "services": [{"name": name, "port": app_port}],
                 }
             ],
         },
     }
-    return [("middlewares", auth_mw), ("middlewares", strip_mw), ("ingressroutes", ingressroute)]
+    return [("middlewares", auth_mw), ("middlewares", strip_mw),
+            ("middlewares", _headers_middleware(namespace, name)), ("ingressroutes", ingressroute)]
 
 
 def gateway_route_objects(
@@ -624,6 +646,10 @@ def gateway_route_objects(
                 "filters": [
                     {
                         "type": "ExtensionRef",
+                        "extensionRef": {"group": _TRAEFIK_GROUP, "kind": "Middleware", "name": f"{name}-headers"},
+                    },
+                    {
+                        "type": "ExtensionRef",
                         "extensionRef": {"group": _TRAEFIK_GROUP, "kind": "Middleware", "name": f"{name}-auth"},
                     },
                     {
@@ -643,7 +669,8 @@ def gateway_route_objects(
         "metadata": {"name": name, "namespace": namespace},
         "spec": spec,
     }
-    return [("middlewares", auth_mw), ("httproutes", httproute)]
+    return [("middlewares", auth_mw), ("middlewares", _headers_middleware(namespace, name)),
+            ("httproutes", httproute)]
 
 
 def _all_route_objects(name: str) -> list[tuple[str, str, str, str]]:
@@ -652,6 +679,7 @@ def _all_route_objects(name: str) -> list[tuple[str, str, str, str]]:
         (_TRAEFIK_GROUP, _TRAEFIK_VERSION, "ingressroutes", name),
         (_TRAEFIK_GROUP, _TRAEFIK_VERSION, "middlewares", f"{name}-strip"),
         (_TRAEFIK_GROUP, _TRAEFIK_VERSION, "middlewares", f"{name}-auth"),
+        (_TRAEFIK_GROUP, _TRAEFIK_VERSION, "middlewares", f"{name}-headers"),
         (_GATEWAY_GROUP, _GATEWAY_VERSION, "httproutes", name),
     ]
 
@@ -919,6 +947,52 @@ def _pod_security_context(mode: ExecutionMode) -> k8s.V1PodSecurityContext | Non
     if mode in (ExecutionMode.reduced, ExecutionMode.sandboxed):
         return k8s.V1PodSecurityContext(run_as_user=AGENT_UID, run_as_group=AGENT_GID, fs_group=AGENT_GID)
     return None  # legacy: root, igual ao driver Docker
+
+
+_SENSITIVE_ENV = re.compile(r"SECRET|TOKEN|PASSWORD|_KEY$|^APPAIFORGE_DB_CONNECTIONS$")
+
+
+def _secret_name(slug: str) -> str:
+    from .. import provisioning as _p
+
+    return f"{_p.system_container_name(slug)}-env"
+
+
+def _credential_env_name(system: System, profile: dict) -> str:
+    from ..agent_profiles import resolve_credential_env
+
+    return resolve_credential_env(profile, system.provider) if system.provider else ""
+
+
+def _externalize_secrets(containers: list[k8s.V1Container], secret_name: str, credential_env: str) -> dict[str, str]:
+    """Troca, no env dos containers, o valor de cada variável sensível por uma referência ao Secret
+    do sistema, e devolve o conteúdo dele. Assim a credencial do banco, a do provedor de LLM e o
+    segredo de identidade não aparecem para quem só tem permissão de ler Pods."""
+    data: dict[str, str] = {}
+    for container in containers:
+        for var in container.env or []:
+            if not var.value or not (var.name == credential_env or _SENSITIVE_ENV.search(var.name)):
+                continue
+            key = f"{container.name}.{var.name}"
+            data[key] = var.value
+            var.value = None
+            var.value_from = k8s.V1EnvVarSource(
+                secret_key_ref=k8s.V1SecretKeySelector(name=secret_name, key=key))
+    return data
+
+
+def _upsert_secret(api: k8s.CoreV1Api, namespace: str, name: str, data: dict[str, str]) -> None:
+    """Substitui sem ler antes: o portal não precisa de permissão para ler Secrets."""
+    body = k8s.V1Secret(
+        metadata=k8s.V1ObjectMeta(name=name, labels={"appaiforge.managed": "true"}),
+        type="Opaque", string_data=data,
+    )
+    try:
+        api.replace_namespaced_secret(name, namespace, body)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+        api.create_namespaced_secret(namespace, body)
 
 
 def _container_security_context(mode: ExecutionMode) -> k8s.V1SecurityContext | None:

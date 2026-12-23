@@ -215,6 +215,9 @@ class Settings(BaseSettings):
     session_ttl_days: int = 7
     # Horas sem uso até a sessão cair, dentro do prazo total acima. 0 desliga a regra.
     session_idle_hours: int = 12
+    # De quantas em quantas horas o token da sessão é trocado, na abertura de uma página. O anterior
+    # vale por mais 12 horas, para as abas já abertas. 0 desliga a troca.
+    session_rotate_hours: int = 24
     identity_token_ttl_seconds: int = 60
 
     # Autenticação (change add-oidc-sso). "local" (e-mail/senha, padrão) ou "oidc" (SSO

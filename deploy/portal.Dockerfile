@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+# Base por digest: a tag muda de conteúdo sem aviso (ver base-image/Dockerfile).
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 # openssh-client: o portal fala com o repositório remoto de cada sistema por SSH (change
 # add-system-git-remote); o container do sistema nunca recebe a chave.

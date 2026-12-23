@@ -1,13 +1,21 @@
 # Imagem base dos containers de sistema do AIDB (ADR 0003).
 # Python 3.12 + uv + opencode (pinado) + MCP server de Postgres + supervisor PID 1.
-FROM python:3.12-slim
+# Base por digest: a tag muda de conteúdo sem aviso. Ao trocar, confira o novo digest com
+# `docker buildx imagetools inspect python:3.12-slim`.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ARG OPENCODE_VERSION=1.19.5
+# digest do opencode-linux-x64.tar.gz na release do GitHub; troque junto com a versão
+ARG OPENCODE_SHA256=588310a336fa3b9df36b3f0225b26f679d453efaad0cf3d66c3651ef3ec1647a
 ARG MCP_POSTGRES_VERSION=0.6.2
 # Node 22 mais recente e o npm 11, que traz tar, glob, minimatch, pacote e sigstore sem os CVEs
 # altos e críticos do npm 10 embutido no Node (change fix-trivy-high-critical, D1).
 ENV NODE_VERSION=22.23.5
+# de https://nodejs.org/dist/v<versão>/SHASUMS256.txt; troque junto com a versão
+ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 ARG NPM_VERSION=11.21.3
+# o npm mais novo ainda embute o tar 7.5.22, com falhas altas já corrigidas nesta versão
+ARG NPM_TAR_VERSION=7.5.24
 
 # node é necessário para os MCP servers (npx); default-libmysqlclient-dev
 # + pkg-config para o build do pacote python mysqlclient; libseccomp2/-dev
@@ -20,16 +28,25 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         default-libmysqlclient-dev pkg-config gcc \
         libseccomp2 libseccomp-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
-        | tar -xJ -C /usr/local --strip-components=1 \
+    && curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz \
     && npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" \
+    && cd /tmp && npm pack --silent "tar@${NPM_TAR_VERSION}" \
+    && tar -xzf "tar-${NPM_TAR_VERSION}.tgz" -C /usr/local/lib/node_modules/npm/node_modules/tar --strip-components=1 \
+    && rm "tar-${NPM_TAR_VERSION}.tgz" && npm --version \
     && npm cache clean --force
 
-# opencode em versão pinada (ADR 0004). O instalador grava em $HOME (ainda
-# /root nesta etapa do build); ADR 0018 reloca para fora de /root, que é
-# inacessível ao usuário não-root que a imagem passa a ter como padrão.
-RUN curl -fsSL https://opencode.ai/install | bash -s -- --version "${OPENCODE_VERSION}" \
-    && mv /root/.opencode /opt/opencode \
+# opencode em versão pinada (ADR 0004), direto da release e conferido por hash: o instalador oficial
+# (`curl | bash`) executaria como root o que o site servisse no dia do build. Fica fora de /root,
+# inacessível ao usuário não-root que a imagem passa a ter como padrão (ADR 0018).
+RUN curl -fsSL -o /tmp/opencode.tar.gz \
+        "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/opencode/bin \
+    && tar -xzf /tmp/opencode.tar.gz -C /opt/opencode/bin \
+    && rm /tmp/opencode.tar.gz \
     && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode
 
 # CLI do OpenSpec em versão pinada (change add-openspec-to-system-container, D1): o agente

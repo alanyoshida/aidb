@@ -100,16 +100,17 @@ URL. Apps geradas antes desta mudança, que só conhecem o handoff antigo `?t=`,
 ## E2E com Keycloak local
 
 ```bash
-docker compose -f deploy/docker-compose.e2e-oidc.yml up -d --build   # portal :8082, Keycloak :8180
+python3 deploy/e2e_secrets.py   # sorteia as senhas em deploy/e2e.env, uma vez
+docker compose -f deploy/docker-compose.e2e-oidc.yml --env-file deploy/e2e.env up -d --build   # portal :8082, Keycloak :8180
 cd portal && uv run pytest tests/e2e_oidc
 ```
 
 Realm importado de [`deploy/keycloak/aidb-realm.json`](../deploy/keycloak/aidb-realm.json) (usuários
 `e2e-admin`, `e2e-editor`, `e2e-dba` (editor e DB Manager), `e2e-financeiro`, `e2e-vendas`,
-`e2e-semrole`, senha `e2e-senha`; console
-admin `admin`/`admin`). Não rode junto com a suíte `tests/e2e` (stack 8081).
+`e2e-semrole`; as senhas deles e a do console
+ficam em `deploy/e2e.env`, que não vai para o repositório). Não rode junto com a suíte `tests/e2e` (stack 8081).
 
-**Esse realm é só para teste.** Ele aceita HTTP (`sslRequired: none`), tem senhas fixas e o console
-`admin`/`admin`, e a stack publica as portas só em `127.0.0.1`. Não o use como ponto de partida de
-um Keycloak de verdade: num realm real, exija TLS (`sslRequired: external` ou `all`), crie o cliente
+**Esse realm é só para teste.** Ele aceita HTTP de endereço privado (`sslRequired: external`)
+e tem usuários de exemplo, e a stack publica as portas só em `127.0.0.1`. Não o use como ponto de partida de
+um Keycloak de verdade: num realm real, exija TLS (`sslRequired: all`), crie o cliente
 com segredo próprio e sem usuários de exemplo, e restrinja os redirects ao endereço do portal.

@@ -8,12 +8,13 @@
 # próprios: só sistemas só implantação, que implantam as tags do mesmo GitLab. Portal de
 # homologação em http://localhost:8083, de produção em http://localhost:8084.
 #
-#   docker compose -f deploy/docker-compose.e2e-gitlab.yml up -d --build
+#   python3 deploy/e2e_secrets.py  # sorteia as senhas em deploy/e2e.env (uma vez)
+#   docker compose -f deploy/docker-compose.e2e-gitlab.yml --env-file deploy/e2e.env up -d --build
 #   python3 deploy/e2e-gitlab/init.py  # prepara GitLab, runner e projetos (idempotente)
 #   cd portal && uv run pytest tests/e2e_gitlab
 #
 # O GitLab pede vários GB de memória e leva alguns minutos para ficar pronto. Não rode junto com
-# as outras stacks E2E. Credenciais deste arquivo valem só para este ambiente de teste.
+# as outras stacks E2E. A senha e os tokens do GitLab ficam em deploy/e2e.env.
 name: appaiforge-e2e-gitlab
 
 services:
@@ -43,11 +44,40 @@ services:
       portal:
         condition: service_healthy
 
+  # Único container com o docker.sock: escrever nele é ser root no host. Só repassa ao Docker o que o
+  # portal usa (rede, imagens do AIDB e containers geridos) e recusa container privilegiado ou com
+  # pasta do host fora das dos sistemas. Fica numa rede interna em que os sistemas não entram.
+  docker-filter:
+    build:
+      context: ..
+      dockerfile: deploy/portal.Dockerfile
+    command: ["python", "-I", "/app/portal/appaiforge/docker_filter.py"]
+    environment:
+      DOCKER_FILTER_NETWORK: appaiforge-e2e-gitlab-net
+      DOCKER_FILTER_BIND_ROOTS: ${APPAIFORGE_E2E_GITLAB_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab},${APPAIFORGE_E2E_GITLAB_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab}
+      DOCKER_FILTER_IMAGE_PREFIXES: ${APPAIFORGE_DOCKER_IMAGE_PREFIXES:-appaiforge/,ghcr.io/alanyoshida/appaiforge/}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # no mesmo caminho do host, para recusar montagem por link simbólico
+      - ${APPAIFORGE_E2E_GITLAB_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab}:${APPAIFORGE_E2E_GITLAB_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab}:ro
+      - ${APPAIFORGE_E2E_GITLAB_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab}:${APPAIFORGE_E2E_GITLAB_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab}:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [docker-filter-net]
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
   portal:
     build:
       context: ..
       dockerfile: deploy/portal.Dockerfile
     environment:
+      DOCKER_HOST: tcp://docker-filter:2375
       APPAIFORGE_DATABASE_URL: postgresql+psycopg://appaiforge:appaiforge@postgres:5432/appaiforge
       APPAIFORGE_SECRET_KEY: e2e-gitlab-secret
       APPAIFORGE_DOCKER_NETWORK: appaiforge-e2e-gitlab-net
@@ -71,8 +101,10 @@ services:
       - gitdirs:/gitdirs
       - git-relays:/git-relays
       - dynamic:/dynamic
-      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, docker-filter-net]
     depends_on:
+      docker-filter:
+        condition: service_healthy
       postgres:
         condition: service_healthy
     healthcheck:
@@ -108,11 +140,40 @@ services:
       portal-prod:
         condition: service_healthy
 
+  # Único container com o docker.sock: escrever nele é ser root no host. Só repassa ao Docker o que o
+  # portal usa (rede, imagens do AIDB e containers geridos) e recusa container privilegiado ou com
+  # pasta do host fora das dos sistemas. Fica numa rede interna em que os sistemas não entram.
+  docker-filter-prod:
+    build:
+      context: ..
+      dockerfile: deploy/portal.Dockerfile
+    command: ["python", "-I", "/app/portal/appaiforge/docker_filter.py"]
+    environment:
+      DOCKER_FILTER_NETWORK: appaiforge-e2e-gitlab-net
+      DOCKER_FILTER_BIND_ROOTS: ${APPAIFORGE_E2E_GITLAB_PROD_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab-prod},${APPAIFORGE_E2E_GITLAB_PROD_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab-prod}
+      DOCKER_FILTER_IMAGE_PREFIXES: ${APPAIFORGE_DOCKER_IMAGE_PREFIXES:-appaiforge/,ghcr.io/alanyoshida/appaiforge/}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # no mesmo caminho do host, para recusar montagem por link simbólico
+      - ${APPAIFORGE_E2E_GITLAB_PROD_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab-prod}:${APPAIFORGE_E2E_GITLAB_PROD_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab-prod}:ro
+      - ${APPAIFORGE_E2E_GITLAB_PROD_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab-prod}:${APPAIFORGE_E2E_GITLAB_PROD_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab-prod}:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [docker-filter-prod-net]
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
   portal-prod:
     build:
       context: ..
       dockerfile: deploy/portal.Dockerfile
     environment:
+      DOCKER_HOST: tcp://docker-filter-prod:2375
       APPAIFORGE_INSTALLATION_ROLE: production
       # stack de testes sem TLS: um portal de produção de verdade não sobe em http (pentest A-13)
       APPAIFORGE_ALLOW_INSECURE_PUBLIC_URL: "true"
@@ -143,8 +204,10 @@ services:
       - gitdirs-prod:/gitdirs
       - git-relays-prod:/git-relays
       - dynamic-prod:/dynamic
-      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, docker-filter-prod-net]
     depends_on:
+      docker-filter-prod:
+        condition: service_healthy
       postgres-prod:
         condition: service_healthy
     healthcheck:
@@ -162,7 +225,7 @@ services:
       # Senha de root só deste ambiente de teste.
       GITLAB_OMNIBUS_CONFIG: |
         external_url 'http://gitlab'
-        gitlab_rails['initial_root_password'] = 'Qx7#vT2m!Rz9pL4wNe8'
+        gitlab_rails['initial_root_password'] = '${E2E_GITLAB_ROOT_PASSWORD:?rode python3 deploy/e2e_secrets.py e use --env-file deploy/e2e.env}'
         gitlab_rails['gitlab_shell_ssh_port'] = 22
         gitlab_rails['usage_ping_enabled'] = false
         puma['worker_processes'] = 0
@@ -189,6 +252,10 @@ services:
 networks:
   default:
     name: appaiforge-e2e-gitlab-net
+  docker-filter-net:
+    internal: true
+  docker-filter-prod-net:
+    internal: true
 
 volumes:
   pgdata:

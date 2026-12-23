@@ -3,13 +3,19 @@
 # (D5 do design) — só a CLI `claude`, o shim e o `gated-mcp` (D6: único
 # jeito do agente ler o banco do sistema, agnóstico de agente, igual ao
 # que a imagem opencode já carrega).
-FROM python:3.12-slim
+# Base por digest: a tag muda de conteúdo sem aviso. Ao trocar, confira o novo digest com
+# `docker buildx imagetools inspect python:3.12-slim`.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ARG CLAUDE_CODE_VERSION=2.1.322
 # Node 22 mais recente e o npm 11, que traz tar, glob, minimatch, pacote e sigstore sem os CVEs
 # altos e críticos do npm 10 embutido no Node (change fix-trivy-high-critical, D1).
 ENV NODE_VERSION=22.23.5
+# de https://nodejs.org/dist/v<versão>/SHASUMS256.txt; troque junto com a versão
+ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 ARG NPM_VERSION=11.21.3
+# o npm mais novo ainda embute o tar 7.5.22, com falhas altas já corrigidas nesta versão
+ARG NPM_TAR_VERSION=7.5.24
 
 # node é necessário pra CLI claude (pacote npm) e pro servidor MCP do
 # gated-mcp não precisa de node, mas libseccomp é pro pyseccomp do
@@ -22,9 +28,14 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
         default-libmysqlclient-dev pkg-config gcc \
         libseccomp2 libseccomp-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
-        | tar -xJ -C /usr/local --strip-components=1 \
+    && curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz \
     && npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" \
+    && cd /tmp && npm pack --silent "tar@${NPM_TAR_VERSION}" \
+    && tar -xzf "tar-${NPM_TAR_VERSION}.tgz" -C /usr/local/lib/node_modules/npm/node_modules/tar --strip-components=1 \
+    && rm "tar-${NPM_TAR_VERSION}.tgz" && npm --version \
     && npm cache clean --force
 
 # CLI claude em versão pinada (mesmo espírito do ADR 0004 do opencode).

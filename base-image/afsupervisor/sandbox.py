@@ -31,6 +31,40 @@ DEFAULT_DENY_SYSCALLS = [
     "process_vm_writev",
     "pivot_root",
     "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register",
+    # montagem pela API nova e desmontagem
+    "umount2",
+    "fsopen",
+    "fsconfig",
+    "fsmount",
+    "fspick",
+    "move_mount",
+    "open_tree",
+    "mount_setattr",
+    # módulos, kexec e estado global do host
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "kexec_load",
+    "kexec_file_load",
+    "reboot",
+    "swapon",
+    "swapoff",
+    "acct",
+    "quotactl",
+    "syslog",
+    "iopl",
+    "ioperm",
+    # superfícies do kernel sem uso pelo agente e com histórico de escalada
+    "keyctl",
+    "add_key",
+    "request_key",
+    "userfaultfd",
+    # acesso a arquivo por handle e a descritores de outro processo
+    "open_by_handle_at",
+    "pidfd_getfd",
+    "kcmp",
 ]
 """Syscalls negadas por padrão para o agente e toda a árvore de processos que
 ele gerar.
@@ -48,6 +82,27 @@ protegeria.
 
 _CLONE_NEWUSER = 0x10000000
 _SOCK_TYPE_MASK = 0xF  # o resto do argumento são flags (SOCK_CLOEXEC, SOCK_NONBLOCK)
+_MSG_FASTOPEN = 0x20000000
+_AF_ALG, _AF_VSOCK = 38, 40
+
+
+def _add_network_rules(sfilter, seccomp) -> None:
+    """Deixa ao agente só TCP comum na rede IP. O Landlock de rede só confere `connect`/`bind` de
+    TCP: por qualquer outro caminho (UDP, socket bruto, SCTP, MPTCP, TCP Fast Open) o agente falaria
+    com a internet fora do proxy de saída, que também é quem resolve os nomes. Sockets Unix e netlink
+    seguem liberados."""
+    eq, masked = seccomp.EQ, seccomp.MASKED_EQ
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for kind in range(2, 16):  # todo tipo que não é SOCK_STREAM (1)
+            sfilter.add_rule(seccomp.ERRNO(errno.EPERM), "socket", seccomp.Arg(0, eq, int(family)),
+                             seccomp.Arg(1, masked, _SOCK_TYPE_MASK, kind))
+    _deny_non_tcp_streams(sfilter, seccomp)
+    for family in (int(socket.AF_PACKET), _AF_ALG, _AF_VSOCK):
+        sfilter.add_rule(seccomp.ERRNO(errno.EPERM), "socket", seccomp.Arg(0, eq, family))
+    # TCP Fast Open conecta dentro do envio, sem passar por `connect`
+    for name, flags_arg in (("sendto", 3), ("sendmsg", 2), ("sendmmsg", 3)):
+        sfilter.add_rule(seccomp.ERRNO(errno.EOPNOTSUPP), name,
+                         seccomp.Arg(flags_arg, masked, _MSG_FASTOPEN, _MSG_FASTOPEN))
 
 
 def _deny_non_tcp_streams(sfilter, seccomp) -> None:
@@ -87,7 +142,15 @@ def build_seccomp_filter(deny_syscalls: list[str] | None = None) -> "seccomp.Sys
         "unshare",
         seccomp.Arg(0, seccomp.MASKED_EQ, _CLONE_NEWUSER, _CLONE_NEWUSER),
     )
-    _deny_non_tcp_streams(sfilter, seccomp)
+    # O mesmo namespace de usuário por `clone`. Em `clone3` as flags ficam na memória, que o seccomp
+    # não lê: ENOSYS faz a libc voltar ao `clone` (é o que o perfil padrão do Docker faz).
+    sfilter.add_rule(
+        seccomp.ERRNO(errno.EPERM),
+        "clone",
+        seccomp.Arg(0, seccomp.MASKED_EQ, _CLONE_NEWUSER, _CLONE_NEWUSER),
+    )
+    sfilter.add_rule(seccomp.ERRNO(errno.ENOSYS), "clone3")
+    _add_network_rules(sfilter, seccomp)
     return sfilter
 
 

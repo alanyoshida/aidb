@@ -506,3 +506,72 @@ def test_mptcp_nao_contorna_a_regra_de_portas(quem):
     result = json.loads(out.stdout)
     assert result == {"tcp": "EACCES", "tcp_explicito": "EACCES", "mptcp": "EPROTONOSUPPORT",
                       "mptcp_cloexec": "EPROTONOSUPPORT", "sctp": "EPROTONOSUPPORT", "tcp6": True}
+
+
+_AGENT_FILTER_SCRIPT = """
+import ctypes, errno, json, os, socket, subprocess, sys, threading
+sys.path.insert(0, sys.argv[1])
+from afsupervisor import sandbox
+
+server = socket.create_server(("127.0.0.1", 0))
+port = server.getsockname()[1]
+sandbox.build_seccomp_filter().load()
+libc = ctypes.CDLL(None, use_errno=True)
+
+def sock(family, kind, proto=0):
+    try:
+        socket.socket(family, kind, proto).close()
+        return "abriu"
+    except OSError as exc:
+        return errno.errorcode[exc.errno]
+
+def call(number, *args):
+    ctypes.set_errno(0)
+    if libc.syscall(number, *args) == 0 and number == 56:
+        os._exit(0)  # filho de um clone que nao devia ter sido criado
+    return errno.errorcode.get(ctypes.get_errno(), "passou")
+
+def fast_open():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.sendto(b"x", 0x20000000, ("127.0.0.1", port))
+        return "enviou"
+    except OSError as exc:
+        return errno.errorcode[exc.errno]
+
+done = []
+thread = threading.Thread(target=lambda: done.append(1)); thread.start(); thread.join()
+with socket.create_connection(("127.0.0.1", port)) as c:
+    sent = c.send(b"ola")
+print(json.dumps({
+    "udp4": sock(socket.AF_INET, socket.SOCK_DGRAM),
+    "udp6": sock(socket.AF_INET6, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC),
+    "raw": sock(socket.AF_INET, socket.SOCK_RAW, 1),
+    "packet": sock(socket.AF_PACKET, socket.SOCK_RAW),
+    "alg": sock(38, 5), "vsock": sock(40, 1),
+    "fast_open": fast_open(),
+    "clone_newuser": call(56, 0x10000000 | 17, 0, 0, 0, 0),
+    "clone3": call(435, 0, 0),
+    "unix": sock(socket.AF_UNIX, socket.SOCK_DGRAM),
+    "netlink": sock(socket.AF_NETLINK, socket.SOCK_RAW),
+    "thread": len(done), "tcp": sent,
+    "processo": subprocess.run(["true"]).returncode}))
+"""
+
+
+@pytest.mark.sandbox
+def test_filtro_do_agente_deixa_so_tcp_comum_e_nega_namespace_de_usuario():
+    """O Landlock não vê UDP, socket bruto nem o connect do TCP Fast Open: quem nega é o seccomp.
+    Threads, processos, sockets Unix e TCP comum seguem funcionando."""
+    import json
+    import subprocess
+    import sys
+
+    base = os.path.dirname(os.path.dirname(os.path.abspath(sandbox.__file__)))
+    out = subprocess.run([sys.executable, "-c", _AGENT_FILTER_SCRIPT, base],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-1500:]
+    assert json.loads(out.stdout) == {
+        "udp4": "EPERM", "udp6": "EPERM", "raw": "EPERM", "packet": "EPERM", "alg": "EPERM",
+        "vsock": "EPERM", "fast_open": errno.errorcode[errno.EOPNOTSUPP], "clone_newuser": "EPERM", "clone3": "ENOSYS",
+        "unix": "abriu", "netlink": "abriu", "thread": 1, "tcp": 3, "processo": 0}

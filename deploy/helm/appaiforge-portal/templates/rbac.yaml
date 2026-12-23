@@ -40,6 +40,12 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["create", "delete"]
+  # _upsert_secret / remove(): replace_namespaced_secret (fallback create se 404) e
+  # delete_namespaced_secret, para as credenciais do env de cada sistema. Sem "get" nem "list": o
+  # portal escreve sem ler.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "update", "delete"]
   # publish()/unpublish(): replace_namespaced_service (fallback create se 404),
   # delete_namespaced_service.
   - apiGroups: [""]

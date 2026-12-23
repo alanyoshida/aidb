@@ -34,7 +34,7 @@ Quando a internet está habilitada e o modo restrito está desligado para um sis
 - **THEN** ela inclui os hosts de registro de pacote (`pip`/`npm`/`uv`) usados pela plataforma, independente da configuração daquele sistema
 
 ### Requirement: Internet habilitada ou desabilitada por sistema
-O portal SHALL manter, por sistema, um controle "internet habilitada" (padrão: habilitada) editável só por admins; desabilitado, o proxy SHALL recusar qualquer destino externo, independente da allow-list padrão ou da lista do modo restrito.
+O portal SHALL manter, por sistema, um controle "internet habilitada" (padrão: habilitada) editável só por admins; desabilitado, o proxy SHALL recusar qualquer destino externo, independente da allow-list padrão ou da lista do modo restrito. O broker de inferência, quando ligado, não é destino externo e SHALL continuar liberado.
 
 #### Scenario: Internet desabilitada recusa todo destino externo
 - **WHEN** o controle de internet de um sistema está desabilitado e um processo dentro do container pede ao proxy qualquer destino externo
@@ -42,14 +42,14 @@ O portal SHALL manter, por sistema, um controle "internet habilitada" (padrão: 
 
 #### Scenario: Broker de inferência continua funcionando com a internet desabilitada
 - **WHEN** o controle de internet de um sistema está desabilitado e o broker de inferência está habilitado para aquele sistema
-- **THEN** o agente continua conseguindo usar o LLM pelo broker normalmente — o broker é alcançado por uma porta liberada à parte (fora deste proxy), não afetada por este controle
+- **THEN** o agente continua conseguindo usar o LLM pelo broker normalmente — o broker é alcançado por este mesmo proxy, que o mantém na lista
 
 ### Requirement: Modo restrito com lista de domínios customizada por sistema
-O portal SHALL manter, por sistema, um controle "modo restrito" (padrão: desligado) e uma lista de domínios cadastrados por um admin; ligado, o proxy SHALL substituir inteiramente a allow-list padrão pela lista cadastrada, liberando `CONNECT` só para os domínios dela.
+O portal SHALL manter, por sistema, um controle "modo restrito" (padrão: desligado) e uma lista de domínios cadastrados por um admin; ligado, o proxy SHALL substituir inteiramente a allow-list padrão pela lista cadastrada, liberando `CONNECT` só para os domínios dela e para o broker de inferência, quando ligado.
 
 #### Scenario: Modo restrito libera só os domínios cadastrados
 - **WHEN** o modo restrito de um sistema está ligado e um processo dentro do container pede ao proxy um destino que não está na lista de domínios cadastrada daquele sistema
-- **THEN** o proxy recusa a conexão, mesmo que o destino estivesse na allow-list padrão (provedor de LLM, broker ou registro de pacote)
+- **THEN** o proxy recusa a conexão, mesmo que o destino estivesse na allow-list padrão (provedor de LLM ou registro de pacote)
 
 #### Scenario: Lista do modo restrito vem pré-populada com os registros de pacote mais usados
 - **WHEN** o modo restrito de um sistema é ligado pela primeira vez, ou o sistema é criado

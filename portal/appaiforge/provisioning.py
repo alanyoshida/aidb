@@ -157,10 +157,8 @@ def _broker_credential_env(system: System) -> dict[str, str]:
 
 
 def _broker_connect_port() -> int:
-    """Porta do broker de inferência, pro Landlock de rede do agente (etapa
-    5, change agent-network-perimeter) — a regra do Landlock é só por porta,
-    agnóstica de endereço (design.md), então nem precisa resolver o host do
-    broker, só a porta que `inference_broker_url` declara."""
+    """Porta do broker de inferência, para a política de rede do Pod no Kubernetes: quem conecta
+    nela é o proxy de saída, nunca o agente direto."""
     from urllib.parse import urlparse
 
     parsed = urlparse(get_settings().inference_broker_url)
@@ -189,6 +187,13 @@ PACKAGE_REGISTRY_HOSTS: tuple[tuple[str, int], ...] = (
     ("files.pythonhosted.org", 443),
     ("registry.npmjs.org", 443),
 )
+
+
+def broker_allowlist(system: System) -> list[tuple[str, int]]:
+    """Broker de inferência, quando ligado e o sistema tem agente."""
+    if not get_settings().inference_broker_enabled or getattr(system, "kind", "agent") == "deploy_only":
+        return []
+    return [_broker_destination()]
 
 
 def default_https_allowlist(system: System) -> list[tuple[str, int]]:
@@ -293,6 +298,11 @@ def _connection_env(system_id: str, manifest: list[dict]) -> dict[str, str]:
         else:
             env[f"DATABASE_URL_{active.env_name}"] = _loopback_dsn(active.kind, entry["app_port"], active.database)
     return env
+
+
+def _app_denied_ports(manifest: list[dict]) -> str:
+    """Portas de origem `agente` e do MCP de cada conexão, separadas por vírgula."""
+    return ",".join(str(m[key]) for m in manifest for key in ("agent_port", "mcp_port") if key in m)
 
 
 def _external_api_env(system_id: str) -> dict[str, str]:
@@ -492,10 +502,10 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
     `connect_tcp_ports` combina a porta estática do perfil (53, DNS) com as
     calculadas para este sistema — a `mcp_port` de cada conexão do manifesto
     (o MCP de banco servido pelo sidecar; nenhuma porta do proxy de banco, change
-    agent-db-access-via-mcp-only), a porta do broker de inferência quando
-    habilitado (etapa 3), e a porta do proxy HTTP(S) de saída (change
-    agent-https-forward-proxy) — único jeito de alcançar 443/80, que saíram
-    da lista estática do perfil. `bind_tcp_ports` é só a porta do próprio
+    agent-db-access-via-mcp-only) e a porta do proxy HTTP(S) de saída (change
+    agent-https-forward-proxy), as duas em loopback. A regra do Landlock é por porta, sem olhar o
+    endereço: liberar a do broker ou a do DNS liberaria a mesma porta em qualquer host. O broker é
+    alcançado pelo proxy, que confere host e porta e resolve os nomes. `bind_tcp_ports` é só a porta do próprio
     harness — o agente confinado nunca precisa escutar em outra (etapa 5,
     change agent-network-perimeter). `wait_tcp_ports` são as portas MCP que o
     supervisor espera ficarem prontas antes de subir o agente.
@@ -515,8 +525,6 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
         + mcp_ports
         + [HTTPS_PROXY_PORT]
     )
-    if get_settings().inference_broker_enabled:
-        connect_tcp_ports.append(_broker_connect_port())
     payload = {
         "agent": profile["agent"],
         "command": profile["command"],
@@ -619,6 +627,9 @@ def provision_system(system: System) -> str:
         # exec do agente (capability agent-sandbox, etapa 2). O modo já está
         # fixado desde a criação do sistema; o supervisor só confia nele.
         "AIDB_EXECUTION_MODE": system.execution_mode.value,
+        # Portas do sidecar de banco que são do agente: o supervisor as nega à app gerada, que só
+        # alcança as de origem `app`.
+        "AIDB_APP_DENIED_PORTS": _app_denied_ports(manifest),
         # API do agente (changes authenticate-agent-harness-api e
         # keep-harness-token-out-of-container): o container recebe só o SHA-256 do token de
         # serviço, que basta ao supervisor para conferir quem o apresenta. O token em si NUNCA

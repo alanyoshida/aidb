@@ -238,6 +238,7 @@ jobs:
       contents: read
       packages: write
       security-events: write
+      id-token: write # assinatura sem chave do cosign (identidade deste workflow)
     strategy:
       fail-fast: true
       matrix:
@@ -268,6 +269,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.release.tag_name || inputs.tag }}
           path: src
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Versão da tag igual à do pyproject
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag inválida: $RELEASE_TAG"; exit 1; }
@@ -304,6 +306,11 @@ jobs:
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:latest"
+          # as duas tags apontam para o mesmo digest: uma assinatura vale para as duas
+          DIGEST="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:$VERSION" | grep "^$IMAGE@" | head -n1)"
+          [ -n "$DIGEST" ] || { echo "digest da imagem publicada não encontrado"; exit 1; }
+          cosign sign --yes "$DIGEST"
+          echo "Imagem assinada: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
           docker logout ghcr.io
 
   publicar-chart:

@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "deploy"))
+import e2e_secrets  # noqa: E402
+
 API = os.environ.get("AIDB_E2E_GITLAB_API", "http://localhost:8929/api/v4")
-ROOT_TOKEN = "aidb-e2e-root-somente-local-0001"
+ROOT_TOKEN = e2e_secrets.load()["E2E_GITLAB_ROOT_TOKEN"]
 GROUP = "aidb"
 # Como o portal (dentro da rede da stack) alcança o GitLab.
 INTERNAL_SSH = "ssh://git@gitlab:22"

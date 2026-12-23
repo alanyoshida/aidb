@@ -101,6 +101,15 @@ def edge_auth_address(slug: str) -> str:
 
 EDGE_AUTH_RESPONSE_HEADERS = ["X-AIDB-Identity"]
 
+# Cabeçalhos de segurança que a borda põe em toda resposta das apps, no formato do middleware
+# `headers` do Traefik. Valem por cima do que a app responder: o código dela é gerado. Sem CSP: cada
+# app carrega o que precisa, e uma política única quebraria parte delas.
+APP_SECURITY_HEADERS = {
+    "contentTypeNosniff": True,
+    "customFrameOptionsValue": "SAMEORIGIN",
+    "referrerPolicy": "same-origin",
+}
+
 
 def app_route_rule(slug: str) -> str:
     """Regra do Traefik para a app: `/apps/<slug>` exato ou o que vem depois da barra.
@@ -122,10 +131,11 @@ def app_route_config(slug: str) -> dict:
                     "entryPoints": ["web"],
                     "service": f"app-{slug}",
                     "priority": 100,
-                    "middlewares": [f"app-{slug}-auth", f"app-{slug}-strip"],
+                    "middlewares": [f"app-{slug}-headers", f"app-{slug}-auth", f"app-{slug}-strip"],
                 }
             },
             "middlewares": {
+                f"app-{slug}-headers": {"headers": dict(APP_SECURITY_HEADERS)},
                 f"app-{slug}-auth": {
                     "forwardAuth": {
                         "address": edge_auth_address(slug),

@@ -104,7 +104,10 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 
 ### 5. Atualizar o portal
 
-1. Leia as notas da versão.
+1. Leia as notas da versão. Ao passar para a 1.20.0:
+   - **Compose:** só o serviço `docker-filter` monta o `docker.sock`. Se você tem uma cópia própria do compose, leve o serviço para ela. Se as imagens dos sistemas vêm de um registry seu, ponha o endereço em `APPAIFORGE_DOCKER_IMAGE_PREFIXES`; sem isso, a criação de sistemas é recusada.
+   - **Helm:** a `Role` do portal ganha `create`, `update` e `delete` em `secrets`, no namespace dos sistemas. Quem mantém RBAC próprio precisa incluí-las, ou o provisionamento falha.
+   - **Sistemas:** precisam ser recriados com a imagem nova; os Pods antigos mantêm as credenciais no spec até lá.
 2. Aplique as migrações antes de reiniciar:
    - **Compose:** rode o script de atualização na raiz do checkout. Ele faz todos os passos desta seção na ordem segura (veja [Atualizar o compose pelo script](#atualizar-o-compose-pelo-script)):
 
