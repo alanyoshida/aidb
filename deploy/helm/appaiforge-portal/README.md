@@ -77,6 +77,8 @@ admin semeado em dev.
 | `portal.dbGate.mode` | `enforce` | `enforce` recusa bloqueada/confirmável na hora; `shadow` só audita |
 | `rbac.clusterScoped` | `true` | concede o `ClusterRole` de `namespaces` (get/create) usado por `ensure_ready()`; desligue para criar o namespace dos sistemas manualmente e não conceder isso ao `ServiceAccount` do portal |
 | `secrets.existingSecret` | `""` | nome de um `Secret` já criado fora do Helm (chaves `secretKey`, `dbGateProxyServiceToken`, `postgresPassword`) — use em produção em vez dos defaults de dev em `secrets.*` |
+| `secrets.secretKeyPrevious` | `""` | chaves mestras anteriores, separadas por vírgula, durante uma troca de `secretKey` (com `existingSecret`, a chave opcional `secretKeyPrevious` do Secret externo) — ver [Trocar a chave mestra](../../../docs/operacao.md#trocar-a-chave-mestra) |
+| `portal.secretKeyAcceptLegacy` | `true` | aceita ler segredos e tokens de inferência do esquema de chave das versões até a 1.18; `false` depois de recifrar e de os Pods de sistema terem sido recriados |
 | `portal.installationRole` | `development` | `production` só aceita sistemas só implantação; exige `portal.seedDemoAdmin=false` e `secrets.existingSecret` (o chart recusa renderizar sem eles) |
 | `portal.webhookBaseUrl` | `""` | endereço do portal como o GitLab o vê, mostrado em Ajustes técnicos → Repositório e implantação automática para o webhook (vazio = `auth.publicBaseUrl`) |
 | `portal.deploy.pollInterval` / `.healthTimeout` / `.healthInterval` | `60` / `90` / `2` | consulta de tags novas e checagens de saúde da implantação (só com papel `production`) |

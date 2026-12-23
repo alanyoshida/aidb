@@ -54,6 +54,19 @@ def test_valores_de_producao_chegam_ao_portal():
     assert env["APPAIFORGE_K8S_NAMESPACE"] == "aidb"  # o da release, coberto pela RBAC
 
 
+def test_chaveiro_da_chave_mestra_chega_ao_portal():
+    """Change chaveiro-da-chave-mestra: chaves anteriores vêm do Secret, opcionais, para um Secret
+    externo sem a chave `secretKeyPrevious` não impedir o Pod de subir."""
+    deployment = next(d for d in _docs() if d["kind"] == "Deployment"
+                      and d["metadata"]["labels"].get("app.kubernetes.io/component") == "portal")
+    env = {e["name"]: e for e in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+    ref = env["APPAIFORGE_SECRET_KEY_PREVIOUS"]["valueFrom"]["secretKeyRef"]
+    assert (ref["key"], ref["optional"]) == ("secretKeyPrevious", True)
+    assert env["APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY"]["value"] == "true"
+    off = _portal_env(_docs("--set", "portal.secretKeyAcceptLegacy=false"))
+    assert off["APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY"] == "false"
+
+
 def test_producao_com_admin_de_demonstracao_e_recusada():
     result = _render("-f", PROD_VALUES, "--set", "portal.seedDemoAdmin=true")
     assert result.returncode != 0 and "admin de demonstração" in result.stderr

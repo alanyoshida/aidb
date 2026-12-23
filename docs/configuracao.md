@@ -5,7 +5,9 @@
 | Variável | Padrão | O quê |
 |---|---|---|
 | `DATABASE_URL` | postgres do compose | metadados do portal |
-| `SECRET_KEY` | — | **obrigatória em produção** (deriva a cifra de segredos) |
+| `SECRET_KEY` | — | **obrigatória em produção**. Chave mestra: dela saem, por derivação, a chave que cifra os segredos do banco e a que assina o token de inferência. Gere com `openssl rand -hex 32`; a força dela é a única proteção dos segredos contra quem tiver uma cópia do banco |
+| `SECRET_KEY_PREVIOUS` | — | chaves mestras anteriores, separadas por vírgula, a mais recente primeiro. Só leem segredos e validam tokens feitos com elas; nada novo é gravado com elas. Use durante a [troca da chave mestra](operacao.md#trocar-a-chave-mestra) e esvazie ao terminar. Uma chave com vírgula não pode entrar na lista |
+| `SECRET_KEY_ACCEPT_LEGACY` | `true` | aceita ler segredos e tokens de inferência feitos pelas versões até a 1.18, que usavam a chave mestra sem derivação por uso. `false` encerra esse esquema; só desligue depois de [recifrar e recriar os containers](operacao.md#encerrar-o-esquema-antigo-de-chave) |
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
