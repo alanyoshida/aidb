@@ -176,6 +176,26 @@ def _no_lru_settings(database_url):
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _join_reprovision_threads(monkeypatch, _isolated_gitdirs, _no_lru_settings):
+    """Espera as threads de `systems._reprovision_async` que o teste disparou.
+
+    Elas são daemon e ninguém as espera. Uma que atravessa para o teste seguinte chama
+    `get_settings()` com o ambiente ainda sem os caminhos dele; se o `cache_clear()` do teste cai
+    no meio dessa chamada, o `lru_cache` guarda o resultado velho depois da limpeza e o teste passa
+    a ver `/workspaces` e `/configs` (falha intermitente no CI, `PermissionError`). Depender das
+    três fixtures acima faz esta desmontar antes delas: a thread termina com o ambiente e os
+    monkeypatches do teste que a criou.
+    """
+    import threading
+
+    yield
+    for thread in threading.enumerate():
+        if thread.name.startswith("refresh-provider-"):
+            thread.join(timeout=30)
+            assert not thread.is_alive(), f"{thread.name} não terminou em 30 s"
+
+
 def add_active_connection(
     system, alias: str, *, host: str = "db.interno", port: int = 5432, database: str = "app",
     username: str = "app", password: str = "senha", kind: str = "postgres", mode: str = "read_write",
