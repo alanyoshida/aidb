@@ -94,14 +94,28 @@ def has_executable_comment(sql: str) -> bool:
     return bool(_EXECUTABLE_COMMENT_RE.search(sql))
 
 
-def classify(sql: str):
-    """Classifica o texto (uma ou mais statements) — nunca levanta exceção."""
+DIALECTS = ("postgres", "bigquery")
+
+# `LOAD DATA` e `EXPORT DATA` (BigQuery) movem dados em massa de/para armazenamento externo.
+_BULK_TRANSFER_TYPES = tuple(t for t in (getattr(exp, "LoadData", None), getattr(exp, "Export", None)) if t)
+
+
+def _dialect(dialect: str) -> str:
+    """Dialeto desconhecido cai no padrão, que recusa o que não entende."""
+    return dialect if dialect in DIALECTS else "postgres"
+
+
+def classify(sql: str, dialect: str = "postgres"):
+    """Classifica o texto (uma ou mais statements) — nunca levanta exceção.
+
+    `dialect` escolhe como o texto é lido: `postgres` (padrão, vale também para MySQL) ou
+    `bigquery`, que aceita nome entre crases e a sintaxe própria dele."""
     if has_executable_comment(sql):
         return Blocked(_EXECUTABLE_COMMENT_REASON)
     try:
-        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+        statements = [s for s in sqlglot.parse(sql, dialect=_dialect(dialect)) if s is not None]
     except sqlglot.errors.SqlglotError as exc:
-        return _classify_unparseable_batch(sql, exc)
+        return _classify_unparseable_batch(sql, exc, dialect)
 
     if not statements:
         return Blocked("statement vazia")
@@ -109,7 +123,7 @@ def classify(sql: str):
     return _worst(_classify_one(s) for s in statements)
 
 
-def _classify_unparseable_batch(sql: str, original_exc: Exception) -> object:
+def _classify_unparseable_batch(sql: str, original_exc: Exception, dialect: str = "postgres") -> object:
     """O sqlglot falhou pra string inteira — tenta nos pedaços separados
     por `;` antes de desistir, porque um único trecho que ele não entende
     (ex.: `UNLISTEN *`) derruba o tokenizer pra string inteira mesmo com
@@ -119,12 +133,12 @@ def _classify_unparseable_batch(sql: str, original_exc: Exception) -> object:
     chunks = [c.strip() for c in sql.split(";") if c.strip()]
     if not chunks:
         return Blocked("statement vazia")
-    return _worst(_classify_chunk(chunk, original_exc) for chunk in chunks)
+    return _worst(_classify_chunk(chunk, original_exc, dialect) for chunk in chunks)
 
 
-def _classify_chunk(chunk: str, original_exc: Exception) -> object:
+def _classify_chunk(chunk: str, original_exc: Exception, dialect: str = "postgres") -> object:
     try:
-        sub_statements = [s for s in sqlglot.parse(chunk, dialect="postgres") if s is not None]
+        sub_statements = [s for s in sqlglot.parse(chunk, dialect=_dialect(dialect)) if s is not None]
     except sqlglot.errors.SqlglotError:
         if _UNLISTEN_STAR_RE.match(chunk):
             return Normal()
@@ -212,7 +226,8 @@ _BLOCKED_FUNCTION_PREFIXES = (
     "database_to_xml", "pg_import_system_collations",
 )
 # MySQL: nome exato (`sleep`/`benchmark` seguram a conexão; `load_file` lê arquivo do servidor).
-_BLOCKED_FUNCTION_NAMES = {"load_file", "sleep", "benchmark", "sys_exec", "sys_eval"}
+# `external_query` (BigQuery) manda um SQL que o gate não vê para outro banco.
+_BLOCKED_FUNCTION_NAMES = {"load_file", "sleep", "benchmark", "sys_exec", "sys_eval", "external_query"}
 # Mexem em sequência: `setval` reposiciona (confirmável); `nextval` só avança (normal, mas é escrita).
 _SEQUENCE_WRITE_FUNCTIONS = {"setval", "nextval"}
 # Efeito só na sessão ou em trava consultiva: não escrevem dado, mas não são leitura pura.
@@ -281,6 +296,8 @@ def _classify_node(node: exp.Expression):
         return Normal()
     if isinstance(node, exp.Copy):
         return _classify_copy(node)
+    if isinstance(node, _BULK_TRANSFER_TYPES):
+        return Blocked("carga ou exportação em massa (LOAD DATA / EXPORT DATA) é bloqueada pelo gate")
     if isinstance(node, exp.Merge):
         return _classify_merge(node)
     if isinstance(node, exp.Insert) and node.args.get("overwrite"):
@@ -321,11 +338,11 @@ def _is_key_column(column: exp.Column) -> bool:
     return name == "id" or name.endswith("_id")
 
 
-def is_read_only(sql: str) -> tuple[bool, str]:
+def is_read_only(sql: str, dialect: str = "postgres") -> tuple[bool, str]:
     """True se TODAS as statements são leitura pura (SELECT/EXPLAIN).
     Usado pelo MCP server de leitura — escritas via MCP são sempre recusadas."""
     try:
-        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+        statements = [s for s in sqlglot.parse(sql, dialect=_dialect(dialect)) if s is not None]
     except sqlglot.errors.SqlglotError as exc:
         return False, f"statement não interpretada: {exc}"
     if not statements:
@@ -375,7 +392,7 @@ def _is_additive_statement(statement: exp.Expression) -> bool:
     return False
 
 
-def is_additive_ddl(sql: str) -> bool:
+def is_additive_ddl(sql: str, dialect: str = "postgres") -> bool:
     """True se o texto contém DDL que só acrescenta (CREATE TABLE/SCHEMA/INDEX/VIEW/SEQUENCE
     sem OR REPLACE, ALTER TABLE … ADD COLUMN) e todo o resto do lote é `Normal`.
 
@@ -383,7 +400,7 @@ def is_additive_ddl(sql: str) -> bool:
     continua `Blocked` para quem usa só `classify` (app gerada); quem libera DDL aditiva — o
     listener de origem agente em `read_write` e o MCP — consulta esta função explicitamente."""
     try:
-        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+        statements = [s for s in sqlglot.parse(sql, dialect=_dialect(dialect)) if s is not None]
     except sqlglot.errors.SqlglotError:
         return False
     if not statements:
@@ -415,7 +432,7 @@ def _statement_writes(statement: exp.Expression) -> bool:
     return not isinstance(_classify_one(statement), Normal)
 
 
-def is_write(sql: str) -> bool:
+def is_write(sql: str, dialect: str = "postgres") -> bool:
     """True se alguma statement do texto escreve: DML, `COPY`, `SELECT … INTO`, DDL, comandos
     que o parser não modela (exceto sessão/inspeção) ou texto que não dá para interpretar.
 
@@ -425,9 +442,9 @@ def is_write(sql: str) -> bool:
     if has_executable_comment(sql):
         return True
     try:
-        statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
+        statements = [s for s in sqlglot.parse(sql, dialect=_dialect(dialect)) if s is not None]
     except sqlglot.errors.SqlglotError:
-        return not isinstance(classify(sql), Normal)
+        return not isinstance(classify(sql, dialect), Normal)
     if not statements:
         return True
     return any(_statement_writes(s) for s in statements)

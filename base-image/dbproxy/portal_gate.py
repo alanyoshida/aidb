@@ -41,6 +41,9 @@ class GateContext:
     # Modo vigente da conexão (change agent-db-access-via-mcp-only, D6): no listener do agente,
     # `read_only` recusa escrita e `read_write` libera DDL aditiva. Ausente vale `read_write`.
     mode: str = "read_write"
+    # Dialeto em que o classificador lê o SQL desta conexão: `postgres` (vale para MySQL) ou
+    # `bigquery`. Vai junto na auditoria para o portal reclassificar do mesmo jeito.
+    dialect: str = "postgres"
 
 
 def _headers() -> dict[str, str]:
@@ -62,7 +65,7 @@ async def audit_shadow(
     `schema_admin` no listener do agente — fica no histórico como liberada."""
     payload = {
         "system_id": ctx.system_id, "sql": sql, "origin": ctx.origin, "connection_name": ctx.connection_name,
-        "enforced": enforced, "released": released,
+        "enforced": enforced, "released": released, "dialect": ctx.dialect,
     }
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:

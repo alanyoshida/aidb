@@ -56,7 +56,12 @@ def build_tasks(system_id: str, connections: list[dict], gate_mode: str = "shado
         if kind == "bigquery":
             # só o gateway da app; o agente usa o MCP (mcp_commands) e não tem listener aqui
             if "app_port" in conn:
-                tasks.append(bq_gateway.serve("127.0.0.1", conn["app_port"], bq_gateway.from_connection(conn, env)))
+                gate_ctx = portal_gate.GateContext(
+                    system_id=system_id, origin="app", connection_name=conn["name"],
+                    mode=conn.get("mode", "read_write"), dialect="bigquery",
+                )
+                gateway = bq_gateway.from_connection(conn, env, gate_ctx=gate_ctx, gate_mode=gate_mode)
+                tasks.append(bq_gateway.serve("127.0.0.1", conn["app_port"], gateway))
             continue
         if kind not in _SERVE:
             log("kind desconhecido, ignorando conexão:", conn.get("name"), kind)

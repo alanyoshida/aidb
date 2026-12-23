@@ -34,9 +34,10 @@ class Decision:
 
 def decide(ctx: GateContext, sql: str, gate_mode: str) -> Decision:
     agent = ctx.origin == "agente"
-    if agent and ctx.mode == "read_only" and is_write(sql):
+    dialect = ctx.dialect
+    if agent and ctx.mode == "read_only" and is_write(sql, dialect):
         return Decision("refuse", "somente-leitura", READ_ONLY_REASON)
-    result = classify(sql)
+    result = classify(sql, dialect)
     if not isinstance(result, (Blocked, Confirmable)):
         return Decision("pass")
     label = "bloqueada" if isinstance(result, Blocked) else "confirmavel"
@@ -44,6 +45,6 @@ def decide(ctx: GateContext, sql: str, gate_mode: str) -> Decision:
         return Decision("shadow", label, result.reason)
     if ctx.allow_destructive:
         return Decision("release", label, "schema_admin")
-    if agent and ctx.mode == "read_write" and isinstance(result, Blocked) and is_additive_ddl(sql):
+    if agent and ctx.mode == "read_write" and isinstance(result, Blocked) and is_additive_ddl(sql, dialect):
         return Decision("release", label, "DDL aditiva")
     return Decision("refuse", label, result.reason)

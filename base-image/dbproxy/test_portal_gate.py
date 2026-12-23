@@ -41,7 +41,7 @@ def test_audit_shadow_manda_o_payload_certo(monkeypatch):
     assert seen["token"] == "segredo"
     assert seen["body"] == {
         "system_id": "sys-1", "sql": "DELETE FROM t", "origin": "agente",
-        "connection_name": "vendas", "enforced": False, "released": False,
+        "connection_name": "vendas", "enforced": False, "released": False, "dialect": "postgres",
     }
 
 

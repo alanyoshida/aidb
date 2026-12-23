@@ -48,6 +48,8 @@ _ARGS, HTTP_PORT = _parse_argv(sys.argv[1:])
 DATABASE_URL = _ARGS[0] if len(_ARGS) > 0 else os.environ.get("DATABASE_URL", "")
 DB_KIND = _ARGS[1] if len(_ARGS) > 1 else "postgres"
 ACCESS_MODE = _ARGS[2] if len(_ARGS) > 2 else "read_write"
+# dialeto em que o gate lê o SQL: o do BigQuery aceita nome entre crases e a sintaxe própria dele
+SQL_DIALECT = "bigquery" if DB_KIND == "bigquery" else "postgres"
 if not DATABASE_URL:
     print("uso: mcp_server.py <DATABASE_URL> [kind] [access_mode] [--http-port N]", file=sys.stderr)
     sys.exit(1)
@@ -197,12 +199,12 @@ async def _execute(sql: str) -> dict:
 def _write_refusal(sql: str) -> str | None:
     """Motivo da recusa de `execute_sql` pelo modo da conexão, ou None se pode executar."""
     if ACCESS_MODE == "read_only":
-        ok, _reason = is_read_only(sql)
+        ok, _reason = is_read_only(sql, SQL_DIALECT)
         return None if ok else _READ_ONLY_MSG
     if ACCESS_MODE == "schema_admin":
         return None
-    result = classify(sql)
-    if isinstance(result, Normal) or is_additive_ddl(sql):
+    result = classify(sql, SQL_DIALECT)
+    if isinstance(result, Normal) or is_additive_ddl(sql, SQL_DIALECT):
         return None
     return f"{result.reason} — {_NEEDS_SCHEMA_ADMIN_MSG}"
 
@@ -266,7 +268,7 @@ async def describe_table(table: str) -> str:
 async def read_query(sql: str) -> str:
     """Executa uma consulta de LEITURA (SELECT/EXPLAIN) e devolve as linhas. Para escrever
     (INSERT, UPDATE, DELETE, CREATE …), use `execute_sql`."""
-    ok, reason = is_read_only(sql)
+    ok, reason = is_read_only(sql, SQL_DIALECT)
     if not ok:
         if ACCESS_MODE == "read_only":
             msg = "conexão em modo somente-leitura"

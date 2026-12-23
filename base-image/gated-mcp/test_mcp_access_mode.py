@@ -322,3 +322,33 @@ def test_sem_http_port_continua_stdio():
     mod = _build_module("read_write")
     assert mod.HTTP_PORT is None
     assert mod.main_transport() == "stdio"
+
+
+# ---------- dialeto do BigQuery no gate do MCP ----------
+
+def test_bigquery_aceita_nome_entre_crases():
+    mod = _build_module("read_write", kind="bigquery")
+    client = _bq(mod, affected=1)
+    assert mod.SQL_DIALECT == "bigquery"
+    data = _exec(mod, "UPDATE `p.d.pedidos` SET pago = true WHERE id = 7")
+    assert "error" not in data
+    client.query.assert_called_once()
+
+
+def test_bigquery_leitura_com_crases_e_leitura():
+    mod = _build_module("read_only", kind="bigquery")
+    assert mod.is_read_only("SELECT * EXCEPT(a) FROM `p.d.pedidos`", mod.SQL_DIALECT)[0]
+
+
+def test_bigquery_exportacao_e_carga_sao_recusadas():
+    mod = _build_module("read_write", kind="bigquery")
+    client = _bq(mod)
+    assert "error" in _exec(mod, "EXPORT DATA OPTIONS(uri='gs://b/x-*.csv', format='CSV') AS SELECT 1")
+    assert "error" in _exec(mod, "LOAD DATA INTO `p.d.t` FROM FILES(format='CSV', uris=['gs://b/x'])")
+    client.query.assert_not_called()
+
+
+def test_postgres_continua_recusando_crases():
+    mod = _build_module("read_write")
+    assert mod.SQL_DIALECT == "postgres"
+    assert "error" in _exec(mod, "UPDATE `pedidos` SET pago = true WHERE id = 7")

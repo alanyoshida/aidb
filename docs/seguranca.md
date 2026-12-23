@@ -75,6 +75,14 @@ libera ao agente só a porta do MCP, nunca as do proxy nem a do banco real.
   ambiente da app, e o agente, no mesmo container, conseguia lê-la pelo `/proc` da app. O agente não
   alcança o gateway: o Landlock dele só libera a porta do MCP. A Storage Read API (gRPC) não passa
   pelo gateway.
+- **O gate vale no gateway do BigQuery.** O SQL que a app envia (`jobs.query` e `jobs.insert`) é
+  classificado no dialeto do BigQuery, com as mesmas classes do Postgres e do MySQL. O que a API REST
+  faz sem SQL conta como bloqueado: jobs de carga, cópia e exportação, consulta com `WRITE_TRUNCATE`
+  numa tabela de destino, upload de arquivo, e criar, alterar ou excluir dataset, tabela, rotina ou
+  modelo. `EXPORT DATA`, `LOAD DATA` e `EXTERNAL_QUERY` também são bloqueados. Leitura, `insertAll`
+  e DML com `WHERE` restritivo passam. Em `enforce` o pedido recusado recebe 403 sem chegar ao
+  Google; em `shadow` passa e fica na auditoria. Consulta em SQL legado (`[projeto:dataset.tabela]`)
+  não é interpretada e conta como bloqueada. O MCP do agente usa o mesmo dialeto.
 
 **Limitação conhecida: em PostgreSQL/MySQL, `read_only` não bloqueia escrita da app gerada.** O
 proxy recusa escrita do agente numa conexão `read_only`, mas o listener da app segue o gate normal: a
