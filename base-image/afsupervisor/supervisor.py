@@ -431,8 +431,6 @@ class Supervisor:
             # a app depois (capability agent-sandbox, etapa 2).
             from . import sandbox
 
-            # o seccomp nega UDP ao agente: a libc passa a resolver nomes por TCP
-            env["RES_OPTIONS"] = " ".join(filter(None, [env.get("RES_OPTIONS"), "use-vc"]))
             confine = lambda: sandbox.apply_sandbox(self.agent_profile, sandbox.DEFAULT_DENY_SYSCALLS)  # noqa: E731
         try:
             self.harness_pid = self.runner.spawn(

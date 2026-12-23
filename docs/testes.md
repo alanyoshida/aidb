@@ -47,7 +47,8 @@ porta 8082 com `AUTH_MODE=oidc` e um Keycloak local (8180) com o realm de teste 
 [Autenticação](autenticacao.md#e2e-com-keycloak-local). Não rode as duas suítes E2E ao mesmo tempo.
 
 ```bash
-docker compose -f deploy/docker-compose.e2e-oidc.yml up -d --build
+python3 deploy/e2e_secrets.py
+docker compose -f deploy/docker-compose.e2e-oidc.yml --env-file deploy/e2e.env up -d --build
 cd portal && uv run pytest tests/e2e_oidc
 ```
 
@@ -60,14 +61,16 @@ para responder na primeira subida; não rode junto com os outros stacks E2E. O s
 merge só com pipeline verde, CI apontando para o pipeline do outro projeto).
 
 ```bash
-docker compose -f deploy/docker-compose.e2e-gitlab.yml up -d --build
+python3 deploy/e2e_secrets.py
+docker compose -f deploy/docker-compose.e2e-gitlab.yml --env-file deploy/e2e.env up -d --build
 python3 deploy/e2e-gitlab/init.py
 cd portal && uv run pytest tests/e2e_gitlab
 ```
 
 Para recomeçar o GitLab do zero, remova também os volumes: `docker compose -f
-deploy/docker-compose.e2e-gitlab.yml down -v`. O token de root e as senhas do arquivo compose e de
-`deploy/e2e-gitlab/init.py` valem só para esse stack.
+deploy/docker-compose.e2e-gitlab.yml --env-file deploy/e2e.env down -v`. O token de root e as senhas
+dos dois stacks são sorteados por `deploy/e2e_secrets.py` em `deploy/e2e.env`, fora do repositório.
+Se apagar esse arquivo, recrie os volumes: o banco guarda as senhas antigas.
 
 ## CI (GitHub Actions)
 

@@ -100,17 +100,10 @@ PROFILES: dict[str, dict] = {
             "/home/agent/.local",
             "/tmp",
         ],
-        # Porta TCP sempre liberada para conexão de saída, independente do
-        # sistema (etapa 5, change agent-network-perimeter) — só 53 (TCP
-        # mesmo: DNS por UDP nunca passa pelo Landlock de rede, que só cobre
-        # TCP; isto é só o fallback raro de resposta grande). 443 e 80
-        # SAÍRAM desta lista estática (change agent-https-forward-proxy,
-        # ADR a registrar): toda saída HTTP(S) do agente passa a ser
-        # obrigatoriamente pelo proxy de saída, cuja porta é calculada por
-        # sistema em `provisioning.write_agent_profile` e somada a esta
-        # lista estática — junto das portas do proxy de gate de banco e do
-        # broker, que já eram calculadas ali.
-        "connect_tcp_ports": [53],
+        # Nenhuma porta de saída fixa: a regra do Landlock é por porta, em qualquer endereço. O que o
+        # agente alcança é loopback, somado por sistema em `provisioning.write_agent_profile` (MCP de
+        # banco e proxy de saída). Nem DNS: quem resolve os nomes é o proxy.
+        "connect_tcp_ports": [],
     },
     "claude-code": {
         "agent": "claude-code",
@@ -178,7 +171,7 @@ PROFILES: dict[str, dict] = {
         "writable_files": [
             "/home/agent/.gitconfig",
         ],
-        "connect_tcp_ports": [53],
+        "connect_tcp_ports": [],
     },
 }
 

@@ -26,8 +26,8 @@ kubectl config use-context <seu-contexto>
 docker network connect --alias aidb-prod.pilot.test appaiforge-e2e-gitlab-net aidb-prod-control-plane
 
 # 3. Imagens: a base com um nome de registro, para exercitar portal.baseImage
-docker build -t appaiforge/base:1.19.0 -f base-image/Dockerfile base-image
-docker tag appaiforge/base:1.19.0 registro.pilot.test/appaiforge/base:1.4.2
+docker build -t appaiforge/base:1.19.1 -f base-image/Dockerfile base-image
+docker tag appaiforge/base:1.19.1 registro.pilot.test/appaiforge/base:1.4.2
 docker build -t appaiforge/portal:pilot -f deploy/portal.Dockerfile .
 kind load docker-image registro.pilot.test/appaiforge/base:1.4.2 appaiforge/portal:pilot --name aidb-prod
 ```
@@ -61,6 +61,11 @@ kind load docker-image registro.pilot.test/appaiforge/base:1.4.2 appaiforge/port
    (`hostNetwork` nas portas 80/443 do nó, DNS do cluster, rollout sem sobreposição) e põe os
    listeners do `Gateway` nessas portas. O modo de roteamento é o padrão (`ingressroute`); para o
    modo `gateway`, acrescente `--set routing.mode=gateway`.
+
+   Com `hostNetwork`, o Traefik chega aos Pods dos sistemas com o endereço do nó na rede de Pods,
+   e a política de rede de cada sistema o barra. Acrescente
+   `--set 'networkPolicy.ingressController.cidrs={10.244.0.1/32}'` (o primeiro endereço de
+   `kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`); sem isso as apps não respondem.
 
 ### Piloto montado antes do Traefik no chart
 

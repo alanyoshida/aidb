@@ -75,6 +75,20 @@ def test_db_manager_gere_o_catalogo_e_editor_nao_ve(page, suffix):
     page.locator('[data-testid=save-connection]').click()
     catalog_card(page, f"{name}-editada").wait_for(timeout=30_000)
 
+    # TLS com o banco: a CA só aparece ao validar o certificado, e exigir TLS num banco que não
+    # oferece (o Postgres do stack) é recusado no teste de conexão, sem salvar
+    catalog_card(page, f"{name}-editada").locator('[data-testid=catalog-conn-edit]').click()
+    page.locator('[data-testid=conn-tls-mode]').wait_for(timeout=10_000)
+    assert not page.locator('[data-testid=conn-tls-ca]').is_visible()
+    pick(page, "conn-tls-mode", "validar o certificado")
+    page.locator('[data-testid=conn-tls-ca]').wait_for(timeout=5_000)
+    pick(page, "conn-tls-mode", "Exigir TLS")
+    page.locator('[data-testid=conn-tls-ca]').wait_for(state="hidden", timeout=5_000)
+    page.locator('[data-testid=save-connection]').click()
+    page.get_by_text("teste de conexão falhou").wait_for(timeout=30_000)
+    page.get_by_role("button", name="Cancelar").click()
+    page.locator(".q-dialog__backdrop").wait_for(state="hidden", timeout=10_000)
+
     create_catalog_connection(page, f"mysql-{suffix}", host="mysql", port="3306", kind="MySQL")
     create_catalog_connection(page, f"bq-{suffix}", "e2e", _FAKE_SA_JSON, host="bq-test", kind="BigQuery")
     catalog_card(page, f"bq-{suffix}").get_by_text("sa@bq-test.iam.gserviceaccount.com", exact=False).wait_for(

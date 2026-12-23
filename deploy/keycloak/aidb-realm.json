@@ -2,7 +2,7 @@
   "realm": "aidb",
   "displayName": "AIDB (E2E)",
   "enabled": true,
-  "sslRequired": "none",
+  "sslRequired": "external",
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 36000,
@@ -29,7 +29,7 @@
       "protocol": "openid-connect",
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "secret": "aidb-e2e-client-secret",
+      "secret": "${E2E_OIDC_CLIENT_SECRET}",
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
@@ -62,39 +62,39 @@
     {
       "username": "e2e-admin", "email": "e2e-admin@e2e-oidc.local", "emailVerified": true,
       "firstName": "Admin", "lastName": "E2E", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}],
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}],
       "realmRoles": ["admin"]
     },
     {
       "username": "e2e-editor", "email": "e2e-editor@e2e-oidc.local", "emailVerified": true,
       "firstName": "Editor", "lastName": "E2E", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}],
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}],
       "realmRoles": ["editor"]
     },
     {
       "username": "e2e-dba", "email": "e2e-dba@e2e-oidc.local", "emailVerified": true,
       "firstName": "DBA", "lastName": "E2E", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}],
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}],
       "realmRoles": ["editor", "db_manager"]
     },
     {
       "username": "e2e-financeiro", "email": "e2e-financeiro@e2e-oidc.local", "emailVerified": true,
       "firstName": "Financeiro", "lastName": "E2E", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}],
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}],
       "realmRoles": ["app_user"],
       "groups": ["/e2e-financeiro"]
     },
     {
       "username": "e2e-vendas", "email": "e2e-vendas@e2e-oidc.local", "emailVerified": true,
       "firstName": "Vendas", "lastName": "E2E", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}],
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}],
       "realmRoles": ["app_user"],
       "groups": ["/e2e-vendas"]
     },
     {
       "username": "e2e-semrole", "email": "e2e-semrole@e2e-oidc.local", "emailVerified": true,
       "firstName": "Sem", "lastName": "Papel", "enabled": true,
-      "credentials": [{"type": "password", "value": "e2e-senha", "temporary": false}]
+      "credentials": [{"type": "password", "value": "${E2E_KEYCLOAK_USER_PASSWORD}", "temporary": false}]
     }
   ]
 }

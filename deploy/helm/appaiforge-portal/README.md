@@ -46,8 +46,8 @@ As seções abaixo usam o chart pela pasta, como no `kind` de validação local.
   igual às imagens dos sistemas):
 
   ```bash
-  docker build -f deploy/portal.Dockerfile -t appaiforge/portal:1.19.0 .
-  kind load docker-image appaiforge/portal:1.19.0 --name appaiforge-dev
+  docker build -f deploy/portal.Dockerfile -t appaiforge/portal:1.19.1 .
+  kind load docker-image appaiforge/portal:1.19.1 --name appaiforge-dev
   ```
 
 ## Instalar
@@ -67,10 +67,10 @@ admin semeado em dev.
 
 | Valor | Default | O quê |
 |---|---|---|
-| `image.repository` / `image.tag` | `appaiforge/portal` / `1.19.0` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
+| `image.repository` / `image.tag` | `appaiforge/portal` / `1.19.1` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
 | `portal.harnessMode` | `fake` | `fake` = sem LLM real (dev/E2E); `opencode` = chat real |
-| `portal.baseImage` | `appaiforge/base:1.19.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
-| `portal.claudeCodeImage` | `appaiforge/claude-code:1.19.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
+| `portal.baseImage` | `appaiforge/base:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
+| `portal.claudeCodeImage` | `appaiforge/claude-code:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
 | `portal.systemImagePullSecrets` | `[]` | Secrets de pull dos Pods de sistema (registro privado), criados no namespace dos sistemas |
 | `portal.systemsNamespace` | namespace da release | onde o driver provisiona os Pods de sistema; a Role do portal é criada nele, e um namespace diferente do da release precisa existir antes do `helm install` |
 | `portal.seedDemoAdmin` | `true` | semeia `admin@appaiforge.local` com senha aleatória, que sai uma vez no log do portal (nunca em produção) |
@@ -166,7 +166,7 @@ Só tem efeito num cluster cujo CNI aplica `NetworkPolicy`. Num cluster que não
 Ajustes comuns:
 
 - **Traefik de fora do chart** (`traefik.enabled=false`): informe `networkPolicy.ingressController.namespace` e, se os rótulos dos Pods dele forem outros, `podLabels`.
-- **Traefik com `hostNetwork`:** a faixa dos nós em `networkPolicy.ingressController.cidrs`.
+- **Traefik com `hostNetwork`:** em `networkPolicy.ingressController.cidrs`, o endereço com que ele chega ao Pod. No `kind`, é o do nó na rede de Pods (o primeiro da faixa de Pods do nó, como `10.244.0.1/32`), não a faixa dos nós.
 - **NodeLocal DNSCache:** o endereço dele em `networkPolicy.dns.cidrs`.
 - **Negar o resto do cluster:** as faixas de Pods e de Services em `networkPolicy.egressExceptCidrs`, se nenhum banco ou proxy de pacotes dos sistemas ficar nelas.
 

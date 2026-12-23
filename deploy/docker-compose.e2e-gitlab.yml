@@ -8,12 +8,13 @@
 # próprios: só sistemas só implantação, que implantam as tags do mesmo GitLab. Portal de
 # homologação em http://localhost:8083, de produção em http://localhost:8084.
 #
-#   docker compose -f deploy/docker-compose.e2e-gitlab.yml up -d --build
+#   python3 deploy/e2e_secrets.py  # sorteia as senhas em deploy/e2e.env (uma vez)
+#   docker compose -f deploy/docker-compose.e2e-gitlab.yml --env-file deploy/e2e.env up -d --build
 #   python3 deploy/e2e-gitlab/init.py  # prepara GitLab, runner e projetos (idempotente)
 #   cd portal && uv run pytest tests/e2e_gitlab
 #
 # O GitLab pede vários GB de memória e leva alguns minutos para ficar pronto. Não rode junto com
-# as outras stacks E2E. Credenciais deste arquivo valem só para este ambiente de teste.
+# as outras stacks E2E. A senha e os tokens do GitLab ficam em deploy/e2e.env.
 name: appaiforge-e2e-gitlab
 
 services:
@@ -224,7 +225,7 @@ services:
       # Senha de root só deste ambiente de teste.
       GITLAB_OMNIBUS_CONFIG: |
         external_url 'http://gitlab'
-        gitlab_rails['initial_root_password'] = 'Qx7#vT2m!Rz9pL4wNe8'
+        gitlab_rails['initial_root_password'] = '${E2E_GITLAB_ROOT_PASSWORD:?rode python3 deploy/e2e_secrets.py e use --env-file deploy/e2e.env}'
         gitlab_rails['gitlab_shell_ssh_port'] = 22
         gitlab_rails['usage_ping_enabled'] = false
         puma['worker_processes'] = 0

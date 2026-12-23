@@ -2,7 +2,9 @@
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
+from . import auth
 from .config import get_settings
 
 
@@ -42,6 +44,24 @@ def _internal_via_edge(request: Request) -> bool:
     return "x-forwarded-for" in request.headers
 
 
+_NO_ROTATION = ("/internal/", "/_nicegui", "/api/", "/auth/", "/login", "/apps/")
+
+
+async def _rotate_session(request: Request, response) -> None:
+    """Troca o token da sessão quando o navegador abre uma página do portal, único momento em que dá
+    para lhe entregar outro cookie."""
+    token = request.cookies.get(auth.COOKIE_NAME)
+    if (not token or request.method != "GET" or response.status_code != 200
+            or "text/html" not in request.headers.get("accept", "") or "set-cookie" in response.headers
+            or request.url.path.startswith(_NO_ROTATION)):
+        return
+    rotated = await run_in_threadpool(auth.rotate_session_token, token)
+    if rotated is not None:
+        from .auth_routes import set_session_cookie
+
+        set_session_cookie(response, *rotated)
+
+
 async def security_headers(request: Request, call_next):
     """Cabeçalhos de segurança em toda resposta do portal. `setdefault`: rota que já define o
     seu (capa e logo mandam `nosniff`) não é sobrescrita. HSTS só quando o endereço público é
@@ -49,6 +69,7 @@ async def security_headers(request: Request, call_next):
     if _internal_via_edge(request):
         return JSONResponse({"error": "não encontrado"}, status_code=404)
     response = await call_next(request)
+    await _rotate_session(request, response)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")

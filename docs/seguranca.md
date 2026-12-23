@@ -120,7 +120,8 @@ comparação em tempo constante.
   SHA-256, ou com um perfil que não declara a forma de autenticação, não sobe o agente. A app sobe
   normalmente. A variável antiga `AIDB_HARNESS_TOKEN` não é lida.
 - **App gerada no modo `sandboxed`**: sobe com uma regra de rede (Landlock) que nega conexão TCP
-  às portas do harness. Sem ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
+  às portas do harness, e com um filtro que nega MPTCP e SCTP, que contornariam essa regra. Sem
+  ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
   o namespace de rede. Dentro desse domínio a app também deixa de ler o ambiente dos outros
   processos do container pelo `/proc`.
 
@@ -161,8 +162,10 @@ virar o agente (`opencode serve`), nunca em si mesmo — ambos são herdados por
 agente gerar (bash, python, o script que ele escrever) e **irrevogáveis** depois de aplicados:
 
 - **seccomp** nega um denylist de syscalls perigosas (`ptrace`, `bpf`, `mount`, `setns`,
-  `perf_event_open`, `process_vm_readv`/`writev`, `pivot_root`, `io_uring_setup`, `unshare` com
-  `CLONE_NEWUSER`) — tudo o mais é permitido.
+  `perf_event_open`, `process_vm_readv`/`writev`, `pivot_root`, `io_uring_setup`, namespace de
+  usuário por `unshare`, `clone` ou `clone3`, entre outras) e todo socket IP que não seja TCP comum
+  (UDP, bruto, MPTCP, SCTP), além do TCP Fast Open, que o Landlock de rede não confere — tudo o mais
+  é permitido.
 - **Landlock de filesystem** nega acesso fora do declarado no perfil do agente
   (`appaiforge/agent_profiles.py`): leitura+execução só em `/workspace`, `/opencode-config`,
   `/usr`, `/lib`, `/opt`, `/proc`, `/dev` e um conjunto explícito de arquivos sob `/etc`
@@ -174,9 +177,10 @@ agente gerar (bash, python, o script que ele escrever) e **irrevogáveis** depoi
 - **Landlock de rede** ([ADR 0022](adr/0022-confinamento-de-rede-por-porta-tcp-via-landlock.md)),
   empilhado por cima do de filesystem: conexão TCP de saída só nas portas calculadas para o
   sistema — a porta do MCP de banco de cada conexão ativa (servido pelo sidecar; nenhuma porta do
-  proxy de banco, que fica só para a app), a porta do
-  broker de inferência quando habilitado, a porta do proxy HTTP(S) de saída (abaixo), e sempre 53
-  (DNS por TCP). Fecha o bypass que as etapas 3/4 deixavam aberto: antes, um agente confinado por
+  proxy de banco, que fica só para a app) e a porta
+  do proxy HTTP(S) de saída (abaixo). O broker de inferência e a resolução de nomes passam por esse
+  proxy: a regra é por porta, em qualquer endereço, e liberar a do broker ou a 53 liberaria a mesma
+  porta em qualquer host. Uma ferramenta que ignore `HTTP_PROXY` não chega ao broker. Fecha o bypass que as etapas 3/4 deixavam aberto: antes, um agente confinado por
   filesystem ainda alcançava o Postgres/MySQL real direto, por fora do proxy, bastando descobrir o
   endereço — a regra de porta do Landlock é agnóstica de endereço, então nega isso mesmo que o
   agente ache o host real.
@@ -197,22 +201,23 @@ os dois), mais os registros de pacote (`pypi.org`, `files.pythonhosted.org`, `re
 decripta TLS, só faz o túnel.
 
 - **Acesso à internet** (chave em Ajustes técnicos → Rede e domínios, por sistema, só para admins): desligado, o proxy não libera
-  nenhum destino externo — o broker de inferência (quando habilitado) não é afetado, porque nunca
-  passou por este proxy.
+  nenhum destino externo — o broker de inferência (quando habilitado) continua na lista, porque o
+  agente só o alcança por este proxy.
 - **Modo restrito** (chave na mesma seção, por sistema): ligado, a allow-list acima é **substituída
-  por completo** pela lista de domínios cadastrada ali — nasce pré-populada com os registros de
+  por completo** (menos o broker) pela lista de domínios cadastrada ali — nasce pré-populada com os registros de
   pacote, editável só por admins.
 
 **Limites aceitos por ora**: exfiltração via LLM pelo próprio prompt é um limite irredutível (o
-endpoint é legítimo, o agente pode mandar conteúdo do workspace por ele). Nenhuma das camadas de
-Landlock cobre a app gerada, que roda sem confinamento desde sempre. Sistemas em `legacy`/`reduced`
+endpoint é legítimo, o agente pode mandar conteúdo do workspace por ele). A app gerada roda sem
+confinamento de arquivos; da rede, só perde as portas do agente (abaixo). Sistemas em `legacy`/`reduced`
 não têm nenhuma (ou só a de filesystem) dessas garantias.
 
-**O Landlock de rede só cobre TCP.** Ele não tem regra para UDP: um agente `sandboxed` manda
-datagramas para qualquer endereço, sem passar pelo proxy de saída nem pela lista de domínios. No
-driver Kubernetes, quem fecha isso é a rede do Pod, não o processo: ver
-[Isolamento de rede dos sistemas no cluster](#isolamento-de-rede-dos-sistemas-no-cluster). No
-driver Docker continua aberto.
+**O que a app gerada não recebe.** No modo `sandboxed`, ela não conecta à API do agente, à porta de
+origem `agente` do proxy de banco nem ao MCP de banco: o acesso dela ao banco passa só pela porta de
+origem `app`, com o gate dessa origem. Em todos os modos, ela sobe sem a credencial do provedor de LLM
+e sem as variáveis internas do supervisor. UDP continua liberado para ela: no Kubernetes, a rede do Pod
+o limita ao DNS do cluster ([Isolamento de rede dos sistemas no cluster](#isolamento-de-rede-dos-sistemas-no-cluster));
+no driver Docker, não há filtro.
 
 ### Repositório git do sistema fora do workspace
 
@@ -284,7 +289,7 @@ corrigir isso prende o agente (agora uid 1000) fora dos próprios arquivos. A or
 #    o container antigo ainda roda como root, o bind do host já está acessível
 #    de fora dele via outro container efêmero com a mesma imagem)
 docker run --rm --user root -v /opt/appaiforge/workspaces/<slug>:/workspace \
-  appaiforge/base:1.19.0 chown -R 1000:1000 /workspace
+  appaiforge/base:1.19.1 chown -R 1000:1000 /workspace
 
 # 2. dono do repositório git do sistema (fora do workspace) para o mesmo uid —
 #    o portal passa a rodar o git como o agente depois da troca de modo
@@ -384,6 +389,9 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
   (`APPAIFORGE_SESSION_IDLE_HOURS`; `0` desliga a regra). O uso é regravado no máximo a cada cinco
   minutos. Vale para login local e SSO; a sessão de emergência continua com o prazo próprio, mais
   curto.
+- **Troca do token.** A cada 24 horas (`APPAIFORGE_SESSION_ROTATE_HOURS`; `0` desliga), a abertura de
+  uma página troca o token do cookie. O anterior vale por mais 12 horas, para as abas já abertas. O
+  prazo total da sessão não muda.
 
 ## TLS entre o sistema e o banco
 
@@ -406,7 +414,34 @@ trecho entre a app e o proxy é loopback dentro do Pod e segue sem TLS. BigQuery
 - **Produção** não sobe com segredo de exemplo nem com `PUBLIC_BASE_URL` fora de `https://`.
 - **Chart:** `secretKey`, `dbGateProxyServiceToken` e `postgresPassword` vazios são gerados na instalação e mantidos nos upgrades. Uma instalação antiga mantém os valores que tem, inclusive os de exemplo: troque-os à mão ([Trocar a chave mestra](operacao.md#trocar-a-chave-mestra)).
 - **Admin de demonstração:** sem senha fixa. Usa `APPAIFORGE_DEMO_ADMIN_PASSWORD` ou uma senha aleatória, registrada uma vez no log.
-- **Compose de desenvolvimento:** tem senha e segredos conhecidos e o `docker.sock` montado, então escuta só em `127.0.0.1`. `APPAIFORGE_BIND_ADDRESS=0.0.0.0` publica na rede; não faça isso numa rede que você não controla.
+- **Compose de desenvolvimento:** tem senha e segredos conhecidos, então escuta só em `127.0.0.1`. `APPAIFORGE_BIND_ADDRESS=0.0.0.0` publica na rede; não faça isso numa rede que você não controla.
+
+## Socket do Docker
+
+Quem fala com o socket do Docker manda no host. Nos composes, o portal não o monta: fala com o serviço
+`docker-filter` (`portal/appaiforge/docker_filter.py`), numa rede interna que os sistemas não alcançam.
+O filtro só repassa as operações que o portal usa, sobre a rede dos sistemas, as imagens do AIDB e os
+containers com a etiqueta de gerido. Ele remonta o pedido de criação por uma lista do que aceita: recusa
+container privilegiado, capacidade ou dispositivo extra, namespace do host e pasta do host que não seja a
+de workspaces ou a de configurações.
+
+**Limite.** Entre o filtro conferir a pasta e o Docker montá-la, quem controla o portal pode trocá-la por
+um link simbólico. O filtro reduz o que um portal invadido faz; não o torna inofensivo.
+
+## Origem e assinatura das imagens
+
+As imagens partem de uma base fixada por digest, e os binários baixados no build são conferidos por hash.
+A partir da 1.20.0, a CI assina cada imagem publicada com o cosign, sem chave: a assinatura prova que a
+imagem saiu do workflow deste repositório. Para conferir:
+
+```bash
+cosign verify ghcr.io/alanyoshida/appaiforge/portal:1.20.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/alanyoshida/aidb/\.github/workflows/ci\.yml@refs/'
+```
+
+O comando mostra o digest. Em produção, use a versão exata ou o digest (`imagem@sha256:...`), nunca
+`latest`, que muda a cada release.
 
 ## Nenhum segredo nas imagens
 
@@ -428,6 +463,14 @@ Se um segredo real aparecer: revogue-o primeiro, depois tire-o do código. Um se
 A CI também reprova a imagem que tenha vulnerabilidade **crítica com correção disponível** (as
 demais ficam só no relatório da aba Security, gerado a cada push e uma vez por semana). Uma exceção
 precisa de motivo e validade em `.trivyignore-image.yaml`; vencida, volta a reprovar.
+
+## Páginas do portal e das apps
+
+O portal envia uma política de conteúdo (CSP): a página só carrega, conecta e envia formulário para a
+própria origem. Uma imagem de outro site numa resposta do agente não aparece, o que impede mandar dados
+para fora pelo endereço dela. O Traefik acrescenta às respostas das apps `X-Content-Type-Options`,
+`X-Frame-Options` e `Referrer-Policy`: uma app não abre em moldura de outro site. As apps não têm CSP,
+porque cada uma carrega recursos diferentes.
 
 ## Portal e Postgres no cluster
 
@@ -462,11 +505,15 @@ O que isso fecha:
 
 - **Sistema a sistema.** O Pod de um sistema não aceita conexão de outro sistema. A app de um sistema só é alcançada pelo Traefik, depois do `forwardAuth`, e pelo portal.
 - **Harness.** A porta do harness do agente só aceita o portal.
-- **UDP.** Nenhuma regra libera UDP além do DNS do cluster. É o que cobre o limite do Landlock de rede, que só filtra TCP.
+- **UDP.** Nenhuma regra libera UDP além do DNS do cluster. Vale também para a app, que não tem o filtro de UDP do agente.
 - **Postgres do portal.** Uma `NetworkPolicy` do chart deixa só os Pods do portal chegarem à 5432.
 - **Pod sem política.** Outra `NetworkPolicy` do chart nega tudo a qualquer Pod com `appaiforge.managed=true`. Se a política do sistema faltar, o Pod fica sem rede em vez de aberto.
 
 O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `delete` em `networkpolicies`. Sem a permissão, o provisionamento falha e nenhum Pod sobe sem política.
+
+### Credenciais dos sistemas em Secret
+
+As credenciais que os containers do Pod recebem (banco, provedor de LLM, identidade, tokens internos) ficam num Secret por sistema, não no spec do Pod: quem só lê Pods não as vê. O portal precisa de `create`, `update` e `delete` em `secrets` no namespace dos sistemas, e não de leitura. Um Pod criado por uma versão anterior mantém os valores no spec até ser recriado.
 
 ### O que continua aberto
 
@@ -477,7 +524,7 @@ O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `
 - **Outros workloads do cluster.** Nas portas liberadas (443, a do banco), o sistema ainda alcança Pods de terceiros que não tenham `NetworkPolicy` própria. Para negar, inclua as faixas de Pods e de Services do cluster em `networkPolicy.egressExceptCidrs`, desde que nenhum banco ou proxy de pacotes dos sistemas fique nelas: um banco dentro do cluster deixa de conectar. O DNS do cluster e o portal continuam alcançáveis, porque são liberados por rótulo.
 - **API interna do portal.** Os sidecars precisam chamar o portal, então o Pod do sistema alcança os Pods do portal em TCP. O que protege os endpoints internos é o token de serviço de cada um, não a rede.
 - **O nó onde o Pod roda.** No `kindnet`, o Pod de um sistema alcança o próprio nó em qualquer porta, com ou sem política: o kube-apiserver (direto na 6443 e pelo Service `kubernetes`) e o kubelet (10250) conectam mesmo com as faixas de Pods e de Services em `egressExceptCidrs` (medido no `kind` 0.30.0). O que protege os dois é a autenticação deles. Outros CNIs tratam o nó de forma diferente: teste no seu.
-- **Tráfego que vem do nó.** O que sai do próprio nó (kubelet, um Traefik com `hostNetwork`) costuma ser aceito pelo CNI sem passar pela política. Um Traefik com `hostNetwork` em outro nó precisa da faixa dos nós em `networkPolicy.ingressController.cidrs`. Esse caso não foi testado.
+- **Tráfego que vem do nó.** Um Traefik com `hostNetwork` chega ao Pod com o endereço do nó, que seletor de Pod não casa: ele precisa de `networkPolicy.ingressController.cidrs`. Não conte com o CNI aceitar o que sai do próprio nó: no `kind` (kindnet), só o tráfego de processos root do nó passa, e o Traefik, que não roda como root, é barrado. O endereço a liberar é o que o Pod vê como origem. No `kind`, é o do nó na rede de Pods (o primeiro da faixa de Pods do nó, por exemplo `10.244.0.1/32`); a faixa dos nós não funciona lá. Testado no `kind` de um nó só; com o controlador em outro nó, a origem depende do CNI.
 - **IPv6.** A regra de saída só libera IPv4. Num cluster de pilha dupla, a saída IPv6 dos sistemas fica negada.
 
 ### Atualizar uma instalação anterior

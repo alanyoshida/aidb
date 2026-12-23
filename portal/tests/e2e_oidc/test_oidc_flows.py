@@ -1,20 +1,26 @@
 """E2E do modo OIDC contra Keycloak real (change add-oidc-sso, tasks 4.4/5.x/7.3).
 
-Usuários do realm (deploy/keycloak/aidb-realm.json, senha `e2e-senha`):
+Usuários do realm (deploy/keycloak/aidb-realm.json, senha em deploy/e2e.env):
 e2e-admin (admin), e2e-editor (editor), e2e-financeiro (app_user, grupo e2e-financeiro),
 e2e-vendas (app_user, grupo e2e-vendas — nunca cadastrado no portal), e2e-semrole (sem papel).
 """
 
+import os
+import sys
 import uuid
 
 import pytest
 from catalog_flow import open_admin, open_side_page, ready, wait_app_screen
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "deploy"))
+import e2e_secrets  # noqa: E402
+
 pytestmark = pytest.mark.e2e
 
-KC_PASSWORD = "e2e-senha"
+_SECRETS = e2e_secrets.load()
+KC_PASSWORD = _SECRETS["E2E_KEYCLOAK_USER_PASSWORD"]
 BREAKGLASS_EMAIL = "breakglass@appaiforge.local"
-BREAKGLASS_PASSWORD = "bg-e2e-senha"  # definido em deploy/docker-compose.e2e-oidc.yml
+BREAKGLASS_PASSWORD = _SECRETS["E2E_BREAKGLASS_PASSWORD"]
 
 
 def _keycloak_login(page, username: str) -> None:

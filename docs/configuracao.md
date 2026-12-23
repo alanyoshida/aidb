@@ -11,8 +11,8 @@
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
-| `BASE_IMAGE` | `appaiforge/base:1.19.0` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
-| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.19.0` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
+| `BASE_IMAGE` | `appaiforge/base:1.19.1` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
+| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.19.1` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
 | `K8S_NETWORK_POLICY_ENABLED` | `true` | driver Kubernetes: cria uma `NetworkPolicy` por sistema; `false` apaga as que existirem na reconciliação (no chart, `networkPolicy.enabled`). Ver [isolamento de rede](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster) |
 | `K8S_PORTAL_NAMESPACE` / `K8S_PORTAL_POD_LABELS` | — | Pods do portal liberados na política de cada sistema; rótulos como `chave=valor,chave=valor` (o chart preenche). Sem rótulos, nenhuma regra para o portal |
@@ -58,6 +58,7 @@
 | `BREAKGLASS_SESSION_HOURS` | 8 | duração máxima da sessão do break-glass |
 | `SESSION_TTL_DAYS` | 7 | duração máxima de uma sessão |
 | `SESSION_IDLE_HOURS` | 12 | horas sem uso até a sessão cair; `0` desliga |
+| `SESSION_ROTATE_HOURS` | 24 | idade em que o token do cookie de sessão é trocado, na abertura de uma página; o anterior vale por mais 12 horas; `0` desliga |
 | `LOGIN_RATE_LIMIT_ATTEMPTS` / `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | 5 / 900 | falhas por IP+e-mail que bloqueiam o login local, e a janela |
 | `IDENTITY_TOKEN_TTL_SECONDS` | 60 | validade do JWT de identidade entregue às apps |
 | `OTEL_TRACES_ENDPOINT` | — | URL OTLP/HTTP de traços do Collector (ex.: `http://otel-collector:4318/v1/traces`); vazio = nada é exportado. Aponta sempre para um Collector, nunca para um backend ([ADR 0025](adr/0025-telemetria-otel-agnostica-de-backend.md)) |
@@ -66,5 +67,7 @@
 | `OTEL_SPAN_RETENTION_DAYS` | 30 | retenção dos spans guardados em Postgres para o Debug log do chat |
 
 Fora do prefixo `APPAIFORGE_`, portal e broker aceitam a variável padrão do OpenTelemetry `OTEL_RESOURCE_ATTRIBUTES` (ex.: `deployment.environment=producao,service.version=1.8.0`): ela prevalece sobre o nome, a versão e a instância que o código põe na telemetria ([ADR 0033](adr/0033-auto-instrumentacao-do-portal-e-elastic-apm.md)).
+
+Só no compose, lida pelo filtro do Docker e não pelo portal: `APPAIFORGE_DOCKER_IMAGE_PREFIXES` (padrão `appaiforge/,ghcr.io/alanyoshida/appaiforge/`) diz de que repositórios o portal pode criar containers. Inclua o seu, se usa um registry próprio.
 
 Limites: CPU/memória aplicados via Docker; **quota de disco** requer storage driver com suporte a `storage-opt` (overlay2/ext4 não suporta — o container sobe sem quota e o portal registra a ressalva).

@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from . import telemetry
 from .config import get_settings
@@ -124,6 +124,49 @@ def _session_alive(sess: DbSession) -> bool:
     return (sess.last_used_at or sess.created_at) + timedelta(hours=idle_hours) >= now
 
 
+# Por quanto tempo o token anterior ainda vale depois da troca: as abas abertas continuam com ele.
+_ROTATION_GRACE = timedelta(hours=12)
+
+
+def _find_session(s, token: str) -> DbSession | None:
+    """Sessão do token do cookie: pelo token atual ou pelo anterior, dentro da tolerância."""
+    fingerprint = _token_fingerprint(token)
+    sess = s.get(DbSession, fingerprint)
+    if sess is not None and sess.token_hash is None:
+        return sess
+    sess = s.execute(select(DbSession).where(or_(
+        DbSession.token_hash == fingerprint, DbSession.previous_token_hash == fingerprint,
+    ))).scalar_one_or_none()
+    if sess is None or sess.token_hash == fingerprint:
+        return sess
+    return sess if sess.rotated_at + _ROTATION_GRACE >= utcnow() else None
+
+
+def rotate_session_token(token: str | None) -> tuple[str, int] | None:
+    """Troca o token da sessão quando já passou o prazo; devolve o novo e quantos segundos restam à
+    sessão, ou None quando não há o que trocar. O prazo total da sessão não muda."""
+    hours = get_settings().session_rotate_hours
+    if not token or hours <= 0:
+        return None
+    fingerprint = _token_fingerprint(token)
+    with session_scope() as s:
+        found = _find_session(s, token)
+        if found is None:
+            return None
+        # relê sob lock: duas páginas abertas juntas trocariam o token duas vezes, e o navegador
+        # ficaria com o que não vale mais
+        sess = s.execute(select(DbSession).where(DbSession.id == found.id).with_for_update()
+                         .execution_options(populate_existing=True)).scalar_one_or_none()
+        now = utcnow()
+        if (sess is None or (sess.token_hash or sess.id) != fingerprint or not _session_alive(sess)
+                or (sess.rotated_at or sess.created_at) + timedelta(hours=hours) > now):
+            return None
+        new_token = secrets.token_urlsafe(32)
+        sess.previous_token_hash, sess.token_hash = fingerprint, _token_fingerprint(new_token)
+        sess.rotated_at = now
+        return new_token, int((sess.expires_at - now).total_seconds())
+
+
 def _touch(sess: DbSession) -> None:
     now = utcnow()
     if sess.last_used_at is None or now - sess.last_used_at >= _TOUCH_EVERY:
@@ -221,11 +264,11 @@ def set_revalidator(fn: Callable[[str], bool] | None) -> None:
 def resolve_principal(token: str | None) -> Principal | None:
     if not token:
         return None
-    sid = _token_fingerprint(token)
     with session_scope() as s:
-        sess = s.get(DbSession, sid)
+        sess = _find_session(s, token)
         if sess is None or not _session_alive(sess):
             return None
+        sid = sess.id
         _touch(sess)
         needs_revalidation = (
             sess.auth_method == "oidc" and sess.revalidate_at is not None and sess.revalidate_at <= utcnow()
@@ -300,7 +343,7 @@ def end_session(token: str | None) -> str | None:
     if not token:
         return None
     with session_scope() as s:
-        sess = s.get(DbSession, _token_fingerprint(token))
+        sess = _find_session(s, token)
         if sess is None:
             return None
         id_token_enc = sess.id_token_enc

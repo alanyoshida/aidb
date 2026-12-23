@@ -158,6 +158,20 @@ def test_modo_restrito_substitui_a_padrao_por_completo(editor):
     assert set(allow) == {(h, 443) for h, _ in PACKAGE_REGISTRY_HOSTS}  # pré-populada
 
 
+def test_broker_fica_na_lista_com_internet_desligada_e_no_modo_restrito(editor, monkeypatch):
+    """O agente só alcança o broker pelo proxy: sem ele na lista, o sistema perderia o modelo."""
+    from appaiforge.services.systems import get_system
+
+    system = create_system(admin_user(), "Sys", "final-broker", provider="openrouter")
+    monkeypatch.setattr(get_settings(), "inference_broker_enabled", True)
+    monkeypatch.setattr(get_settings(), "inference_broker_url", "http://broker:4001")
+    network_policy.set_restricted_network(system.id, True, admin_user())
+    restrito = network_policy.final_https_allowlist(get_system(system.id))
+    assert ("broker", 4001) in restrito and ("openrouter.ai", 443) not in restrito
+    network_policy.set_internet_enabled(system.id, False, admin_user())
+    assert network_policy.final_https_allowlist(get_system(system.id)) == [("broker", 4001)]
+
+
 # ---------- 5.1/5.3: sidecar e env do container principal (sem Docker real) ----------
 
 def _provision_with_fake_docker(system, tmp_path, monkeypatch) -> list[dict]:

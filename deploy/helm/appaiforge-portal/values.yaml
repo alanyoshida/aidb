@@ -11,7 +11,7 @@ fullnameOverride: "appaiforge-portal"
 
 image:
   repository: appaiforge/portal
-  tag: "1.19.0"
+  tag: "1.19.1"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -22,10 +22,11 @@ service:
   type: ClusterIP
   port: 8080
 
-resources: {}
-# Exemplo:
-#   requests: { cpu: 100m, memory: 256Mi }
-#   limits: { cpu: "1", memory: 512Mi }
+# Sem limite de CPU: ele só atrasaria o portal com o nó ocioso. O de memória cobre o uso normal mais
+# quatro logins ao mesmo tempo, que é o máximo que o portal atende (cada um usa ~128 MiB).
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 1Gi }
 
 nodeSelector: {}
 tolerations: []
@@ -129,12 +130,12 @@ portal:
   # (vazio = auth.publicBaseUrl).
   webhookBaseUrl: ""
 
-  # Imagem dos Pods de sistema (vazio = padrão do portal, appaiforge/base:1.19.0). Num cluster
+  # Imagem dos Pods de sistema (vazio = padrão do portal, appaiforge/base:1.19.1). Num cluster
   # real, a do seu registro, ex.: registro.exemplo.com/appaiforge/base:1.4.2. Com registro
   # privado, liste o Secret de pull em systemImagePullSecrets.
   baseImage: ""
 
-  # Imagem dos sistemas com o perfil de agente claude-code (vazio = appaiforge/claude-code:1.19.0).
+  # Imagem dos sistemas com o perfil de agente claude-code (vazio = appaiforge/claude-code:1.19.1).
   claudeCodeImage: ""
 
   # Secrets de pull dos Pods de sistema (registro privado). Precisam existir no namespace dos
@@ -184,6 +185,9 @@ routing:
 # precisa e valem para os dois modos.
 traefik:
   enabled: true
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits: { memory: 256Mi }
   # painel e API de inspeção do Traefik desligados: mostram o mapa de rotas e serviços sem login
   api:
     dashboard: false
@@ -269,8 +273,9 @@ networkPolicy:
     namespace: ""
     podLabels:
       app.kubernetes.io/name: traefik
-    # CIDRs de origem para um controlador com hostNetwork, que chega com o IP do nó e não casa
-    # com seletor de Pod (ex.: a faixa dos nós)
+    # CIDRs de origem para um controlador com hostNetwork, que chega com o endereço do nó e não
+    # casa com seletor de Pod. É o endereço que o Pod vê como origem: no kind, o do nó na rede de
+    # Pods (o primeiro da faixa de Pods do nó, ex.: 10.244.0.1/32), não a faixa dos nós
     cidrs: []
   # DNS do cluster: único destino UDP liberado aos sistemas.
   dns:
@@ -292,7 +297,9 @@ postgres:
     tag: "16-alpine"
   user: appaiforge
   database: appaiforge
-  resources: {}
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }
   # Sem flag para desligar: a spec container-driver-kubernetes exige que os
   # dados operacionais do portal sobrevivam à recriação do Pod (ver
   # openspec/specs/container-driver-kubernetes/spec.md), por isso o PVC
@@ -319,7 +326,9 @@ observability:
     image:
       repository: otel/opentelemetry-collector-contrib
       tag: "0.112.0"
-    resources: {}
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 512Mi }
     # Configuração completa do Collector (YAML em texto) que substitui a gerada, para outro
     # backend ou outro pipeline. As variáveis EXPORTER_TOKEN e EXPORTER_AUTHORIZATION continuam
     # disponíveis quando há exporter.existingSecret.
@@ -349,4 +358,6 @@ observability:
     # o kubelet do kind usa certificado autoassinado; num cluster gerenciado, deixe false
     insecureSkipVerify: false
     collectionInterval: 30s
-    resources: {}
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 512Mi }

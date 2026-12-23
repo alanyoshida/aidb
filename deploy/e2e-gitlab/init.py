@@ -3,7 +3,7 @@
 
     python3 deploy/e2e-gitlab/init.py
 
-- token de API do root com valor fixo de teste (`ROOT_TOKEN`);
+- token de API do root (`E2E_GITLAB_ROOT_TOKEN`, de deploy/e2e.env);
 - runner de instância com executor shell, registrado no container gitlab-runner;
 - grupo `aidb`, projeto `aidb/ci-templates` com `pipeline.yml`;
 - projeto `aidb/sistema-e2e`: README na `main`, branch `homolog`, config de CI apontando para
@@ -28,8 +28,12 @@ import urllib.request
 API = os.environ.get("AIDB_E2E_GITLAB_API", "http://localhost:8929/api/v4")
 GITLAB_CONTAINER = os.environ.get("AIDB_E2E_GITLAB_CONTAINER", "appaiforge-e2e-gitlab-gitlab-1")
 RUNNER_CONTAINER = os.environ.get("AIDB_E2E_GITLAB_RUNNER_CONTAINER", "appaiforge-e2e-gitlab-gitlab-runner-1")
-ROOT_TOKEN = "aidb-e2e-root-somente-local-0001"
-RELEASE_TOKEN = "aidb-e2e-release-somente-local-01"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import e2e_secrets  # noqa: E402
+
+_SECRETS = e2e_secrets.load()
+ROOT_TOKEN = _SECRETS["E2E_GITLAB_ROOT_TOKEN"]
+RELEASE_TOKEN = _SECRETS["E2E_GITLAB_RELEASE_TOKEN"]
 GROUP = "aidb"
 TEMPLATES = "ci-templates"
 SYSTEM = "sistema-e2e"
@@ -213,7 +217,7 @@ def main() -> None:
     ensure_group_release_token(group)
     system = ensure_system(group)
     ensure_release_token(system["id"])
-    log(f"pronto: {API.removesuffix('/api/v4')}/{GROUP}/{SYSTEM} (token do root: {ROOT_TOKEN})")
+    log(f"pronto: {API.removesuffix('/api/v4')}/{GROUP}/{SYSTEM} (token do root: deploy/e2e.env)")
 
 
 if __name__ == "__main__":

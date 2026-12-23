@@ -89,24 +89,35 @@ _AF_ALG, _AF_VSOCK = 38, 40
 def _add_network_rules(sfilter, seccomp) -> None:
     """Deixa ao agente só TCP comum na rede IP. O Landlock de rede só confere `connect`/`bind` de
     TCP: por qualquer outro caminho (UDP, socket bruto, SCTP, MPTCP, TCP Fast Open) o agente falaria
-    com a internet fora do proxy de saída. Nomes são resolvidos por TCP (`RES_OPTIONS=use-vc`, que
-    o supervisor põe no ambiente do agente). Sockets Unix e netlink seguem liberados."""
-    eq, masked, gt = seccomp.EQ, seccomp.MASKED_EQ, seccomp.GT
+    com a internet fora do proxy de saída, que também é quem resolve os nomes. Sockets Unix e netlink
+    seguem liberados."""
+    eq, masked = seccomp.EQ, seccomp.MASKED_EQ
     for family in (socket.AF_INET, socket.AF_INET6):
         for kind in range(2, 16):  # todo tipo que não é SOCK_STREAM (1)
             sfilter.add_rule(seccomp.ERRNO(errno.EPERM), "socket", seccomp.Arg(0, eq, int(family)),
                              seccomp.Arg(1, masked, _SOCK_TYPE_MASK, kind))
-        # SOCK_STREAM com protocolo acima de IPPROTO_TCP: SCTP e MPTCP. Este erro faz quem tenta
-        # MPTCP por padrão (Go) voltar ao TCP comum.
-        sfilter.add_rule(seccomp.ERRNO(errno.EPROTONOSUPPORT), "socket", seccomp.Arg(0, eq, int(family)),
-                         seccomp.Arg(1, masked, _SOCK_TYPE_MASK, int(socket.SOCK_STREAM)),
-                         seccomp.Arg(2, gt, int(socket.IPPROTO_TCP)))
+    _deny_non_tcp_streams(sfilter, seccomp)
     for family in (int(socket.AF_PACKET), _AF_ALG, _AF_VSOCK):
         sfilter.add_rule(seccomp.ERRNO(errno.EPERM), "socket", seccomp.Arg(0, eq, family))
     # TCP Fast Open conecta dentro do envio, sem passar por `connect`
     for name, flags_arg in (("sendto", 3), ("sendmsg", 2), ("sendmmsg", 3)):
         sfilter.add_rule(seccomp.ERRNO(errno.EOPNOTSUPP), name,
                          seccomp.Arg(flags_arg, masked, _MSG_FASTOPEN, _MSG_FASTOPEN))
+
+
+def _deny_non_tcp_streams(sfilter, seccomp) -> None:
+    """Nega socket IP de fluxo com protocolo diferente de TCP (MPTCP, SCTP). O Landlock de rede só
+    confere `connect`/`bind` de TCP: por esses protocolos o processo confinado alcançaria qualquer
+    porta. EPROTONOSUPPORT é o erro de um kernel sem o protocolo: quem tenta MPTCP por padrão (Go)
+    volta ao TCP comum."""
+    for family in (socket.AF_INET, socket.AF_INET6):
+        sfilter.add_rule(
+            seccomp.ERRNO(errno.EPROTONOSUPPORT),
+            "socket",
+            seccomp.Arg(0, seccomp.EQ, int(family)),
+            seccomp.Arg(1, seccomp.MASKED_EQ, _SOCK_TYPE_MASK, int(socket.SOCK_STREAM)),
+            seccomp.Arg(2, seccomp.GT, int(socket.IPPROTO_TCP)),
+        )
 
 
 def build_seccomp_filter(deny_syscalls: list[str] | None = None) -> "seccomp.SyscallFilter":
@@ -416,6 +427,12 @@ def apply_app_net_deny(deny_connect_ports: list[int]) -> bool:
             raise OSError(ctypes.get_errno(), "landlock_restrict_self(app)")
     finally:
         os.close(ruleset_fd)
+    # sem isto a app chegaria às mesmas portas por MPTCP, que o Landlock não confere
+    import pyseccomp as seccomp
+
+    sfilter = seccomp.SyscallFilter(seccomp.ALLOW)
+    _deny_non_tcp_streams(sfilter, seccomp)
+    sfilter.load()
     return True
 
 

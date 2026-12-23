@@ -120,6 +120,11 @@ class Session(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     # Último uso, regravado no máximo a cada poucos minutos: base do limite de inatividade.
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Rotação do token do cookie: hash do token atual (nulo = nunca trocou, e o hash é o próprio `id`,
+    # que não muda porque as telas abertas o guardam) e do anterior, aceito por algumas horas.
+    token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    previous_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Como a sessão foi aberta: "local", "oidc" ou "break_glass" (change add-oidc-sso).
     auth_method: Mapped[str] = mapped_column(String(20), default="local", server_default="local")
     # Snapshot da identidade vinda do token (modo oidc): tipo global e nomes de grupos.
