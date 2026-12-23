@@ -31,11 +31,11 @@ resources:
 image:
   # imagem do portal no seu registro, na versão que vai instalar
   repository: appaiforge/portal
-  tag: "1.18.2"
+  tag: "1.19.0"
 
 portal:
   installationRole: production
-  # imagem dos Pods de sistema no seu registro (vazio = appaiforge/base:1.18.2)
+  # imagem dos Pods de sistema no seu registro (vazio = appaiforge/base:1.19.0)
   baseImage: ""
   # Secret de pull dos Pods de sistema, se o registro for privado (criado no namespace dos sistemas)
   systemImagePullSecrets: []
