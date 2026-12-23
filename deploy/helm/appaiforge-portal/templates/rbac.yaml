@@ -56,6 +56,12 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["get", "create", "update", "delete"]
+  # provision()/reconcile_one()/remove() via _apply_network_policy / _delete_network_policy (change
+  # isolate-system-pod-network): replace_namespaced_network_policy (fallback create se 404) e
+  # delete_namespaced_network_policy. Sem "get": o driver substitui sem ler.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

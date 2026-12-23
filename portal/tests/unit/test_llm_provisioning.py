@@ -312,12 +312,14 @@ def test_connect_tcp_ports_sem_broker_habilitado_nao_inclui_porta_dele(editor, t
 def test_bind_tcp_ports_e_so_a_porta_do_harness(editor, tmp_path):
     """O agente confinado nunca precisa escutar além da porta do próprio
     opencode serve — a porta da app (8080) é aberta pelo processo da app
-    gerada, que roda fora do confinamento (inalterado nesta change)."""
+    gerada, que roda fora do confinamento (inalterado nesta change). Desde a
+    change authenticate-agent-harness-api o opencode escuta na porta interna
+    (4097); a 4096 é do proxy autenticador do supervisor, fora do confinamento."""
     from appaiforge.provisioning import write_agent_profile
 
     system = create_system(editor, "NET5", "prov-net-bind")
     payload = write_agent_profile(system, str(tmp_path), [])
-    assert payload["bind_tcp_ports"] == [4096]
+    assert payload["bind_tcp_ports"] == [4097]
 
 
 def test_provision_system_passa_aidb_agent_profile_no_env(editor, tmp_path, monkeypatch):

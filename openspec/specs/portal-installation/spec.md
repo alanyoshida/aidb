@@ -361,3 +361,69 @@ Na atualização pelo script, as imagens dos sistemas `appaiforge/base:<versão>
 
 - **WHEN** o operador roda o script pedindo que as imagens dos sistemas sejam construídas
 - **THEN** as imagens `appaiforge/base:<versão>` e `appaiforge/claude-code:<versão>` são construídas do checkout da versão, sem baixar nada do GHCR
+
+### Requirement: Portal de produção recusa segredos de exemplo
+Um portal com papel `production` SHALL recusar subir quando a chave mestra está vazia ou quando a chave mestra ou um token de serviço é igual a um valor de exemplo publicado no repositório, e a mensagem SHALL nomear as variáveis a trocar. Token de serviço vazio SHALL continuar aceito. Sem endereço público em `https://`, o boot SHALL registrar um aviso.
+
+#### Scenario: Token de serviço de exemplo
+- **WHEN** um portal de produção sobe com `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN=troque-este-token`
+- **THEN** a subida é recusada e a mensagem cita essa variável
+
+#### Scenario: Desenvolvimento aceita os valores de exemplo
+- **WHEN** um portal com papel `development` sobe com os valores de exemplo
+- **THEN** o portal sobe normalmente
+
+### Requirement: Dependências do portal sem orjson
+As dependências resolvidas do portal SHALL NOT incluir o `orjson` enquanto não houver versão sem as vulnerabilidades conhecidas; a interface SHALL funcionar com o `json` da biblioteca padrão.
+
+#### Scenario: Imagem do portal
+- **WHEN** a imagem do portal é construída a partir do lock
+- **THEN** o pacote `orjson` não é instalado e a página de login responde
+
+### Requirement: Chart concede ao portal a gestão da política de rede dos sistemas
+O chart SHALL conceder ao portal, no namespace dos sistemas, só `create`, `update` e `delete` em `networkpolicies`, e SHALL informar ao portal os Pods do próprio portal, o controlador de entrada, o DNS do cluster e as faixas de endereço negadas na saída.
+
+#### Scenario: Permissão mínima
+- **WHEN** o chart é renderizado com os valores padrão
+- **THEN** a `Role` do portal tem `create`, `update` e `delete` em `networkpolicies`, e nenhum outro verbo nesse recurso
+
+#### Scenario: Controlador de entrada do subchart
+- **WHEN** o chart é renderizado com o Traefik do subchart
+- **THEN** o portal recebe o namespace da release e os rótulos do Traefik como controlador de entrada
+
+#### Scenario: Controlador de entrada de fora do chart
+- **WHEN** o chart é renderizado com `traefik.enabled=false` e o namespace do controlador informado
+- **THEN** o portal recebe esse namespace como o do controlador de entrada
+
+### Requirement: Pod de sistema sem política própria fica sem rede
+O chart SHALL criar, no namespace dos sistemas, uma política de rede que nega toda entrada e toda saída aos Pods de sistema, selecionados pelo rótulo `appaiforge.managed`, sem selecionar o portal, o Postgres nem o controlador de entrada.
+
+#### Scenario: Namespace dos sistemas separado
+- **WHEN** o chart é renderizado com um namespace de sistemas diferente do da release
+- **THEN** a política que nega tudo é criada no namespace dos sistemas
+
+#### Scenario: Portal e sistemas no mesmo namespace
+- **WHEN** o chart é instalado com os sistemas no namespace da release
+- **THEN** o portal, o Postgres e o controlador de entrada não são selecionados pela política que nega tudo
+
+### Requirement: Postgres do portal acessível só ao portal
+O chart SHALL criar uma política de rede que libera a entrada no Postgres do portal só aos Pods do portal, na porta 5432.
+
+#### Scenario: Portal conecta ao banco
+- **WHEN** o portal, ou o initContainer das migrações, abre conexão com o Postgres do portal
+- **THEN** a conexão é estabelecida
+
+#### Scenario: Pod de sistema não conecta ao banco do portal
+- **WHEN** um processo no Pod de um sistema abre conexão para a 5432 do Postgres do portal
+- **THEN** a conexão não é estabelecida
+
+### Requirement: Isolamento de rede desligável só fora de produção
+O chart SHALL permitir desligar o isolamento de rede, deixando de criar as políticas dele e avisando o portal para não criar as dos sistemas. Com papel de produção, o chart SHALL recusar renderizar com o isolamento desligado, explicando o motivo.
+
+#### Scenario: Desligado em desenvolvimento
+- **WHEN** o chart é renderizado com `networkPolicy.enabled=false` e papel de desenvolvimento
+- **THEN** nenhuma política de rede é criada e o portal recebe a política desligada
+
+#### Scenario: Produção com o isolamento desligado é recusada
+- **WHEN** o chart é renderizado com papel de produção e `networkPolicy.enabled=false`
+- **THEN** a renderização falha explicando que produção exige o isolamento de rede

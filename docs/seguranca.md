@@ -83,6 +83,52 @@ conexão com um usuário de banco que só tenha permissão de leitura. No BigQue
 também para a app: o gateway pede o token com escopo `bigquery.readonly`, e o próprio Google recusa
 a escrita.
 
+## Autenticação da API do agente
+
+O portal fala com o agente de cada sistema por HTTP (o `opencode serve` ou o shim do `claude-code`).
+É por essa API que se criam sessões, se enviam prompts, se leem os eventos da conversa e se
+**respondem os pedidos de permissão do agente**. Ela só atende quem apresenta o **token de serviço
+do sistema** (`Authorization: Bearer`); sem token ou com token errado a resposta é 401, com
+comparação em tempo constante.
+
+- **Token**: aleatório (256 bits), um por sistema, gerado pelo portal e guardado cifrado. **Só o
+  portal o conhece.** O container recebe apenas o resumo SHA-256 dele, na variável
+  `AIDB_HARNESS_TOKEN_SHA256`; nem o token nem o resumo entram no arquivo de perfil.
+- **Conferência pelo resumo**: quem atende a API calcula o SHA-256 do token apresentado e compara
+  com o resumo. O resumo não abre a API (apresentá-lo como token dá 401) e não permite recuperar o
+  token. Por isso pode ficar na env do container: um processo criado por `docker exec` ou pelo exec
+  do Kubernetes herda essa env e não encontra nela credencial da API do agente. Vale também para os
+  comandos que o portal executa no container, como a instalação de dependências de uma implantação.
+- **Supervisor**: retira o resumo do próprio ambiente antes de criar qualquer processo e se marca
+  como não inspecionável (`PR_SET_DUMPABLE=0`), o que protege a senha interna do agente. A app
+  gerada não herda o resumo.
+- **opencode**: quem atende a porta do harness (4096) é um proxy do supervisor, que confere o token
+  e repassa ao `opencode serve`, agora só em loopback (`127.0.0.1:4097`). Esse trecho interno usa
+  a autenticação nativa do opencode com uma senha gerada a cada boot. O token do sistema nunca
+  chega ao container.
+- **claude-code**: o shim recebe o resumo do supervisor, confere o token em toda rota, não repassa
+  o resumo à CLI e também se marca como não inspecionável.
+- **Sem resumo, sem agente**: container sem `AIDB_HARNESS_TOKEN_SHA256`, com um valor que não é um
+  SHA-256, ou com um perfil que não declara a forma de autenticação, não sobe o agente. A app sobe
+  normalmente. A variável antiga `AIDB_HARNESS_TOKEN` não é lida.
+- **App gerada no modo `sandboxed`**: sobe com uma regra de rede (Landlock) que nega conexão TCP
+  às portas do harness. Sem ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
+  o namespace de rede. Dentro desse domínio a app também deixa de ler o ambiente dos outros
+  processos do container pelo `/proc`.
+
+Limites conhecidos:
+
+- **Modos `legacy` e `reduced`**: o agente não tem Landlock. O bash dele enxerga a senha interna
+  no próprio ambiente e conecta ao opencode em loopback. Nesses modos o token barra outros
+  workloads da rede, não o agente do próprio container. Só o `sandboxed` promete conter o agente.
+- **Kernel com Landlock sem direitos de rede** (ABI abaixo de 4): a regra de rede da app não é
+  instalada, como já ocorre com a rede do agente, e o supervisor registra o aviso.
+- **Sistemas criados antes desta proteção** seguem com a API aberta até serem reprovisionados com
+  a imagem nova. No Kubernetes a reconciliação recria o Pod quando a imagem muda; no Docker o
+  reprovisionamento é manual.
+- A regra de rede da app nega as portas do harness para **qualquer destino** (o Landlock filtra
+  por porta): uma app que precise de um serviço externo exatamente na 4096, 4097 ou 8091 falha.
+
 ## Confinamento do agente
 
 Cada sistema roda num container próprio sob um de três **modos de execução**, fixado na criação
@@ -153,6 +199,12 @@ decripta TLS, só faz o túnel.
 endpoint é legítimo, o agente pode mandar conteúdo do workspace por ele). Nenhuma das camadas de
 Landlock cobre a app gerada, que roda sem confinamento desde sempre. Sistemas em `legacy`/`reduced`
 não têm nenhuma (ou só a de filesystem) dessas garantias.
+
+**O Landlock de rede só cobre TCP.** Ele não tem regra para UDP: um agente `sandboxed` manda
+datagramas para qualquer endereço, sem passar pelo proxy de saída nem pela lista de domínios. No
+driver Kubernetes, quem fecha isso é a rede do Pod, não o processo: ver
+[Isolamento de rede dos sistemas no cluster](#isolamento-de-rede-dos-sistemas-no-cluster). No
+driver Docker continua aberto.
 
 ### Repositório git do sistema fora do workspace
 
@@ -309,3 +361,45 @@ No chart, o portal e o Postgres rodam com contexto de segurança restrito: sem e
 - **Postgres:** só as cinco capabilities de que o entrypoint da imagem oficial precisa para acertar o dono do diretório de dados e trocar para o usuário `postgres`: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` e `SETUID`. O socket e os temporários ficam em `emptyDir`, e os dados continuam na PVC.
 
 Um upgrade de uma instalação anterior preserva o banco: o contexto muda, mas a PVC e o dono dos arquivos são os mesmos.
+
+## Isolamento de rede dos sistemas no cluster
+
+No driver Kubernetes, cada Pod de sistema tem uma `NetworkPolicy` própria, criada pelo portal antes do Pod e reaplicada a cada passada da reconciliação (change `isolate-system-pod-network`). Ela nega toda entrada e toda saída, menos:
+
+| Direção | Quem | Portas |
+|---|---|---|
+| entrada | controlador de entrada (Traefik) | TCP, porta da app |
+| entrada | Pods do portal | TCP, porta da app e porta do harness |
+| saída | DNS do cluster (`kube-dns`) | UDP e TCP 53 |
+| saída | Pods do portal | TCP |
+| saída | qualquer endereço fora das faixas negadas | TCP, só nas portas que o sistema usa |
+
+As portas de saída são calculadas por sistema: as dos destinos do proxy HTTP(S) de saída (nenhuma com o acesso à internet desligado), a de cada banco ativo (443 no BigQuery) e a do broker de inferência quando ligado. As faixas negadas vêm de `networkPolicy.egressExceptCidrs`; o padrão nega `169.254.0.0/16`, onde fica o serviço de metadados das nuvens.
+
+O que isso fecha:
+
+- **Sistema a sistema.** O Pod de um sistema não aceita conexão de outro sistema. A app de um sistema só é alcançada pelo Traefik, depois do `forwardAuth`, e pelo portal.
+- **Harness.** A porta do harness do agente só aceita o portal.
+- **UDP.** Nenhuma regra libera UDP além do DNS do cluster. É o que cobre o limite do Landlock de rede, que só filtra TCP.
+- **Postgres do portal.** Uma `NetworkPolicy` do chart deixa só os Pods do portal chegarem à 5432.
+- **Pod sem política.** Outra `NetworkPolicy` do chart nega tudo a qualquer Pod com `appaiforge.managed=true`. Se a política do sistema faltar, o Pod fica sem rede em vez de aberto.
+
+O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `delete` em `networkpolicies`. Sem a permissão, o provisionamento falha e nenhum Pod sobe sem política.
+
+### O que continua aberto
+
+- **Driver Docker.** Não há equivalente. Os containers de sistema ficam na mesma rede Docker, alcançam uns aos outros e os serviços dessa rede, e UDP sai sem filtro. O isolamento de rede descrito aqui vale só no Kubernetes.
+- **Cluster cujo CNI não aplica `NetworkPolicy`.** A API aceita os objetos e nada é filtrado, sem erro nem aviso; o portal não detecta isso. Aplicam: Calico, Cilium, Antrea, e os clusters gerenciados com a opção de política de rede ligada. Não aplicam: flannel sozinho e o `kindnet` de um `kind` anterior à versão 0.24.0 (a partir dela o `kind` traz a política de rede embutida, sem configuração). Confirme no cluster: de um Pod de sistema, uma conexão para o Pod de outro sistema tem de falhar.
+- **A política é do Pod, não do container.** Agente, app e sidecars dividem a rede. Uma porta liberada para o sidecar do banco ou para o proxy de saída também está liberada para a app, que roda sem Landlock: ela chega direto ao endereço do banco (sem a credencial, que só o sidecar tem) e a qualquer destino na 443, sem passar pela lista de domínios do proxy. `NetworkPolicy` não filtra por nome de domínio; a lista de domínios só vale para quem usa o proxy. O agente `sandboxed` continua preso ao proxy pelo Landlock.
+- **Exfiltração por DNS.** UDP para fora está negado, mas o DNS do cluster resolve nomes de qualquer domínio. Dados codificados em consultas a um domínio de quem ataca ainda saem por ele.
+- **Outros workloads do cluster.** Nas portas liberadas (443, a do banco), o sistema ainda alcança Pods de terceiros que não tenham `NetworkPolicy` própria. Para negar, inclua as faixas de Pods e de Services do cluster em `networkPolicy.egressExceptCidrs`, desde que nenhum banco ou proxy de pacotes dos sistemas fique nelas: um banco dentro do cluster deixa de conectar. O DNS do cluster e o portal continuam alcançáveis, porque são liberados por rótulo.
+- **API interna do portal.** Os sidecars precisam chamar o portal, então o Pod do sistema alcança os Pods do portal em TCP. O que protege os endpoints internos é o token de serviço de cada um, não a rede.
+- **O nó onde o Pod roda.** No `kindnet`, o Pod de um sistema alcança o próprio nó em qualquer porta, com ou sem política: o kube-apiserver (direto na 6443 e pelo Service `kubernetes`) e o kubelet (10250) conectam mesmo com as faixas de Pods e de Services em `egressExceptCidrs` (medido no `kind` 0.30.0). O que protege os dois é a autenticação deles. Outros CNIs tratam o nó de forma diferente: teste no seu.
+- **Tráfego que vem do nó.** O que sai do próprio nó (kubelet, um Traefik com `hostNetwork`) costuma ser aceito pelo CNI sem passar pela política. Um Traefik com `hostNetwork` em outro nó precisa da faixa dos nós em `networkPolicy.ingressController.cidrs`. Esse caso não foi testado.
+- **IPv6.** A regra de saída só libera IPv4. Num cluster de pilha dupla, a saída IPv6 dos sistemas fica negada.
+
+### Atualizar uma instalação anterior
+
+A política que nega tudo aos Pods de sistema entra no `helm upgrade`; a de cada sistema, na primeira passada da reconciliação do portal novo, logo depois da subida. Entre uma e outra, as apps dos sistemas ficam inacessíveis: 5 segundos num `kind` com dois sistemas. Os Pods não são recriados.
+
+Desligar (`networkPolicy.enabled=false`, recusado num portal de produção) remove as políticas do chart e faz o portal apagar a de cada sistema na reconciliação.

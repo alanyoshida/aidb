@@ -243,6 +243,38 @@ portalRoute:
   # Com `gateway.existing`, o TLS é do Gateway existente e este valor não é usado.
   tlsSecretName: ""
 
+# Isolamento de rede (change isolate-system-pod-network). Ligado, o portal cria uma NetworkPolicy
+# por sistema (entrada: só o controlador de entrada na porta da app e o portal; saída: DNS do
+# cluster, o portal e as portas TCP que o sistema usa; nenhum UDP além do DNS), e o chart cria
+# duas: uma que nega tudo aos Pods de sistema sem política própria e uma que deixa só o portal
+# falar com o Postgres dele. Só tem efeito num cluster cujo CNI aplica NetworkPolicy (Calico,
+# Cilium, kindnet do kind 0.24 em diante): os outros aceitam os objetos e não filtram nada.
+networkPolicy:
+  enabled: true
+  # Controlador de entrada que alcança a porta da app de cada sistema.
+  ingressController:
+    # vazio = namespace da release com o Traefik do subchart; com traefik.enabled=false, qualquer
+    # namespace (casa só pelos rótulos)
+    namespace: ""
+    podLabels:
+      app.kubernetes.io/name: traefik
+    # CIDRs de origem para um controlador com hostNetwork, que chega com o IP do nó e não casa
+    # com seletor de Pod (ex.: a faixa dos nós)
+    cidrs: []
+  # DNS do cluster: único destino UDP liberado aos sistemas.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+    # com NodeLocal DNSCache, o endereço dele (ex.: 169.254.20.10/32)
+    cidrs: []
+  # Faixas negadas na saída TCP dos sistemas. O padrão nega o link-local (metadados das nuvens).
+  # Acrescente as faixas de Pods e de Services do cluster se nenhum destino dos sistemas (banco,
+  # proxy de pacotes) fica nelas: sem isso, um sistema ainda alcança, nas portas que usa, outros
+  # workloads do cluster que não tenham NetworkPolicy própria.
+  egressExceptCidrs:
+    - 169.254.0.0/16
+
 postgres:
   image:
     repository: postgres

@@ -7,6 +7,8 @@ diferentes e vai num rótulo dos containers que o driver Docker cria (D2).
 
 from __future__ import annotations
 
+import logging
+
 INSTALLATION_LABEL = "appaiforge.installation"
 
 _cached: str | None = None
@@ -55,6 +57,50 @@ def owner_description(labels: dict | None, system_id: str, current: str) -> str 
     return None
 
 
+class DefaultSecretInProduction(RuntimeError):
+    """Portal de produção com um segredo de exemplo, publicado no repositório."""
+
+
+# Valores que aparecem como padrão no código, no chart e nos compose de desenvolvimento.
+PUBLISHED_SECRET_VALUES = frozenset({
+    "dev-only-change-me", "change-me-in-production", "troque-este-token",
+})
+_SECRET_SETTINGS = {
+    "secret_key": "APPAIFORGE_SECRET_KEY",
+    "db_gate_proxy_service_token": "APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN",
+    "inference_broker_service_token": "APPAIFORGE_INFERENCE_BROKER_SERVICE_TOKEN",
+    "api_gateway_service_token": "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN",
+}
+
+
+def check_production_secrets() -> None:
+    """No boot de um portal de produção, recusa subir com a chave mestra vazia ou com qualquer
+    segredo igual a um valor de exemplo: com eles, as credenciais cifradas no banco são
+    legíveis e os endpoints internos aceitam chamadas de qualquer um que leia o repositório.
+    Token de serviço vazio continua valendo (o endpoint correspondente fica recusando tudo)."""
+    from .config import get_settings
+
+    settings = get_settings()
+    if settings.installation_role != "production":
+        return
+    bad = [
+        env for field, env in _SECRET_SETTINGS.items()
+        if getattr(settings, field).strip() in PUBLISHED_SECRET_VALUES
+    ]
+    if not settings.secret_key.strip():
+        bad.insert(0, "APPAIFORGE_SECRET_KEY")
+    if not settings.public_base_url.strip().lower().startswith("https://"):
+        logging.getLogger(__name__).warning(
+            "portal de produção sem APPAIFORGE_PUBLIC_BASE_URL em https://: o cookie de sessão sai "
+            "sem `Secure` e as respostas sem HSTS. Publique o portal com TLS e informe o endereço."
+        )
+    if bad:
+        raise DefaultSecretInProduction(
+            "este portal é de produção e usa valor de exemplo (ou vazio) em: " + ", ".join(bad)
+            + ". Gere um valor próprio para cada um (`openssl rand -hex 32`) antes de subir."
+        )
+
+
 class SharedDockerHost(RuntimeError):
     """Portal de produção num host Docker com containers de outra instalação (D3)."""
 
@@ -79,7 +125,6 @@ def foreign_containers(containers: list[tuple[str, dict]], known_system_ids: set
 def check_docker_host() -> None:
     """No boot de um portal de produção com driver Docker, recusa subir se o host tem
     containers de outra instalação. Com `allow_shared_docker_host`, só avisa."""
-    import logging
 
     from sqlalchemy import select
 

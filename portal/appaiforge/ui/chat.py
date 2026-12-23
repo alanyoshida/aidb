@@ -519,6 +519,17 @@ def render_chat(
         _load_sessions._last = None
         _load_sessions()
 
+    def _owns_session(sess_id: str | None) -> bool:
+        """A conversa é deste sistema e deste usuário. O id chega como argumento de evento do
+        navegador, então é conferido aqui e não só na lista (já filtrada) que o exibe."""
+        from ..db import session_scope
+
+        if not sess_id or not isinstance(sess_id, str):
+            return False
+        with session_scope() as s:
+            cs = s.get(ChatSession, sess_id)
+            return cs is not None and cs.system_id == system.id and cs.user_id == user.id
+
     def _switch_session(sess_id: str) -> None:
         from ..db import session_scope
         from sqlalchemy import select as sa_select
@@ -528,6 +539,9 @@ def render_chat(
         # trás — sem isto o drawer ficava aberto por cima da conversa
         _close_sidebar()
         if active_session["id"] == sess_id:
+            return
+        if not _owns_session(sess_id):
+            notify("Conversa não encontrada.", kind="negative")
             return
         active_session["id"] = sess_id
         _sync_url()
@@ -599,7 +613,7 @@ def render_chat(
     def _start_rename() -> None:
         from ..db import session_scope
 
-        if not active_session["id"]:
+        if not _owns_session(active_session["id"]):
             return
         with session_scope() as s:
             cs = s.get(ChatSession, active_session["id"])
@@ -610,7 +624,7 @@ def render_chat(
     def _confirm_rename() -> None:
         from ..db import session_scope
 
-        if not active_session["id"]:
+        if not _owns_session(active_session["id"]):
             rename_row.set_visibility(False)
             return
         new_title = (rename_input.value or "").strip()[:100]

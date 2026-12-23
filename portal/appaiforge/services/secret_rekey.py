@@ -11,7 +11,9 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import inspect, select
 
 from ..db import session_scope
-from ..models import DbConnection, DeploySettings, ExternalSecret, ProviderKey, Session, SystemGitRemote
+from ..models import (
+    DbConnection, DeploySettings, ExternalSecret, ProviderKey, Session, System, SystemGitRemote,
+)
 from ..security import reencrypt_secret
 
 # Toda coluna cifrada com `security.encrypt_secret`. Um teste confere esta lista contra os modelos:
@@ -25,6 +27,7 @@ ENCRYPTED_COLUMNS: tuple[tuple[type, str], ...] = (
     (SystemGitRemote, "api_token_encrypted"),
     (DeploySettings, "webhook_secret_encrypted"),
     (ProviderKey, "key_encrypted"),
+    (System, "harness_token_encrypted"),
 )
 
 

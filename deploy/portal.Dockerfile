@@ -14,11 +14,13 @@ WORKDIR /app
 # resolvia a versão mais nova de cada dependência a cada build — achado real: a imagem passou a
 # vir com NiceGUI 4.0 enquanto o lock (e os testes locais) usam 3.18, quebrando os menus de
 # seleção na UI. Mesmo pino de uv da base-image.
+# `--no-deps`: o lock já traz o fecho completo, e sem isso o pip resolveria de novo as dependências
+# de cada pacote — reinstalando o `orjson`, que o pyproject exclui de propósito (`tool.uv`).
 COPY portal/pyproject.toml portal/uv.lock /app/portal/
 RUN pip install --no-cache-dir uv==0.13.7 \
     && cd /app/portal \
     && uv export --frozen --no-dev --no-emit-project -o /tmp/requirements.txt \
-    && pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir --no-deps -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
 COPY portal/appaiforge /app/portal/appaiforge

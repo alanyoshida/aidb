@@ -64,3 +64,10 @@ markers = [
     "llm_real: cenário manual com provedor de LLM real (nunca roda em CI)",
     "sandbox: confinamento real via seccomp/Landlock (opt-in, pode faltar no host de CI)",
 ]
+
+[tool.uv]
+# orjson 3.13.0 (a última publicada) tem CVEs críticos sem correção (CVE-2026-120506,
+# CVE-2026-111186, CVE-2026-111182) e o NiceGUI o usa em todo o tráfego com o navegador,
+# inclusive antes do login. Sem o pacote, o NiceGUI usa o `json` da biblioteca padrão
+# (nicegui/json/__init__.py). Volte a instalá-lo quando sair uma versão corrigida.
+exclude-dependencies = ["orjson"]

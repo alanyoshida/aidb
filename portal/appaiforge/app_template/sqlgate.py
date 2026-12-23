@@ -12,6 +12,13 @@ Regras de restrição de WHERE: apenas conjunções (AND) de igualdades
 `coluna = valor/parâmetro` contendo pelo menos uma coluna contam como escopo de
 linha; OR, IN, desigualdades, subqueries e tautologias (1=1, TRUE) degradam para
 confirmável. Múltiplas statements numa mesma string assumem a pior classe.
+
+A classificação percorre a árvore inteira, não só a statement de topo: uma escrita dentro de
+CTE ou subquery (`WITH d AS (DELETE …) SELECT 1`) vale pela classe dela, e a statement deixa
+de contar como leitura. Comentário executável do MySQL (`/*! … */`) é sempre bloqueado — o
+parser o lê como comentário e o banco o executa, então o gate avaliaria um texto e o banco
+outro. `COPY` de/para arquivo ou programa, `SELECT … INTO`, `SET` que sai do escopo da sessão
+e funções que alcançam o servidor do banco (arquivo, backend, `dblink`) também são bloqueados.
 """
 
 import dataclasses
@@ -75,8 +82,22 @@ def _worst(results) -> object:
     return worst[1]
 
 
+# Comentário executável: o MySQL executa o conteúdo de `/*! … */` (e o MariaDB, o de
+# `/*M! … */`), mas todo parser o descarta como comentário. A checagem é no texto bruto, sem
+# tentar reconhecer literais de string: as regras de escape diferem entre os bancos, e errar o
+# limite de uma string reabriria o desvio. O custo é recusar um literal que contenha a sequência.
+_EXECUTABLE_COMMENT_RE = re.compile(r"/\*M?!", re.IGNORECASE)
+_EXECUTABLE_COMMENT_REASON = "comentário executável (/*! … */) não é aceito pelo gate"
+
+
+def has_executable_comment(sql: str) -> bool:
+    return bool(_EXECUTABLE_COMMENT_RE.search(sql))
+
+
 def classify(sql: str):
     """Classifica o texto (uma ou mais statements) — nunca levanta exceção."""
+    if has_executable_comment(sql):
+        return Blocked(_EXECUTABLE_COMMENT_REASON)
     try:
         statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
     except sqlglot.errors.SqlglotError as exc:
@@ -137,6 +158,8 @@ def _classify_command(statement: exp.Command):
     word, rest = _command_text(statement)
     if word == "EXPLAIN":
         return _classify_explain(rest)
+    if word == "SET":
+        return _classify_set(rest)
     if word in _SESSION_COMMANDS:
         return Normal()
     if word in _DDL_COMMANDS:
@@ -156,22 +179,122 @@ def _classify_explain(rest: str):
     return classify(rest[match.start():])
 
 
-def _classify_one(statement: exp.Expression):
-    if isinstance(statement, exp.Command):
-        return _classify_command(statement)
-    key = statement.key.lower()
+_STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
+# `SET` que muda o servidor, outra conta ou a identidade da sessão — não é ajuste de sessão.
+_SET_OUT_OF_SESSION_RE = re.compile(
+    r"\b(GLOBAL|PERSIST|PERSIST_ONLY|PASSWORD|ROLE|AUTHORIZATION|SESSION_REPLICATION_ROLE)\b"
+    r"|@@\s*(GLOBAL|PERSIST|PERSIST_ONLY)\b",
+    re.IGNORECASE,
+)
+
+
+def _classify_set(text: str):
+    """`SET` de sessão (search_path, NAMES, time zone…) é normal; `SET GLOBAL/PERSIST`,
+    `SET PASSWORD`, `SET ROLE` e `SET SESSION AUTHORIZATION` são bloqueados. A busca ignora o
+    conteúdo de literais: `SET application_name = 'global'` continua sendo de sessão."""
+    match = _SET_OUT_OF_SESSION_RE.search(_STRING_LITERAL_RE.sub("''", text))
+    if match is None:
+        return Normal()
+    return Blocked(f"SET {match.group(0).upper()} altera o servidor ou a identidade da sessão")
+
+
+# Funções que alcançam além dos dados da conexão: arquivo e processo do servidor do banco,
+# outros backends, configuração, outro banco (`dblink`) ou SQL arbitrário passado como texto.
+# Casamento por prefixo do nome em minúsculas, sem schema.
+_BLOCKED_FUNCTION_PREFIXES = (
+    "pg_read_file", "pg_read_binary_file", "pg_read_server_files", "pg_ls_", "pg_stat_file",
+    "pg_file_", "pg_logdir_ls", "pg_current_logfile", "lo_", "pg_terminate_backend",
+    "pg_cancel_backend", "pg_sleep", "pg_reload_conf", "pg_rotate_logfile", "pg_switch_wal",
+    "pg_create_restore_point", "pg_promote", "pg_backup_", "pg_start_backup", "pg_stop_backup",
+    "pg_replication_", "pg_create_physical_replication_slot",
+    "pg_create_logical_replication_slot", "pg_drop_replication_slot", "pg_logical_",
+    "dblink", "query_to_xml", "cursor_to_xml", "table_to_xml", "schema_to_xml",
+    "database_to_xml", "pg_import_system_collations",
+)
+# MySQL: nome exato (`sleep`/`benchmark` seguram a conexão; `load_file` lê arquivo do servidor).
+_BLOCKED_FUNCTION_NAMES = {"load_file", "sleep", "benchmark", "sys_exec", "sys_eval"}
+# Mexem em sequência: `setval` reposiciona (confirmável); `nextval` só avança (normal, mas é escrita).
+_SEQUENCE_WRITE_FUNCTIONS = {"setval", "nextval"}
+# Efeito só na sessão ou em trava consultiva: não escrevem dado, mas não são leitura pura.
+_SESSION_EFFECT_PREFIXES = ("set_config", "pg_advisory_", "pg_try_advisory_", "pg_notify")
+
+
+def _function_names(statement: exp.Expression):
+    for node in statement.find_all(exp.Func):
+        if isinstance(node, exp.Anonymous):
+            yield str(node.name or "").lower()
+        else:
+            yield node.sql_name().lower()
+
+
+def _is_blocked_function(name: str) -> bool:
+    return name in _BLOCKED_FUNCTION_NAMES or name.startswith(_BLOCKED_FUNCTION_PREFIXES)
+
+
+def _classify_functions(statement: exp.Expression):
+    worst: object = Normal()
+    for name in _function_names(statement):
+        if _is_blocked_function(name):
+            return Blocked(f"função {name}() alcança o servidor do banco e é bloqueada pelo gate")
+        if name == "setval":
+            worst = Confirmable("setval() reposiciona a sequência")
+    return worst
+
+
+def _classify_copy(statement: exp.Copy):
+    """`COPY` só passa pelo fluxo do próprio cliente: `TO STDOUT` é leitura; `FROM STDIN` carrega
+    em massa (confirmável); arquivo ou programa no servidor do banco é sempre bloqueado."""
+    files = statement.args.get("files") or []
+    target = files[0] if len(files) == 1 else None
+    name = target.name.upper() if isinstance(target, exp.Identifier) and not target.quoted else ""
+    loading = bool(statement.args.get("kind"))
+    if name == "STDIN" and loading:
+        return Confirmable("COPY FROM STDIN carrega dados em massa")
+    if name == "STDOUT" and not loading:
+        return Normal()
+    return Blocked("COPY de/para arquivo ou programa do servidor é bloqueado pelo gate")
+
+
+def _classify_merge(statement: exp.Merge):
+    whens = statement.args.get("whens")
+    for when in (whens.expressions if whens is not None else []):
+        if not isinstance(when.args.get("then"), exp.Insert):
+            return Confirmable("MERGE altera ou exclui todas as linhas casadas")
+    return Normal()
+
+
+def _classify_node(node: exp.Expression):
+    """Classe de um nó isolado; `None` quando o nó não decide nada por si."""
+    if isinstance(node, exp.Command):
+        return _classify_command(node)
+    key = node.key.lower()
     if key in DDL_KEYS:
         return Blocked(f"DDL ({key.upper()}) é sempre bloqueada pelo gate")
-
-    if isinstance(statement, (exp.Delete, exp.Update)):
-        where = statement.args.get("where")
+    if isinstance(node, exp.Set):
+        return _classify_set(node.sql(dialect="postgres"))
+    if isinstance(node, (exp.Delete, exp.Update)):
+        where = node.args.get("where")
         if where is None:
             return Confirmable(f"{key.upper()} sem WHERE afeta a tabela inteira")
         if not _restrictive(where):
             return Confirmable("WHERE não restringe a operação a linhas específicas")
         return Normal()
+    if isinstance(node, exp.Copy):
+        return _classify_copy(node)
+    if isinstance(node, exp.Merge):
+        return _classify_merge(node)
+    if isinstance(node, exp.Insert) and node.args.get("overwrite"):
+        return Confirmable("INSERT OVERWRITE substitui o conteúdo da tabela")
+    if isinstance(node, exp.Select) and node.args.get("into") is not None:
+        return Blocked("SELECT … INTO cria tabela (DDL) e é bloqueado pelo gate")
+    return None
 
-    return Normal()
+
+def _classify_one(statement: exp.Expression):
+    """Pior classe entre todos os nós da árvore — CTEs e subqueries inclusive."""
+    results = [r for r in (_classify_node(node) for node in statement.walk()) if r is not None]
+    results.append(_classify_functions(statement))
+    return _worst(results)
 
 
 def _restrictive(where: exp.Where) -> bool:
@@ -207,10 +330,35 @@ def is_read_only(sql: str) -> tuple[bool, str]:
         return False, f"statement não interpretada: {exc}"
     if not statements:
         return False, "statement vazia"
+    if has_executable_comment(sql):
+        return False, _EXECUTABLE_COMMENT_REASON
     for statement in statements:
         if not isinstance(statement, (exp.Select, exp.Union)):
             return False, f"apenas leitura é permitida (recebido: {statement.key.upper()})"
+        reason = _not_pure_read_reason(statement)
+        if reason:
+            return False, reason
     return True, ""
+
+
+def _not_pure_read_reason(statement: exp.Expression) -> str:
+    """Motivo pelo qual um SELECT não é leitura pura, ou "" se for. Um SELECT de topo pode
+    escrever por CTE (`WITH d AS (DELETE …) SELECT`), por `INTO`, por função com efeito
+    colateral ou travar linhas (`FOR UPDATE`)."""
+    for node in statement.walk():
+        if isinstance(node, _WRITE_TYPES) or isinstance(node, exp.Command) or node.key.lower() in DDL_KEYS:
+            return f"apenas leitura é permitida (a consulta contém {node.key.upper()})"
+        if isinstance(node, exp.Select) and node.args.get("into") is not None:
+            return "apenas leitura é permitida (SELECT … INTO cria tabela)"
+        if isinstance(node, exp.Select) and node.args.get("locks"):
+            return "apenas leitura é permitida (a consulta trava linhas)"
+    for name in _function_names(statement):
+        if (_is_blocked_function(name) or name in _SEQUENCE_WRITE_FUNCTIONS
+                or name.startswith(_SESSION_EFFECT_PREFIXES)):
+            return f"apenas leitura é permitida (função {name}() tem efeito colateral)"
+    if not isinstance(_classify_one(statement), Normal):
+        return "apenas leitura é permitida"
+    return ""
 
 
 _ADDITIVE_CREATE_KINDS = {"TABLE", "SCHEMA", "INDEX", "VIEW", "SEQUENCE"}
@@ -253,14 +401,17 @@ _WRITE_TYPES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Copy)
 
 
 def _statement_writes(statement: exp.Expression) -> bool:
-    if isinstance(statement, _WRITE_TYPES):
-        return True
-    if isinstance(statement, exp.Select) and statement.args.get("into") is not None:
-        return True
     if isinstance(statement, exp.Command):
         # sessão/inspeção não escrevem; `EXPLAIN ANALYZE` executa a statement — conta como escrita
         word, rest = _command_text(statement)
-        return word not in _SESSION_COMMANDS or (word == "EXPLAIN" and "ANALYZE" in rest.upper())
+        if word == "EXPLAIN" and "ANALYZE" in rest.upper():
+            return True
+        return not isinstance(_classify_command(statement), Normal)
+    # a escrita pode estar em qualquer nível: CTE, subquery, corpo de INSERT … SELECT
+    if any(isinstance(node, _WRITE_TYPES) for node in statement.walk()):
+        return True
+    if any(name in _SEQUENCE_WRITE_FUNCTIONS for name in _function_names(statement)):
+        return True
     return not isinstance(_classify_one(statement), Normal)
 
 
@@ -271,6 +422,8 @@ def is_write(sql: str) -> bool:
     Usado no listener de origem agente de uma conexão `read_only` (change
     agent-db-access-via-mcp-only, D6): recusa escrita sem barrar o `SET`/`SHOW`/`BEGIN` que os
     drivers mandam ao conectar."""
+    if has_executable_comment(sql):
+        return True
     try:
         statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
     except sqlglot.errors.SqlglotError:

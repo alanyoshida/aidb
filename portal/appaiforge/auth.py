@@ -114,6 +114,17 @@ def session_ttl_for(user: User) -> timedelta:
     return timedelta(days=get_settings().session_ttl_days)
 
 
+_DUMMY_HASH: str | None = None
+
+
+def _dummy_hash() -> str:
+    """Hash de uma senha aleatória, com os mesmos parâmetros dos hashes reais."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(32))
+    return _DUMMY_HASH
+
+
 def authenticate(email: str, password: str) -> str:
     """Valida credenciais locais e cria sessão; devolve o token do cookie.
 
@@ -127,12 +138,17 @@ def authenticate(email: str, password: str) -> str:
     normalized_email = email.strip().lower()
     with session_scope() as s:
         user = s.execute(select(User).where(User.email == normalized_email)).scalar_one_or_none()
+        # O hash é sempre calculado, contra um hash de descarte quando não há conta ou senha:
+        # sem isso a resposta para e-mail inexistente saía ~12x mais rápida e revelava quais
+        # contas existem, apesar da mensagem única.
+        stored = user.password_hash if user is not None and user.password_hash else _dummy_hash()
+        password_ok = verify_password(password, stored)
         ok = (
             bool(normalized_email and password)
             and user is not None
             and user.active
-            and user.password_hash
-            and verify_password(password, user.password_hash)
+            and bool(user.password_hash)
+            and password_ok
             and (user.break_glass or not is_oidc())
         )
         if not ok:

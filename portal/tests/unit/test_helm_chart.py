@@ -503,3 +503,90 @@ def test_borda_igual_nos_tres_collectors():
         for signal in ("metrics", "logs"):
             processors = config["service"]["pipelines"].get(signal, {}).get("processors", [])
             assert not set(processors) & set(EDGE_PROCESSORS)
+
+
+# --- isolamento de rede (change isolate-system-pod-network) -------------------------------------
+
+def _policy(docs: list[dict], suffix: str) -> dict:
+    return next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith(suffix))
+
+
+def test_rbac_cobre_a_networkpolicy_dos_sistemas_com_os_verbos_minimos():
+    rules = {(tuple(r["apiGroups"]), tuple(r["resources"])): set(r["verbs"]) for r in _rbac(_docs(), "Role")["rules"]}
+    # o driver substitui sem ler: nada de get, list ou watch
+    assert rules[(("networking.k8s.io",), ("networkpolicies",))] == {"create", "update", "delete"}
+
+
+def test_pods_de_sistema_sem_politica_propria_ficam_sem_rede():
+    deny = _policy(_docs("--set", "portal.systemsNamespace=aidb-sistemas"), "systems-default-deny")
+    assert deny["metadata"]["namespace"] == "aidb-sistemas"
+    # por rótulo, não o namespace inteiro: portal, Postgres e Traefik podem estar no mesmo
+    assert deny["spec"]["podSelector"] == {"matchLabels": {"appaiforge.managed": "true"}}
+    assert set(deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert "ingress" not in deny["spec"] and "egress" not in deny["spec"]
+
+
+def test_postgres_do_portal_so_aceita_o_portal():
+    docs = _docs()
+    policy = _policy(docs, "-postgres")
+    statefulset = _kind(docs, "StatefulSet")[0]
+    pod_labels = statefulset["spec"]["template"]["metadata"]["labels"]
+    assert policy["metadata"]["namespace"] == statefulset["metadata"]["namespace"]
+    assert policy["spec"]["podSelector"]["matchLabels"].items() <= pod_labels.items()
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["ports"] == [{"protocol": "TCP", "port": 5432}]
+    (peer,) = rule["from"]
+    assert "namespaceSelector" not in peer and "ipBlock" not in peer
+    portal = next(d for d in _kind(docs, "Deployment")
+                  if d["metadata"]["labels"].get("app.kubernetes.io/component") == "portal")
+    # o par é o Pod do portal, e só ele
+    assert peer["podSelector"]["matchLabels"] == portal["spec"]["selector"]["matchLabels"]
+
+
+def test_portal_recebe_quem_liberar_na_politica_de_cada_sistema():
+    env = _portal_env(_docs())
+    assert "APPAIFORGE_K8S_NETWORK_POLICY_ENABLED" not in env  # padrão do portal: ligada
+    assert env["APPAIFORGE_K8S_PORTAL_NAMESPACE"] == "aidb"
+    assert set(env["APPAIFORGE_K8S_PORTAL_POD_LABELS"].split(",")) == {
+        "app.kubernetes.io/instance=aidb", "app.kubernetes.io/component=portal"}
+    assert env["APPAIFORGE_K8S_INGRESS_NAMESPACE"] == "aidb"  # Traefik do subchart
+    assert env["APPAIFORGE_K8S_INGRESS_POD_LABELS"] == "app.kubernetes.io/name=traefik"
+    assert env["APPAIFORGE_K8S_DNS_NAMESPACE"] == "kube-system"
+    assert env["APPAIFORGE_K8S_DNS_POD_LABELS"] == "k8s-app=kube-dns"
+    assert env["APPAIFORGE_K8S_EGRESS_EXCEPT_CIDRS"] == "169.254.0.0/16"
+
+
+def test_rotulos_do_traefik_do_subchart_casam_com_o_padrao():
+    traefik = next(d for d in _kind(_docs(), "Deployment") if "traefik" in d["metadata"]["name"])
+    assert traefik["metadata"]["namespace"] == "aidb"
+    assert traefik["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"] == "traefik"
+
+
+def test_controlador_de_entrada_e_dns_configuraveis():
+    env = _portal_env(_docs(
+        "--set", "traefik.enabled=false",
+        "--set", "networkPolicy.ingressController.cidrs={10.0.0.0/24}",
+        "--set", "networkPolicy.dns.cidrs={169.254.20.10/32}",
+        "--set", "networkPolicy.egressExceptCidrs={169.254.0.0/16,10.42.0.0/16}",
+    ))
+    assert env["APPAIFORGE_K8S_INGRESS_NAMESPACE"] == ""  # Traefik de fora: casa só pelos rótulos
+    assert env["APPAIFORGE_K8S_INGRESS_CIDRS"] == "10.0.0.0/24"
+    assert env["APPAIFORGE_K8S_DNS_CIDRS"] == "169.254.20.10/32"
+    assert env["APPAIFORGE_K8S_EGRESS_EXCEPT_CIDRS"] == "169.254.0.0/16,10.42.0.0/16"
+    env = _portal_env(_docs("--set", "traefik.enabled=false",
+                            "--set", "networkPolicy.ingressController.namespace=infra"))
+    assert env["APPAIFORGE_K8S_INGRESS_NAMESPACE"] == "infra"
+
+
+def test_politica_desligada_nao_cria_objetos_e_avisa_o_portal():
+    docs = _docs("--set", "networkPolicy.enabled=false")
+    assert not _kind(docs, "NetworkPolicy")
+    env = _portal_env(docs)
+    assert env["APPAIFORGE_K8S_NETWORK_POLICY_ENABLED"] == "false"
+    assert "APPAIFORGE_K8S_PORTAL_POD_LABELS" not in env
+
+
+def test_producao_sem_politica_de_rede_e_recusada():
+    result = _render("-f", PROD_VALUES, "--set", "networkPolicy.enabled=false")
+    assert result.returncode != 0 and "networkPolicy.enabled" in result.stderr

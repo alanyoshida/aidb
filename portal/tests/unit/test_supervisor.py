@@ -1,6 +1,7 @@
 """Unitários do supervisor (task 4.2; tasks 2.1/2.2/2.3 do perfil de runtime):
 backoff, mudança de arquivos, decisões, e subida do agente dirigida pelo perfil."""
 
+import hashlib
 import json
 import os
 import time
@@ -8,8 +9,8 @@ import time
 import pytest
 
 from afsupervisor import supervisor as _supervisor_module
+from afsupervisor.supervisor import Supervisor as _RealSupervisor
 from afsupervisor.supervisor import (
-    Supervisor,
     app_entry_exists,
     backoff_seconds,
     dir_signature,
@@ -17,9 +18,37 @@ from afsupervisor.supervisor import (
 )
 
 FAKE_PROFILE = {
-    "command": ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"],
+    "command": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4097"],
     "cwd": "/opencode-config",
+    "harness_port": 4096,
+    "harness_auth": "supervisor-proxy",
+    "harness_backend_port": 4097,
+    "backend_password_env": "OPENCODE_SERVER_PASSWORD",
 }
+HARNESS_TOKEN = "token-de-teste-do-sistema"
+# O container só conhece o resumo do token (change keep-harness-token-out-of-container).
+HARNESS_DIGEST = hashlib.sha256(HARNESS_TOKEN.encode()).hexdigest()
+DIGEST_ENV = "AIDB_HARNESS_TOKEN_SHA256"
+
+
+class FakeProxy:
+    """Registra as chamadas que subiriam o proxy autenticador, sem abrir porta."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def __call__(self, token_digest, listen_port, backend_port, backend_password):
+        self.calls.append((token_digest, listen_port, backend_port, backend_password))
+        return object()
+
+
+def Supervisor(*args, **kwargs):
+    """O supervisor real, com o resumo do token e um proxy falso por padrão: sem o resumo ele
+    (corretamente) não sobe agente nenhum, e os testes abaixo que não são sobre autenticação
+    não devem abrir porta de verdade."""
+    kwargs.setdefault("harness_token_digest", HARNESS_DIGEST)
+    kwargs.setdefault("proxy_starter", FakeProxy())
+    return _RealSupervisor(*args, **kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +62,7 @@ class FakeRunner:
     def __init__(self):
         self.spawned: list[tuple[list, str | None]] = []
         self.preexec_fns: list = []
+        self.envs: list = []
         self.killed: list[int] = []
         self.dead: set[int] = set()
         self._next = 100
@@ -42,6 +72,7 @@ class FakeRunner:
     def spawn(self, cmd, env=None, cwd=None, preexec_fn=None):
         self._next += 1
         self.spawned.append((cmd, cwd))
+        self.envs.append(env)
         self.preexec_fns.append(preexec_fn)
         return self._next
 
@@ -106,7 +137,7 @@ def test_supervisor_sobe_agente_conforme_o_perfil(tmp_path):
 def test_supervisor_outro_perfil_sobe_outro_comando(tmp_path):
     """Conjunto de perfis extensível: trocar o perfil troca o comando sem tocar o supervisor."""
     runner = FakeRunner()
-    outro_perfil = {"command": ["um-outro-agente", "serve"], "cwd": "/outro-config"}
+    outro_perfil = {"command": ["um-outro-agente", "serve"], "cwd": "/outro-config", "harness_auth": "token-env"}
     sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=outro_perfil)
     sup.start_harness()
     cmd, cwd = runner.spawned[0]
@@ -559,3 +590,199 @@ def test_harness_sem_portas_mcp_nao_espera():
     sup = Supervisor(runner=runner, agent_profile=FAKE_PROFILE, port_waiter=lambda ports: called.append(ports) or [])
     sup.start_harness()
     assert called == [] and len(runner.spawned) == 1
+
+
+# ---------- autenticação da API do agente (change authenticate-agent-harness-api) ----------
+
+SHIM_PROFILE = {
+    "command": ["python3", "/opt/claude-code-shim/shim.py"],
+    "cwd": "/workspace",
+    "harness_port": 8091,
+    "harness_auth": "token-env",
+}
+
+
+@pytest.mark.parametrize("digest", ["", "abc123", HARNESS_TOKEN, "z" * 64],
+                         ids=["ausente", "curto", "token-em-claro", "nao-hex"])
+def test_sem_resumo_valido_o_agente_nao_sobe_e_a_app_sobe(tmp_path, capsys, digest):
+    runner, proxy = FakeRunner(), FakeProxy()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE,
+                     harness_token_digest=digest, proxy_starter=proxy)
+    sup.start()
+    assert sup.harness_failed is True and sup.harness_pid is None
+    assert proxy.calls == []
+    assert not any(cmd == FAKE_PROFILE["command"] for cmd, _ in runner.spawned)
+    assert sup.app_pid is not None  # a app (placeholder aqui) sobe do mesmo jeito
+    assert DIGEST_ENV in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("auth", [None, "none", "basic"])
+def test_perfil_sem_forma_de_autenticacao_nao_sobe_o_agente(tmp_path, auth):
+    """Perfil de um portal anterior à mudança (sem `harness_auth`): a API nunca sobe aberta."""
+    profile = {k: v for k, v in FAKE_PROFILE.items() if k != "harness_auth"}
+    if auth is not None:
+        profile["harness_auth"] = auth
+    runner, proxy = FakeRunner(), FakeProxy()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=profile, proxy_starter=proxy)
+    sup.start_harness()
+    assert sup.harness_failed is True and runner.spawned == [] and proxy.calls == []
+
+
+def test_agente_atras_do_proxy_recebe_senha_interna_e_nunca_o_token(tmp_path, monkeypatch):
+    monkeypatch.setenv(DIGEST_ENV, HARNESS_DIGEST)  # mesmo que sobre no ambiente
+    runner, proxy = FakeRunner(), FakeProxy()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE, proxy_starter=proxy)
+    sup.start_harness()
+    env = runner.envs[0]
+    assert DIGEST_ENV not in env
+    assert HARNESS_TOKEN not in env.values() and HARNESS_DIGEST not in env.values()
+    password = env["OPENCODE_SERVER_PASSWORD"]
+    assert len(password) >= 32 and password != HARNESS_TOKEN
+    # o proxy atende a porta do harness com o resumo do token e fala com a porta interna com a senha
+    assert proxy.calls == [(HARNESS_DIGEST, 4096, 4097, password)]
+    assert sup.harness_proxy is not None and sup.harness_failed is False
+
+
+def test_senha_interna_muda_a_cada_boot(tmp_path):
+    passwords = set()
+    for _ in range(3):
+        runner = FakeRunner()
+        Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE).start_harness()
+        passwords.add(runner.envs[0]["OPENCODE_SERVER_PASSWORD"])
+    assert len(passwords) == 3
+
+
+def test_agente_que_confere_o_token_recebe_so_o_resumo_e_nao_ha_proxy(tmp_path):
+    runner, proxy = FakeRunner(), FakeProxy()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=SHIM_PROFILE, proxy_starter=proxy)
+    sup.start_harness()
+    assert runner.envs[0][DIGEST_ENV] == HARNESS_DIGEST
+    assert HARNESS_TOKEN not in runner.envs[0].values()
+    assert proxy.calls == [] and sup.harness_failed is False
+
+
+def test_proxy_que_nao_sobe_e_falha_explicita(tmp_path):
+    def broken(*args):
+        raise OSError("address already in use")
+
+    sup = Supervisor(runner=FakeRunner(), workspace=str(tmp_path), agent_profile=FAKE_PROFILE, proxy_starter=broken)
+    sup.start_harness()
+    assert sup.harness_failed is True and sup.harness_proxy is None
+
+
+def test_proxy_so_sobe_depois_do_spawn_do_agente(tmp_path):
+    """O confinamento do agente roda entre fork e exec; o supervisor só pode ganhar threads depois."""
+    order = []
+
+    class Runner(FakeRunner):
+        def spawn(self, cmd, env=None, cwd=None, preexec_fn=None):
+            order.append("spawn")
+            return super().spawn(cmd, env=env, cwd=cwd, preexec_fn=preexec_fn)
+
+    sup = Supervisor(runner=Runner(), workspace=str(tmp_path), agent_profile=FAKE_PROFILE,
+                     execution_mode="sandboxed", proxy_starter=lambda *a: order.append("proxy") or object())
+    sup.start_harness()
+    assert order == ["spawn", "proxy"]
+
+
+def _app(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "main.py").write_text("print('oi')")
+
+
+@pytest.mark.parametrize("mode", ["legacy", "reduced", "sandboxed"])
+def test_app_gerada_nunca_herda_o_token(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv(DIGEST_ENV, HARNESS_DIGEST)
+    _app(tmp_path)
+    runner = FakeRunner()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE, execution_mode=mode)
+    sup.start_app()
+    env = runner.envs[-1]
+    assert DIGEST_ENV not in env and HARNESS_DIGEST not in env.values()
+    assert env["PORT"] == "8080"
+
+
+def test_app_sandboxed_sobe_pelo_lancador_que_nega_as_portas_do_harness(tmp_path):
+    import sys
+
+    _app(tmp_path)
+    runner = FakeRunner()
+    sup = Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE, execution_mode="sandboxed")
+    sup.start_app()
+    cmd, cwd = runner.spawned[-1]
+    assert cmd[:5] == [sys.executable, "-P", "-m", "afsupervisor.appconfine", "4096,4097"]
+    assert cmd[5] == "--" and cmd[-1] == "main.py"
+    assert runner.preexec_fns[-1] is None  # nada de Python entre fork e exec com o proxy em threads
+
+
+def test_app_sandboxed_do_claude_code_nega_a_porta_do_shim(tmp_path):
+    _app(tmp_path)
+    runner = FakeRunner()
+    Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=SHIM_PROFILE,
+               execution_mode="sandboxed").start_app()
+    assert runner.spawned[-1][0][4] == "8091"
+
+
+@pytest.mark.parametrize("mode", ["legacy", "reduced"])
+def test_app_fora_do_sandboxed_sobe_como_antes(tmp_path, mode):
+    _app(tmp_path)
+    runner = FakeRunner()
+    Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE, execution_mode=mode).start_app()
+    assert runner.spawned[-1][0][-1] == "main.py" and "afsupervisor.appconfine" not in runner.spawned[-1][0]
+
+
+def test_placeholder_e_sistema_sem_agente_nao_usam_o_lancador(tmp_path):
+    runner = FakeRunner()
+    Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=FAKE_PROFILE,
+               execution_mode="sandboxed").start_app()  # sem app: placeholder
+    assert "afsupervisor.appconfine" not in runner.spawned[-1][0]
+    _app(tmp_path)
+    runner = FakeRunner()
+    Supervisor(runner=runner, workspace=str(tmp_path), agent_profile=None, execution_mode="sandboxed",
+               system_kind="deploy_only").start_app()
+    assert "afsupervisor.appconfine" not in runner.spawned[-1][0]
+
+
+def test_main_entrega_o_resumo_ao_supervisor_tira_do_ambiente_e_fica_nao_dumpable(monkeypatch):
+    seen = {}
+
+    class _Sup:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            seen["env_at_start"] = os.environ.get(DIGEST_ENV)
+
+        def run_forever(self):
+            pass
+
+    monkeypatch.setenv(DIGEST_ENV, HARNESS_DIGEST)
+    monkeypatch.setattr(_supervisor_module, "Supervisor", _Sup)
+    monkeypatch.setattr(_supervisor_module.harness_auth, "set_non_dumpable", lambda: seen.setdefault("nd", True))
+    _supervisor_module.main()
+    assert seen["harness_token_digest"] == HARNESS_DIGEST
+    assert seen["env_at_start"] is None and seen["nd"] is True
+
+
+def test_token_em_claro_na_env_antiga_nao_e_lido(monkeypatch):
+    """`AIDB_HARNESS_TOKEN` (entrega anterior) não é mais um caminho: o supervisor a ignora."""
+    seen = {}
+
+    class _Sup:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def run_forever(self):
+            pass
+
+    monkeypatch.delenv(DIGEST_ENV, raising=False)
+    monkeypatch.setenv("AIDB_HARNESS_TOKEN", HARNESS_TOKEN)
+    monkeypatch.setattr(_supervisor_module, "Supervisor", _Sup)
+    monkeypatch.setattr(_supervisor_module.harness_auth, "set_non_dumpable", lambda: True)
+    _supervisor_module.main()
+    assert seen["harness_token_digest"] == ""
+
+
+def test_resumo_em_maiusculas_ou_com_espacos_e_aceito(tmp_path):
+    sup = Supervisor(runner=FakeRunner(), workspace=str(tmp_path), agent_profile=FAKE_PROFILE,
+                     harness_token_digest=f"  {HARNESS_DIGEST.upper()}\n")
+    assert sup.harness_token_digest == HARNESS_DIGEST

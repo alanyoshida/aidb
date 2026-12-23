@@ -10,6 +10,7 @@ from nicegui import ui
 from . import __version__
 from .db import get_engine
 from .edge import write_portal_router
+from .http_hardening import security_headers
 from .models import Base
 from .ui import register_pages
 
@@ -19,7 +20,12 @@ def create_app() -> FastAPI:
 
     telemetry.configure("appaiforge-portal")
 
-    application = FastAPI(title="AIDB", version=__version__, telemetry=telemetry.fastapi_telemetry())
+    # Sem /docs, /redoc e /openapi.json: eram públicos e listavam os endpoints internos.
+    application = FastAPI(
+        title="AIDB", version=__version__, telemetry=telemetry.fastapi_telemetry(),
+        docs_url=None, redoc_url=None, openapi_url=None,
+    )
+    application.middleware("http")(security_headers)
     from .auth_routes import router as auth_router
 
     application.include_router(auth_router)
@@ -57,6 +63,9 @@ def create_app() -> FastAPI:
     from .installation import check_docker_host
 
     check_docker_host()  # produção só em host Docker próprio (add-production-portal-install, D3)
+    from .installation import check_production_secrets
+
+    check_production_secrets()  # produção nunca sobe com segredo de exemplo
     from .services.directory import seed_demo_admin, sync_breakglass
 
     sync_breakglass()

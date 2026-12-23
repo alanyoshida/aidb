@@ -309,6 +309,46 @@ def _add_net_rule(libc: ctypes.CDLL, ruleset_fd: int, port: int, access: int) ->
         raise OSError(ctypes.get_errno(), f"landlock_add_rule(net, porta {port})")
 
 
+def apply_app_net_deny(deny_connect_ports: list[int]) -> bool:
+    """Regra de rede da app gerada (change authenticate-agent-harness-api, D5): nega conexão TCP
+    de saída às portas de `deny_connect_ports` (as da API do agente) e libera todas as outras.
+    Não trata `BIND_TCP` nem filesystem: a app segue escutando e lendo/escrevendo como antes.
+
+    O Landlock só sabe liberar porta por porta, então "todas menos N" vira uma regra por porta
+    (65 mil chamadas, cerca de 0,2 s medidos). Como toda regra de rede do Landlock, vale para
+    qualquer endereço: a mesma porta fica negada em loopback e fora dele.
+
+    Estar num domínio Landlock tem um segundo efeito, desejado: a app deixa de conseguir ler
+    `/proc/<pid>/environ` (e de usar ptrace) em processos de fora do domínio dela, como o
+    supervisor e o agente, mesmo tendo o mesmo uid.
+
+    Devolve False, sem instalar nada, quando o kernel não tem direitos de rede no Landlock (ABI
+    abaixo de 4); levanta `OSError` se a instalação falhar."""
+    connect_bits = _net_access_bits(landlock_abi()) & (1 << 1)
+    if connect_bits == 0:
+        return False
+
+    libc = _libc()
+    attr = _RulesetAttr(handled_access_fs=0, handled_access_net=connect_bits)
+    ruleset_fd = libc.syscall(
+        _LANDLOCK_CREATE_RULESET, ctypes.byref(attr), ctypes.sizeof(attr), 0
+    )
+    if ruleset_fd < 0:
+        raise OSError(ctypes.get_errno(), "landlock_create_ruleset(app)")
+    denied = set(deny_connect_ports)
+    try:
+        for port in range(65536):
+            if port not in denied:
+                _add_net_rule(libc, ruleset_fd, port, connect_bits)
+        libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+        rc = libc.syscall(_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0)
+        if rc != 0:
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self(app)")
+    finally:
+        os.close(ruleset_fd)
+    return True
+
+
 def apply_sandbox(profile: dict, deny_syscalls: list[str] | None = None) -> None:
     """Instala seccomp e, em seguida, Landlock (filesystem e depois rede), a
     partir do perfil do agente.

@@ -2,7 +2,7 @@
 
 ## Context
 
-`security._fernet()` monta a chave Fernet como `base64(SHA-256(APPAIFORGE_SECRET_KEY))` e `inference_token` assina com `HMAC-SHA256(APPAIFORGE_SECRET_KEY, ...)`. São oito colunas cifradas em seis tabelas (`sessions`, `external_secrets`, `db_connections`, `system_git_remotes`, `deploy_settings`, `provider_keys`), todas passando por `encrypt_secret`/`decrypt_secret`. O token de inferência é derivado, não armazenado: o portal o recalcula ao provisionar e o broker o recalcula ao validar; o container o recebe numa variável de ambiente fixada na criação.
+`security._fernet()` monta a chave Fernet como `base64(SHA-256(APPAIFORGE_SECRET_KEY))` e `inference_token` assina com `HMAC-SHA256(APPAIFORGE_SECRET_KEY, ...)`. São nove colunas cifradas em sete tabelas (`sessions`, `external_secrets`, `db_connections`, `system_git_remotes`, `deploy_settings`, `provider_keys` e `systems`, esta com o token do harness da change `authenticate-agent-harness-api`), todas passando por `encrypt_secret`/`decrypt_secret`. O token de inferência é derivado, não armazenado: o portal o recalcula ao provisionar e o broker o recalcula ao validar; o container o recebe numa variável de ambiente fixada na criação.
 
 Restrições:
 

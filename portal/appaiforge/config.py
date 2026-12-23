@@ -68,6 +68,30 @@ class Settings(BaseSettings):
     # Host da rota do portal, repetido nas rotas dos sistemas no modo gateway para /apps/<slug>
     # não ser capturado pela rota "/" do portal (D2). Vazio = rotas sem hostname.
     k8s_route_hostname: str = ""
+    # Política de rede por sistema no driver Kubernetes (change isolate-system-pod-network): cada
+    # Pod de sistema ganha uma NetworkPolicy que nega toda entrada e saída fora do necessário. O
+    # chart preenche os valores abaixo. Desligar apaga as políticas dos sistemas na reconciliação.
+    k8s_network_policy_enabled: bool = True
+    # Pods do portal (namespace e rótulos `chave=valor,...`): entram na app e no harness de cada
+    # sistema e recebem as chamadas dos sidecars. Rótulos vazios = portal fora do cluster, sem
+    # regra para ele.
+    k8s_portal_namespace: str = ""
+    k8s_portal_pod_labels: str = ""
+    # Controlador de entrada (Traefik) que alcança a porta da app. Namespace vazio = qualquer
+    # namespace. `k8s_ingress_cidrs` (CIDRs, separados por vírgula) é para um controlador com
+    # hostNetwork, que chega com o IP do nó e não casa com seletor de Pod.
+    k8s_ingress_namespace: str = ""
+    k8s_ingress_pod_labels: str = "app.kubernetes.io/name=traefik"
+    k8s_ingress_cidrs: str = ""
+    # DNS do cluster, único destino UDP liberado. `k8s_dns_cidrs` é para o NodeLocal DNSCache
+    # (ex.: 169.254.20.10/32), que não é um Pod selecionável.
+    k8s_dns_namespace: str = "kube-system"
+    k8s_dns_pod_labels: str = "k8s-app=kube-dns"
+    k8s_dns_cidrs: str = ""
+    # Faixas negadas na saída TCP dos sistemas (CIDRs, separados por vírgula). O padrão nega o
+    # link-local, onde fica o serviço de metadados das nuvens; acrescente as faixas de Pods e de
+    # Services do cluster se nenhum destino dos sistemas (banco, proxy de pacotes) fica nelas.
+    k8s_egress_except_cidrs: str = "169.254.0.0/16"
 
     # Imagens dos sistemas (os dois drivers). O padrão leva a versão do portal (change
     # version-alignment), então cada release pede as imagens da mesma versão. No Kubernetes,

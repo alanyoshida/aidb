@@ -109,6 +109,36 @@ semeia o admin de demonstração e lê os segredos de um Secret criado fora do H
 {{- fail "portal.installationRole=production exige secrets.existingSecret: crie o Secret fora do Helm (chaves secretKey, dbGateProxyServiceToken, postgresPassword) em vez de usar os valores de dev" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (eq .Values.portal.installationRole "production") (not .Values.networkPolicy.enabled) -}}
+{{- fail "portal.installationRole=production exige networkPolicy.enabled=true: sem ela, o Pod de um sistema alcança os outros sistemas e o Postgres do portal" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Política de rede (change isolate-system-pod-network). Rótulos dos Pods do portal, os mesmos do
+seletor do Deployment, e o namespace do controlador de entrada: o informado, senão o da release
+quando o Traefik é o do subchart, senão vazio (qualquer namespace, pelos rótulos).
+*/}}
+{{- define "appaiforge-portal.portalPodLabels" -}}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: portal
+{{- end -}}
+
+{{- define "appaiforge-portal.ingressControllerNamespace" -}}
+{{- if .Values.networkPolicy.ingressController.namespace -}}
+{{- .Values.networkPolicy.ingressController.namespace -}}
+{{- else if .Values.traefik.enabled -}}
+{{- .Release.Namespace -}}
+{{- end -}}
+{{- end -}}
+
+{{/* dict de rótulos -> "chave=valor,chave=valor", o formato das variáveis APPAIFORGE_K8S_*_POD_LABELS */}}
+{{- define "appaiforge-portal.labelList" -}}
+{{- $items := list -}}
+{{- range $key, $value := . -}}
+{{- $items = append $items (printf "%s=%s" $key $value) -}}
+{{- end -}}
+{{- join "," $items -}}
 {{- end -}}
 
 {{/*

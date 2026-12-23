@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+# Isolamento de rede (change isolate-system-pod-network).
+#
+# Pods de sistema: nega toda entrada e toda saída a qualquer Pod com `appaiforge.managed=true`. A
+# NetworkPolicy que o portal cria para cada sistema (kubernetes_driver.system_network_policy) soma
+# a esta as liberações dele; um Pod de sistema sem a política própria fica sem rede, não aberto.
+# Seleciona por rótulo, e não o namespace inteiro, porque o namespace dos sistemas pode ser o da
+# release, onde também rodam o portal, o Postgres e o Traefik.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "appaiforge-portal.fullname" . }}-systems-default-deny
+  namespace: {{ include "appaiforge-portal.systemsNamespace" . }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      appaiforge.managed: "true"
+  policyTypes: ["Ingress", "Egress"]
+---
+# Postgres do portal: só os Pods do portal (o initContainer das migrações roda no mesmo Pod)
+# chegam à 5432. A saída do Postgres não é restringida.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "appaiforge-portal.postgres.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: portal-postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: portal-postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "appaiforge-portal.portalPodLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}

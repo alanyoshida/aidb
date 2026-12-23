@@ -103,14 +103,29 @@ def _wait_profile_with_mcp(slug: str, alias: str, system_id: str, deadline_s: fl
     raise AssertionError(f"MCP de banco não ficou pronto em {deadline_s}s: {last}")
 
 
-def _assert_opencode_mcp_connected(container, alias: str, deadline_s: float = 60) -> None:
+def _assert_opencode_mcp_connected(container, alias: str, slug: str, deadline_s: float = 60) -> None:
     """O opencode real, sob o supervisor e com o HTTP_PROXY do container, vê o MCP conectado
     (`curl localhost:4096/mcp` da task 7.1)."""
-    script = "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:4096/mcp', timeout=5).read().decode())"
+    # A API do agente exige o token do sistema (change authenticate-agent-harness-api), e o
+    # container não o tem: recebe só o SHA-256 dele (change keep-harness-token-out-of-container).
+    # Um processo criado por exec herda a env do container e não pode encontrar o token nela.
+    from appaiforge.harness_auth import harness_token, token_digest
+
+    token = harness_token(slug)
+    exec_env = container.exec_run(["env"]).output.decode()
+    assert token not in exec_env and "AIDB_HARNESS_TOKEN=" not in exec_env
+    assert f"AIDB_HARNESS_TOKEN_SHA256={token_digest(token)}" in exec_env
+    script = (
+        "import os, urllib.request; "
+        "r = urllib.request.Request('http://127.0.0.1:4096/mcp', "
+        "headers={'Authorization': 'Bearer ' + os.environ['E2E_HARNESS_TOKEN']}); "
+        "print(urllib.request.urlopen(r, timeout=5).read().decode())"
+    )
     deadline = time.time() + deadline_s
     last = None
     while time.time() < deadline:
-        result = container.exec_run(["python3", "-c", script])
+        # só este exec do teste recebe o token, que o teste lê do portal
+        result = container.exec_run(["python3", "-c", script], environment={"E2E_HARNESS_TOKEN": token})
         if result.exit_code == 0:
             status = json.loads(result.output.decode())
             last = status
@@ -152,7 +167,7 @@ def test_agente_cria_insere_e_atualiza_so_pelo_mcp_em_read_write(system, docker_
     container, profile, entry = _wait_profile_with_mcp(system.slug, "logistica", system.id)
 
     assert profile["wait_tcp_ports"] == [entry["mcp_port"]]
-    _assert_opencode_mcp_connected(container, "logistica")
+    _assert_opencode_mcp_connected(container, "logistica", system.slug)
     for port in (entry["agent_port"], entry["app_port"], live_pg["port"]):
         assert port not in profile["connect_tcp_ports"]
 
