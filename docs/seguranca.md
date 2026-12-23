@@ -289,7 +289,7 @@ corrigir isso prende o agente (agora uid 1000) fora dos próprios arquivos. A or
 #    o container antigo ainda roda como root, o bind do host já está acessível
 #    de fora dele via outro container efêmero com a mesma imagem)
 docker run --rm --user root -v /opt/appaiforge/workspaces/<slug>:/workspace \
-  appaiforge/base:1.20.0 chown -R 1000:1000 /workspace
+  appaiforge/base:1.20.1 chown -R 1000:1000 /workspace
 
 # 2. dono do repositório git do sistema (fora do workspace) para o mesmo uid —
 #    o portal passa a rodar o git como o agente depois da troca de modo
@@ -435,7 +435,7 @@ A partir da 1.20.0, a CI assina cada imagem publicada com o cosign, sem chave: a
 imagem saiu do workflow deste repositório. Para conferir:
 
 ```bash
-cosign verify ghcr.io/alanyoshida/appaiforge/portal:1.20.0 \
+cosign verify ghcr.io/alanyoshida/appaiforge/portal:1.20.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/alanyoshida/aidb/\.github/workflows/ci\.yml@refs/'
 ```
