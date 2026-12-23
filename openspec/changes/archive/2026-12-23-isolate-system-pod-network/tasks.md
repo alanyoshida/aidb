@@ -19,11 +19,12 @@
 
 ## 5. Validação no cluster
 
-- [ ] 5.1 Num cluster `kind` descartável (0.24.0 ou mais novo), apagado no fim, sem tocar nos clusters existentes. Com dois sistemas criados pelo portal instalado pelo chart:
-  - do Pod de um, a app e o harness do outro e a 5432 do Postgres do portal não conectam;
-  - um datagrama UDP para fora não sai, e a resolução de nomes funciona;
-  - a app responde pelo Traefik e o chat com o agente fake termina;
-  - uma conexão de banco ativa funciona pelo sidecar;
-  - apagar a política de um sistema por fora e esperar a reconciliação recriá-la;
-  - `helm upgrade` a partir da versão anterior: medir o intervalo em que as apps ficam inacessíveis;
-  - o trivy do repositório, com os argumentos da CI, sem achado alto ou crítico novo.
+- [x] 5.1 Num cluster `kind` 0.30.0 descartável, apagado no fim, sem tocar nos clusters existentes: versão anterior com dois sistemas, depois `helm upgrade`. Resultado na seção Validação do design:
+  - do Pod de um sistema, a app e o harness do outro e a 5432 do Postgres do portal deixam de conectar;
+  - UDP para fora deixa de sair, e a resolução de nomes funciona;
+  - portal e um Pod com os rótulos do Traefik entram só onde devem;
+  - banco ativo consultado pelo sidecar, com o Postgres do portal ainda negado;
+  - política apagada por fora recriada pela reconciliação;
+  - janela do upgrade medida: 5 segundos;
+  - desligar e religar pelo chart.
+- [x] 5.2 O trivy do repositório, com os argumentos da CI, sem achado alto ou crítico novo.

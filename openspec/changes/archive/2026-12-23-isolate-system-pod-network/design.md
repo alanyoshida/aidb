@@ -82,6 +82,7 @@ Política de entrada no Pod do Postgres: só os Pods do portal, na 5432. Necess�
 
 ## Risks / Trade-offs
 
+- **Nó local fora da política** → no `kindnet`, o Pod alcança o próprio nó em qualquer porta. Ver Validação.
 - **CNI que não aplica `NetworkPolicy`** → os objetos são aceitos e nada é filtrado. Documentado, com o teste a fazer no cluster. O `kindnet` aplica a partir do `kind` 0.24.0.
 - **A política é do Pod, não do container** → uma porta liberada para um sidecar também está liberada para a app, que roda sem Landlock: ela chega à 443 de qualquer destino sem passar pela lista de domínios do proxy. Documentado como aberto.
 - **Exfiltração por DNS** → o DNS do cluster resolve qualquer domínio. Documentado como aberto.
@@ -93,6 +94,26 @@ Política de entrada no Pod do Postgres: só os Pods do portal, na 5432. Necess�
 
 `helm upgrade` com os valores padrão. A `Role` nova e as duas políticas do chart entram juntas; o portal novo cria a política de cada sistema na primeira reconciliação. Para voltar atrás: `networkPolicy.enabled=false`.
 
-## Open Questions
+## Validação
 
-- Nada foi aplicado num cluster. Falta validar num `kind` descartável: tarefa 5.1.
+Num cluster `kind` 0.30.0 descartável (Kubernetes 1.34, `kindnet`, um nó), criado e apagado para isto. Instalada a versão anterior com dois sistemas, depois `helm upgrade` para esta.
+
+| Do Pod de um sistema | Antes | Depois |
+|---|---|---|
+| app de outro sistema (IP do Pod e Service) | conecta | negada |
+| harness de outro sistema | conecta | negada |
+| Postgres do portal (IP do Pod e Service) | conecta | negada |
+| TCP para a internet numa porta que o sistema não usa | conecta | negada |
+| consulta DNS por UDP direto a um servidor externo | responde | sem resposta |
+| resolução pelo DNS do cluster | resolve | resolve |
+| portal, e a 443 de um registro de pacotes | conecta | conecta |
+
+- O portal conecta no harness e na app; um Pod com os rótulos do Traefik conecta só na app; um Pod sem eles, em nada. Nenhum dos dois conecta no Postgres do portal.
+- No upgrade, as políticas do chart entraram 5 segundos antes das dos sistemas, e os Pods não foram recriados.
+- Política de um sistema apagada por fora: o Pod fica sem rede nenhuma (D5), e a reconciliação a recria.
+- Banco ativado num sistema: a política ganha a porta dele, a consulta pelo sidecar responde, e o Postgres do portal continua negado (D6).
+- Desligar pelo chart remove as cinco políticas; religar as recria.
+
+**Achado:** no `kindnet`, o Pod alcança o próprio nó em qualquer porta (kube-apiserver, kubelet), inclusive com as faixas do cluster negadas na saída. Registrado em `docs/seguranca.md` como aberto.
+
+**Não coberto:** o caminho Traefik real → app com sessão autenticada (o Traefik real respondeu o redirecionamento do `forwardAuth`; a liberação foi medida com um Pod com os rótulos dele); Traefik com `hostNetwork`; chat pela interface; outros CNIs e cluster de mais de um nó.
