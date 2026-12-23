@@ -2,8 +2,8 @@
 # Atualiza um portal instalado pelo compose de produção (driver Docker) para uma versão nova
 # (change atualizar-compose-por-script).
 #
-#   deploy/upgrade-compose.sh 1.17.1
-#   deploy/upgrade-compose.sh 1.17.1 --dry-run        # só mostra os comandos
+#   deploy/upgrade-compose.sh 1.18.0
+#   deploy/upgrade-compose.sh 1.18.0 --dry-run        # só mostra os comandos
 #
 # Ordem: pré-requisitos, backup do banco, checkout da tag v<versão>, imagens dos sistemas,
 # imagem do portal, migrações, subida e conferência da versão na saúde. Para no primeiro erro e
