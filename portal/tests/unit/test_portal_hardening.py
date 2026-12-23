@@ -96,6 +96,9 @@ def test_cabecalhos_de_seguranca_em_toda_resposta(settings_env):
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "SAMEORIGIN"
     assert headers["referrer-policy"] == "same-origin"
+    policy = dict(d.split(" ", 1) for d in headers["content-security-policy"].split("; "))
+    assert policy["default-src"] == "'self'" and policy["object-src"] == "'none'"
+    assert not any("http" in sources or "*" in sources for sources in policy.values())
     assert "strict-transport-security" not in headers
 
 

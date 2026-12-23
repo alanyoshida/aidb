@@ -122,23 +122,27 @@ def test_modo_ingressroute_gera_os_objetos_de_antes():
     assert [(plural, o["kind"], o["metadata"]["name"]) for plural, o in objs] == [
         ("middlewares", "Middleware", f"{NAME}-auth"),
         ("middlewares", "Middleware", f"{NAME}-strip"),
+        ("middlewares", "Middleware", f"{NAME}-headers"),
         ("ingressroutes", "IngressRoute", NAME),
     ]
-    route = objs[2][1]["spec"]
+    route = objs[3][1]["spec"]
     assert route == {
         "entryPoints": ["web"],
         "routes": [{
             "match": "Path(`/apps/erp`) || PathPrefix(`/apps/erp/`)", "kind": "Rule", "priority": 100,
-            "middlewares": [{"name": f"{NAME}-auth"}, {"name": f"{NAME}-strip"}],
+            "middlewares": [{"name": f"{NAME}-headers"}, {"name": f"{NAME}-auth"}, {"name": f"{NAME}-strip"}],
             "services": [{"name": NAME, "port": 8080}],
         }],
     }
     assert objs[1][1]["spec"] == {"stripPrefix": {"prefixes": ["/apps/erp"]}}
+    assert objs[2][1]["spec"] == {"headers": {
+        "contentTypeNosniff": True, "customFrameOptionsValue": "SAMEORIGIN", "referrerPolicy": "same-origin"}}
 
 
 def test_modo_gateway_gera_auth_e_httproute_com_filtros_em_ordem():
     objs = kd.gateway_route_objects("ns", NAME, "erp", 8080, gateway_name="aidb", gateway_namespace="infra")
-    (p_auth, auth), (p_route, route) = objs
+    (p_auth, auth), (p_headers, headers), (p_route, route) = objs
+    assert (p_headers, headers) == ("middlewares", kd.app_route_objects("ns", NAME, "erp", 8080)[2][1])
     assert (p_auth, auth) == ("middlewares", kd.app_route_objects("ns", NAME, "erp", 8080)[0][1])
     assert p_route == "httproutes" and route["apiVersion"] == "gateway.networking.k8s.io/v1"
     spec = route["spec"]
@@ -147,14 +151,15 @@ def test_modo_gateway_gera_auth_e_httproute_com_filtros_em_ordem():
     (rule,) = spec["rules"]
     assert rule["matches"] == [{"path": {"type": "PathPrefix", "value": "/apps/erp"}}]
     # forwardAuth antes da reescrita: o portal precisa ver o caminho original (spike S1)
-    assert [f["type"] for f in rule["filters"]] == ["ExtensionRef", "URLRewrite"]
-    assert rule["filters"][0]["extensionRef"] == {"group": "traefik.io", "kind": "Middleware", "name": f"{NAME}-auth"}
-    assert rule["filters"][1]["urlRewrite"] == {"path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/"}}
+    assert [f["type"] for f in rule["filters"]] == ["ExtensionRef", "ExtensionRef", "URLRewrite"]
+    assert [f["extensionRef"] for f in rule["filters"][:2]] == [
+        {"group": "traefik.io", "kind": "Middleware", "name": f"{NAME}-{kind}"} for kind in ("headers", "auth")]
+    assert rule["filters"][2]["urlRewrite"] == {"path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/"}}
     assert rule["backendRefs"] == [{"name": NAME, "port": 8080}]
 
 
 def test_modo_gateway_com_hostname_da_rota_do_portal():
-    _, (_, route) = kd.gateway_route_objects("ns", NAME, "erp", 8080, gateway_name="aidb",
+    *_, (_, route) = kd.gateway_route_objects("ns", NAME, "erp", 8080, gateway_name="aidb",
                                              gateway_namespace="infra", hostname="aidb.exemplo.com")
     assert route["spec"]["hostnames"] == ["aidb.exemplo.com"]
 
@@ -163,13 +168,13 @@ def test_modo_gateway_com_hostname_da_rota_do_portal():
 
 def test_upsert_cria_quando_nao_existe():
     custom = _Custom()
-    body = kd.app_route_objects("ns", NAME, "erp", 8080)[2][1]
+    body = kd.app_route_objects("ns", NAME, "erp", 8080)[3][1]
     kd._upsert_custom(custom, "ns", "ingressroutes", NAME, body)
     assert [c[0] for c in custom.calls] == ["get", "create"]
 
 
 def test_upsert_substitui_com_resource_version_sem_apagar():
-    _, route = kd.gateway_route_objects("ns", NAME, "erp", 8080, gateway_name="g", gateway_namespace="n")[1]
+    _, route = kd.gateway_route_objects("ns", NAME, "erp", 8080, gateway_name="g", gateway_namespace="n")[2]
     custom = _Custom({(GATEWAY[0], "httproutes", NAME): {"metadata": {"name": NAME, "resourceVersion": "42"}}})
     kd._upsert_custom(custom, "ns", "httproutes", NAME, route)
     assert custom.calls == [("get", GATEWAY[0], "httproutes", NAME), ("replace", GATEWAY[0], "httproutes", NAME, "42")]
@@ -188,7 +193,8 @@ def test_publish_modo_ingressroute_apaga_o_httproute(settings, monkeypatch):
     custom = _Custom({(GATEWAY[0], "httproutes", NAME): {"metadata": {"name": NAME, "resourceVersion": "9"}}})
     _wire(monkeypatch, custom)
     kd.KubernetesProvisioningDriver().publish(SYSTEM)
-    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("middlewares", f"{NAME}-strip"),
+    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("middlewares", f"{NAME}-headers"),
+                                    ("middlewares", f"{NAME}-strip"),
                                     ("ingressroutes", NAME)}
     assert not [c for c in custom.calls if c[0] == "delete" and c[1] == TRAEFIK[0]]
 
@@ -198,7 +204,8 @@ def test_publish_modo_gateway_migra_da_forma_antiga(settings, monkeypatch):
     custom = _Custom(_old_ingressroute_objects())
     _wire(monkeypatch, custom)
     kd.KubernetesProvisioningDriver().publish(SYSTEM)
-    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("httproutes", NAME)}
+    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("middlewares", f"{NAME}-headers"),
+                                    ("httproutes", NAME)}
     route = custom.objects[(GATEWAY[0], "httproutes", NAME)]
     assert route["spec"]["parentRefs"] == [{"name": "aidb", "namespace": "infra"}]
     assert route["spec"]["hostnames"] == ["aidb.exemplo.com"]
@@ -212,7 +219,8 @@ def test_publish_sem_objetos_do_outro_modo_nao_falha(settings, monkeypatch):
     custom = _Custom()
     _wire(monkeypatch, custom)
     kd.KubernetesProvisioningDriver().publish(SYSTEM)  # deletes do outro modo dão 404 e seguem
-    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("httproutes", NAME)}
+    assert _route_kinds(custom) == {("middlewares", f"{NAME}-auth"), ("middlewares", f"{NAME}-headers"),
+                                    ("httproutes", NAME)}
 
 
 @pytest.mark.parametrize("env", [{}, GATEWAY_ENV])

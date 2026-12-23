@@ -3,8 +3,11 @@
 Registra toda ação de escrita da gestão (criar/editar/remover recursos do
 portal) com autor, ação, recurso, alvo, sistema e data. É separada do gate de
 SQL (`gate_decisions`). Segredos nunca são gravados: chaves de `details` com
-nome sugestivo são descartadas.
+nome sugestivo são descartadas, em qualquer nível, e um valor com cara de segredo
+(senha em URL, chave privada, token de formato conhecido) é mascarado onde estiver.
 """
+
+import re
 
 from sqlalchemy import select
 
@@ -13,6 +16,18 @@ from ..db import session_scope
 from ..models import ManagementAudit
 
 _SECRET_MARKERS = ("senha", "password", "secret", "token", "api_key", "apikey", "chave", "key")
+_MASK = "[removido]"
+# Só formatos inconfundíveis: mascarar por entropia apagaria ids, hashes de commit e digests.
+_SECRET_VALUES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), _MASK),
+    # usuario:senha@ de uma URL ou DSN; o usuário e o host ficam. A senha vai até o último "@"
+    # antes do host, para não sobrar pedaço de uma senha que tenha "@"
+    (re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:)[^\s]*@"), rf"\1{_MASK}@"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), rf"\1 {_MASK}"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[opsur]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}"
+                r"|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}"
+                r"|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)"), _MASK),
+]
 _log = telemetry.get_logger()
 
 
@@ -22,7 +37,20 @@ def _is_secret_key(key: str) -> bool:
 
 
 def _sanitize(details: dict | None) -> dict:
-    return {k: v for k, v in (details or {}).items() if not _is_secret_key(k)}
+    return {k: _clean(v) for k, v in (details or {}).items() if not _is_secret_key(k)}
+
+
+def _clean(value):
+    """O valor sem segredos: desce em dicionários e listas e mascara trechos de texto."""
+    if isinstance(value, str):
+        for pattern, replacement in _SECRET_VALUES:
+            value = pattern.sub(replacement, value)
+        return value
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items() if not _is_secret_key(str(k))}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    return value
 
 
 def record(

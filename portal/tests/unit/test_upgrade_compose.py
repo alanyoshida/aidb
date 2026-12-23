@@ -124,7 +124,7 @@ def test_atualizacao_completa_na_ordem(install):
         rf"^docker tag {REGISTRY}/base:1\.17\.1 appaiforge/base:1\.17\.1$",
         rf"^docker pull {REGISTRY}/claude-code:1\.17\.1$",
         rf"^docker tag {REGISTRY}/claude-code:1\.17\.1 appaiforge/claude-code:1\.17\.1$",
-        r"^docker compose .* build portal$",
+        r"^docker compose .* build portal docker-filter$",
         r"^docker compose .* run --rm --no-deps -w /app/portal portal alembic upgrade head$",
         r"^docker compose .* up -d$",
     ]

@@ -295,6 +295,11 @@ def _connection_env(system_id: str, manifest: list[dict]) -> dict[str, str]:
     return env
 
 
+def _app_denied_ports(manifest: list[dict]) -> str:
+    """Portas de origem `agente` e do MCP de cada conexão, separadas por vírgula."""
+    return ",".join(str(m[key]) for m in manifest for key in ("agent_port", "mcp_port") if key in m)
+
+
 def _external_api_env(system_id: str) -> dict[str, str]:
     from .services.external_secrets import app_env
 
@@ -619,6 +624,9 @@ def provision_system(system: System) -> str:
         # exec do agente (capability agent-sandbox, etapa 2). O modo já está
         # fixado desde a criação do sistema; o supervisor só confia nele.
         "AIDB_EXECUTION_MODE": system.execution_mode.value,
+        # Portas do sidecar de banco que são do agente: o supervisor as nega à app gerada, que só
+        # alcança as de origem `app`.
+        "AIDB_APP_DENIED_PORTS": _app_denied_ports(manifest),
         # API do agente (changes authenticate-agent-harness-api e
         # keep-harness-token-out-of-container): o container recebe só o SHA-256 do token de
         # serviço, que basta ao supervisor para conferir quem o apresenta. O token em si NUNCA

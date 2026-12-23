@@ -114,7 +114,8 @@ def test_sistema_inexistente_ou_inativo(env):
 
 def test_rota_docker_tem_forwardauth_antes_do_strip(env):
     cfg = app_route_config("erp")["http"]
-    assert cfg["routers"]["app-erp"]["middlewares"] == ["app-erp-auth", "app-erp-strip"]
+    assert cfg["routers"]["app-erp"]["middlewares"] == ["app-erp-headers", "app-erp-auth", "app-erp-strip"]
+    assert cfg["middlewares"]["app-erp-headers"]["headers"]["contentTypeNosniff"] is True
     assert cfg["middlewares"]["app-erp-auth"]["forwardAuth"]["address"] == (
         "http://portal:8080/internal/edge/auth/erp"
     )
@@ -125,7 +126,8 @@ def test_rota_kubernetes_equivalente():
 
     objs = dict((o["metadata"]["name"], o) for _, o in app_route_objects("ns", "appaiforge-erp", "erp", 8080))
     route = objs["appaiforge-erp"]["spec"]["routes"][0]
-    assert [m["name"] for m in route["middlewares"]] == ["appaiforge-erp-auth", "appaiforge-erp-strip"]
+    assert [m["name"] for m in route["middlewares"]] == [
+        "appaiforge-erp-headers", "appaiforge-erp-auth", "appaiforge-erp-strip"]
     fa = objs["appaiforge-erp-auth"]["spec"]["forwardAuth"]
     assert fa["address"].endswith("/internal/edge/auth/erp") and fa["authResponseHeaders"] == [IDENTITY_HEADER]
 
