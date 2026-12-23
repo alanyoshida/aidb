@@ -12,18 +12,14 @@ from ..auth import create_user as _create_user
 from ..db import session_scope
 from ..models import (
     AgentRun,
+    Base,
     ChatSession,
-    Checkpoint,
-    GateDecision,
     Group,
     GroupMember,
-    Guideline,
-    ManagementAudit,
     ObservedIdpGroup,
     Session as SessionModel,
     System,
     SystemGroup,
-    TokenUsage,
     User,
     UserType,
 )
@@ -36,6 +32,10 @@ class EmailTaken(Exception):
 
 class NameTaken(Exception):
     pass
+
+
+class OwnAccount(ValueError):
+    """O admin não pode excluir a própria conta: as apps dele não teriam para quem ir."""
 
 
 class ManagedByIdp(PermissionError):
@@ -200,6 +200,17 @@ def update_user_type(email: str, user_type: str, actor: User) -> None:
     )
 
 
+def _detach_history(s, user_id: str) -> None:
+    """Anula toda referência opcional ao usuário, em qualquer tabela.
+
+    Sai das chaves estrangeiras do modelo, e não de uma lista escrita à mão: uma tabela nova que
+    ficasse fora da lista impediria a exclusão. O e-mail gravado no histórico é preservado."""
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if column.nullable and any(fk.column is User.__table__.c.id for fk in column.foreign_keys):
+                s.execute(update(table).where(column == user_id).values({column.name: None}))
+
+
 def delete_user(email: str, actor: User) -> None:
     """Exclui o usuário: transfere sistemas, limpa vínculos/sessões e desacopla o histórico."""
     _require_admin(actor)
@@ -210,19 +221,17 @@ def delete_user(email: str, actor: User) -> None:
         if user is None:
             raise KeyError("usuário não encontrado")
         _reject_breakglass(user)
+        if user.id == actor.id:
+            raise OwnAccount("você não pode excluir a própria conta; peça a outro administrador")
         systems = s.execute(select(System).where(System.owner_id == user.id)).scalars().all()
         transferred = [sys_.id for sys_ in systems]
         for sys_ in systems:
             sys_.owner_id = actor.id
         s.execute(delete(GroupMember).where(GroupMember.user_id == user.id))
         s.execute(delete(SessionModel).where(SessionModel.user_id == user.id))
-        # desacopla o histórico (FK nulável) preservando o e-mail já gravado
-        s.execute(update(AgentRun).where(AgentRun.user_id == user.id).values(user_id=None, chat_session_id=None))
-        s.execute(update(TokenUsage).where(TokenUsage.user_id == user.id).values(user_id=None))
-        s.execute(update(Checkpoint).where(Checkpoint.author_id == user.id).values(author_id=None))
-        s.execute(update(GateDecision).where(GateDecision.author_id == user.id).values(author_id=None))
-        s.execute(update(ManagementAudit).where(ManagementAudit.actor_id == user.id).values(actor_id=None))
-        s.execute(update(Guideline).where(Guideline.updated_by_id == user.id).values(updated_by_id=None))
+        # as conversas do usuário são apagadas; as execuções ficam, sem apontar para elas
+        s.execute(update(AgentRun).where(AgentRun.user_id == user.id).values(chat_session_id=None))
+        _detach_history(s, user.id)
         s.execute(delete(ChatSession).where(ChatSession.user_id == user.id))
         s.delete(user)
     audit.record(

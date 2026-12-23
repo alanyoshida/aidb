@@ -120,3 +120,28 @@ def test_logout_apaga_sessao_e_cookie(client):
     assert r.status_code == 302 and r.headers["location"] == "/login"
     assert f'{auth.COOKIE_NAME}=""' in r.headers["set-cookie"] or "Max-Age=0" in r.headers["set-cookie"]
     assert auth.resolve_principal(token) is None
+
+
+# --- Conta em branco (change conta-em-branco-e-exclusao-de-usuario) ---
+
+@pytest.mark.parametrize(("email", "password"), [("", ""), ("  ", "pw"), ("vazia@t.local", "")])
+def test_login_em_branco_recusado_mesmo_com_conta_antiga(client, email, password):
+    from appaiforge.db import session_scope
+    from appaiforge.models import User
+    from appaiforge.security import hash_password
+
+    with session_scope() as s:
+        s.add(User(email=email.strip(), password_hash=hash_password(password), type=UserType.admin))
+    r = client.post("/auth/local", json={"email": email, "password": password})
+    assert r.status_code == 401 and r.json()["error"] == "credenciais"
+    assert auth.COOKIE_NAME not in r.cookies
+
+
+def test_create_admin_recusa_campos_em_branco(clean_db, capsys):
+    from appaiforge import cli
+    from appaiforge.services import directory
+
+    assert cli.main(["create-admin", "--email", " ", "--password", "pw"]) == 1
+    assert cli.main(["create-admin", "--email", "adm@t.local", "--password", ""]) == 1
+    assert "informe" in capsys.readouterr().err
+    assert directory.list_users() == []

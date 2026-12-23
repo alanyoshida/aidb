@@ -12,6 +12,10 @@ O portal autentica em **um** de dois modos, escolhido por `APPAIFORGE_AUTH_MODE`
 O modo é **gravado na base no primeiro boot**. Subir depois com outro modo faz o portal recusar o
 boot com uma mensagem explicando a divergência — trocar o modo de uma instalação não é suportado.
 
+No modo `local`, criar um usuário exige e-mail e senha, na tela e no `appaiforge create-admin`, e o
+login em branco é sempre recusado. Excluir um usuário transfere as apps dele para quem exclui e mantém
+o histórico; ninguém exclui a própria conta.
+
 ## Modo OIDC
 
 Variáveis (todas com prefixo `APPAIFORGE_`):

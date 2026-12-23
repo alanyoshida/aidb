@@ -149,3 +149,77 @@ def test_breakglass_nao_e_alteravel(admin):
         s.get(User, bg.id).break_glass = True
     with pytest.raises(directory.ProtectedUser):
         directory.set_db_manager(bg.email, True, admin)
+
+
+# --- Exclusão com histórico e conta em branco (change conta-em-branco-e-exclusao-de-usuario) ---
+
+def test_delete_user_desvincula_todas_as_tabelas(admin):
+    """Quem implantou, liberou domínio ou decidiu um pedido do gate também pode ser excluído."""
+    from datetime import timedelta
+
+    from appaiforge.models import AllowedDomain, Deployment, GateRequest, utcnow
+
+    owner = auth.create_user("implantou@adm.local", "pw", UserType.editor.value)
+    system = create_system(owner, "Implantada", "adm-dep")
+    with session_scope() as s:
+        dep = Deployment(system_id=system.id, tag="v1", trigger="manual", actor_id=owner.id, status="succeeded")
+        domain = AllowedDomain(system_id=system.id, domain="exemplo.local", author_id=owner.id)
+        request = GateRequest(system_id=system.id, origin="app", sql="DELETE FROM t", status="aprovada",
+                              author_id=owner.id, author_email=owner.email, expires_at=utcnow() + timedelta(minutes=5))
+        s.add_all([dep, domain, request])
+        s.flush()
+        ids = dep.id, domain.id, request.id
+    audit.record(actor_id=owner.id, actor_email=owner.email, action="deploy.run", resource_type="deployment",
+                 resource_id=ids[0], system_id=system.id, details={"tag": "v1"})
+
+    directory.delete_user(owner.email, admin)
+
+    assert "implantou@adm.local" not in _user_types()
+    with session_scope() as s:
+        assert s.get(Deployment, ids[0]).actor_id is None
+        assert s.get(AllowedDomain, ids[1]).author_id is None
+        kept = s.get(GateRequest, ids[2])
+        assert kept.author_id is None and kept.author_email == "implantou@adm.local"
+    # a autoria da implantação continua na auditoria
+    assert audit.list_global(action="deploy.run")[0]["actor_email"] == "implantou@adm.local"
+
+
+def test_delete_user_cobre_toda_referencia_obrigatoria():
+    """Uma tabela nova com referência obrigatória a usuários precisa ser tratada na exclusão;
+    as opcionais são desvinculadas sozinhas."""
+    from appaiforge.models import Base
+
+    required = {
+        f"{table.name}.{column.name}"
+        for table in Base.metadata.sorted_tables for column in table.columns
+        if not column.nullable and any(fk.column.table.name == "users" for fk in column.foreign_keys)
+    }
+    assert required == {"group_members.user_id", "sessions.user_id", "chat_sessions.user_id", "systems.owner_id"}
+
+
+def test_admin_nao_exclui_a_propria_conta(admin):
+    system = create_system(admin, "Minha", "adm-self")
+    with pytest.raises(ValueError):
+        directory.delete_user(admin.email, admin)
+    assert admin.email in _user_types()
+    assert get_system(system.id).owner_id == admin.id
+
+
+@pytest.mark.parametrize(("email", "password"), [
+    ("", ""), ("   ", "pw"), ("novo@adm.local", ""), ("novo@adm.local", "   "), (None, None),
+])
+def test_nao_cria_conta_em_branco(admin, email, password):
+    with pytest.raises(ValueError):
+        directory.create_user_as_admin(email, password, "editor", admin)
+    assert set(_user_types()) == {admin.email}
+    assert not audit.list_global(action="user.create")
+
+
+def test_admin_exclui_conta_em_branco_antiga(admin):
+    from appaiforge.models import User
+    from appaiforge.security import hash_password
+
+    with session_scope() as s:
+        s.add(User(email="", password_hash=hash_password(""), type=UserType.editor))
+    directory.delete_user("", admin)
+    assert set(_user_types()) == {admin.email}

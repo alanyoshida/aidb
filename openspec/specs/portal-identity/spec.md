@@ -7,7 +7,7 @@ Controla quem entra no portal e o que cada usuário pode fazer: autenticação l
 ## Requirements
 
 ### Requirement: Autenticação por e-mail e senha
-No modo `local`, o portal SHALL autenticar usuários com e-mail e senha locais, com senhas armazenadas apenas em forma de hash. No modo `oidc`, a autenticação dos usuários SHALL ser feita pelo IdP conforme a capability `oidc-authentication`, e e-mail e senha locais valem apenas para o admin break-glass.
+No modo `local`, o portal SHALL autenticar usuários com e-mail e senha locais, com senhas armazenadas apenas em forma de hash. No modo `oidc`, a autenticação dos usuários SHALL ser feita pelo IdP conforme a capability `oidc-authentication`, e e-mail e senha locais valem apenas para o admin break-glass. Nos dois modos, o login local SHALL recusar e-mail ou senha em branco, mesmo que exista uma conta cadastrada assim.
 
 #### Scenario: Login com credenciais válidas
 - **WHEN** no modo `local` um usuário ativo informa e-mail e senha corretos
@@ -20,6 +20,11 @@ No modo `local`, o portal SHALL autenticar usuários com e-mail e senha locais, 
 #### Scenario: Página de login no modo OIDC
 - **WHEN** no modo `oidc` um usuário não autenticado acessa o portal
 - **THEN** o portal oferece a entrada pelo IdP e não exibe formulário de e-mail e senha
+
+#### Scenario: Login em branco
+- **GIVEN** uma conta antiga cadastrada com e-mail e senha vazios
+- **WHEN** alguém envia o formulário de login em branco
+- **THEN** o portal recusa com a mesma mensagem genérica e não inicia sessão
 
 ### Requirement: Sessão autenticada e logout
 O portal SHALL manter a sessão do usuário autenticado até o logout ou expiração.
@@ -52,7 +57,7 @@ O portal SHALL atribuir a cada usuário exatamente um tipo global — `admin`, `
 - **THEN** ele tem o tipo `editor` no portal, sem ação do admin
 
 ### Requirement: Administração de usuários pelo admin
-No modo `local`, o portal SHALL restringir a gestão de usuários (criar, editar tipo, desativar) a administradores. No modo `oidc`, o portal SHALL NOT oferecer criação de usuários, edição de tipo nem desativação — essas decisões pertencem ao IdP — e a lista de usuários SHALL ser somente leitura.
+No modo `local`, o portal SHALL restringir a gestão de usuários (criar, editar tipo, desativar) a administradores, e criar um usuário SHALL exigir e-mail e senha preenchidos, na tela e na linha de comando. No modo `oidc`, o portal SHALL NOT oferecer criação de usuários, edição de tipo nem desativação — essas decisões pertencem ao IdP — e a lista de usuários SHALL ser somente leitura.
 
 #### Scenario: Admin cria usuário com tipo
 - **WHEN** no modo `local` um admin cria um usuário informando e-mail, senha inicial e tipo
@@ -65,6 +70,10 @@ No modo `local`, o portal SHALL restringir a gestão de usuários (criar, editar
 #### Scenario: Gestão de usuários indisponível no modo OIDC
 - **WHEN** no modo `oidc` um admin abre a administração de usuários
 - **THEN** vê os usuários que já entraram, com tipo e último login, sem ações de criar, alterar tipo ou desativar
+
+#### Scenario: Criação com campo em branco
+- **WHEN** no modo `local` um admin tenta criar um usuário sem e-mail ou sem senha, ou com só espaços
+- **THEN** o portal recusa, diz o que falta e nenhum usuário é criado
 
 ### Requirement: Grupos concedem acesso a sistemas
 O portal SHALL permitir que administradores criem grupos e vinculem grupos a sistemas, de modo que membros de um grupo vinculado podem acessar os sistemas do grupo conforme seu tipo global. No modo `local`, a pertença a grupos é definida pelo admin no portal; no modo `oidc`, a pertença vem do claim de grupos do token, casando pelo nome exato do grupo cadastrado, conforme a capability `oidc-authentication`.
@@ -86,19 +95,23 @@ O portal SHALL permitir que administradores criem grupos e vinculem grupos a sis
 - **THEN** o portal sugere nomes de grupos já vistos em tokens que ainda não estão cadastrados e aceita também um nome nunca visto, avisando que nenhum usuário com esse grupo entrou ainda
 
 ### Requirement: Exclusão de usuário pelo admin
-No modo `local`, o portal SHALL permitir que o admin exclua um usuário após confirmação, removendo seus vínculos de grupo e transferindo a posse dos sistemas dele conforme a capability system-management. No modo `oidc`, a exclusão de usuários pelo portal SHALL NOT estar disponível.
+No modo `local`, o portal SHALL permitir que o admin exclua um usuário após confirmação, removendo seus vínculos de grupo e transferindo a posse dos sistemas dele conforme a capability system-management. O histórico do usuário SHALL NOT impedir a exclusão, seja qual for a ação registrada. O portal SHALL recusar que o admin exclua a própria conta. No modo `oidc`, a exclusão de usuários pelo portal SHALL NOT estar disponível.
 
 #### Scenario: Admin exclui usuário
 - **WHEN** no modo `local` um admin confirma a exclusão de um usuário
 - **THEN** o usuário é removido, seus vínculos de grupo são apagados e a posse de seus sistemas é transferida
 
 #### Scenario: Histórico permanece após a exclusão
-- **WHEN** um admin exclui um usuário que possui histórico (execuções, uso de tokens, checkpoints e decisões do gate)
-- **THEN** o histórico permanece, atribuído ao e-mail do usuário excluído, sem depender da referência à tabela de usuários
+- **WHEN** um admin exclui um usuário que possui histórico (execuções, uso de tokens, checkpoints, decisões e pedidos do gate, implantações e domínios liberados)
+- **THEN** o usuário é excluído e o histórico permanece, sem depender da referência à tabela de usuários, com o e-mail do usuário excluído nos registros que guardam autoria e na auditoria
 
 #### Scenario: Exclusão indisponível no modo OIDC
 - **WHEN** no modo `oidc` um admin consulta um usuário
 - **THEN** não há ação de exclusão disponível
+
+#### Scenario: Admin tenta excluir a própria conta
+- **WHEN** no modo `local` um admin confirma a exclusão da própria conta
+- **THEN** o portal recusa com o motivo, e a conta e a posse de seus sistemas não mudam
 
 ### Requirement: Gestão de grupos pelo admin
 O portal SHALL permitir que o admin renomeie e exclua grupos e desvincule sistemas de um grupo, nos dois modos. Remover membros de um grupo SHALL estar disponível apenas no modo `local`; no modo `oidc` a lista de membros não é gerenciada pelo portal. Excluir um grupo remove seus vínculos sem excluir sistemas ou usuários. No modo `oidc`, renomear um grupo SHALL exibir aviso de que o novo nome precisa coincidir com o nome do grupo no IdP.

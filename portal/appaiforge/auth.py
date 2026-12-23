@@ -120,6 +120,7 @@ def authenticate(email: str, password: str) -> str:
     Levanta LoginRejected com motivo único para e-mail inexistente, senha
     errada ou conta desativada (não revelar qual campo falhou). No modo oidc,
     só o admin break-glass tem credencial local (spec oidc-authentication).
+    E-mail ou senha em branco nunca entram, mesmo que exista uma conta antiga assim.
     """
     from .auth_mode import is_oidc
 
@@ -127,7 +128,8 @@ def authenticate(email: str, password: str) -> str:
     with session_scope() as s:
         user = s.execute(select(User).where(User.email == normalized_email)).scalar_one_or_none()
         ok = (
-            user is not None
+            bool(normalized_email and password)
+            and user is not None
             and user.active
             and user.password_hash
             and verify_password(password, user.password_hash)
@@ -245,9 +247,16 @@ def logout(token: str | None) -> None:
 
 
 def create_user(email: str, password: str, user_type: str) -> User:
+    """Cria um usuário com credencial local. E-mail e senha são obrigatórios: uma conta em branco
+    deixaria entrar quem enviasse o formulário de login vazio."""
+    normalized_email = (email or "").strip().lower()
+    if not normalized_email:
+        raise ValueError("informe o e-mail")
+    if not (password or "").strip():
+        raise ValueError("informe a senha")
     with session_scope() as s:
         user = User(
-            email=email.strip().lower(),
+            email=normalized_email,
             password_hash=hash_password(password),
             type=UserType(user_type),
         )
