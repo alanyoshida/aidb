@@ -94,8 +94,8 @@ A app valida o header em toda requisição (helper `appaiforge/app_template/iden
 guidelines) e não guarda sessão própria — logout ou perda de acesso no portal valem na requisição
 seguinte. O token do IdP nunca chega à app.
 
-Apps geradas antes desta mudança só conhecem o handoff antigo `?t=`: continuam funcionando pelo botão
-**Abrir app** (`/entry/<slug>`), mas o link direto só funciona depois de regenerá-las.
+O botão **Abrir app** (`/entry/<slug>`) confere o acesso e redireciona para `/apps/<slug>/` sem token na
+URL. Apps geradas antes desta mudança, que só conhecem o handoff antigo `?t=`, precisam ser regeneradas.
 
 ## E2E com Keycloak local
 

@@ -3,8 +3,8 @@
 * Status: aceito
 * Data: 2026-11-16
 * Decidida em: change `add-oidc-sso`
-* Substitui: [ADR 0006](0006-identidade-injetada-por-token-hmac.md) (handoff `?t=` mantido só como
-  compatibilidade para apps antigas)
+* Substitui: [ADR 0006](0006-identidade-injetada-por-token-hmac.md) (handoff `?t=` removido da entrada das apps;
+  apps antigas precisam ser regeneradas)
 * Emenda: [ADR 0014](0014-rbac-com-tipos-globais-de-usuario.md) (autenticação deixa de ser só local;
   no modo OIDC tipo global e grupos vêm do IdP)
 
@@ -57,7 +57,7 @@ após o handoff `?t=`, então logout ou perda de acesso no portal não a alcanç
 - O portal fora do ar derruba o acesso a todas as apps (fail-closed, desejado para autorização), e
   cada requisição de app custa uma consulta ao portal.
 - Revogação no IdP leva até 5 min; logout e desvínculo no portal valem na requisição seguinte.
-- O handoff `?t=` continua emitido por `/entry/{slug}` só para apps geradas antes desta decisão;
-  remover quando não houver mais apps antigas.
+- O handoff `?t=` deixou de ser emitido por `/entry/{slug}`: o token na URL ficava em logs e no
+  histórico. Apps geradas antes desta decisão precisam ser regeneradas.
 - O cookie de sessão do portal ainda chega ao servidor das apps (mesma origem); isolá-lo (subdomínio
   ou remoção no edge) fica para decisão futura.
