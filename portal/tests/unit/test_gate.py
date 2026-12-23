@@ -264,3 +264,13 @@ def test_statement_liberada_nao_avisa_o_chat_como_recusa(gate_system):
         assert [e.kind for e in buffer.snapshot()] == []  # liberada não é recusa
     finally:
         get_queue().buffers.pop(run_id, None)
+
+
+def test_record_shadow_decision_reclassifica_no_dialeto_informado(gate_system):
+    """Pentest A-05: a auditoria do gateway do BigQuery chega com o dialeto dele."""
+    sql = "DELETE FROM `p.d.clientes` WHERE true"
+    assert gate.record_shadow_decision(gate_system.id, sql, origin="app", dialect="bigquery") is gate.GateClass.CONFIRMABLE
+    assert gate.record_shadow_decision(gate_system.id, "SELECT * FROM `p.d.t`", origin="app",
+                                       dialect="bigquery") is gate.GateClass.NORMAL
+    assert gate.record_shadow_decision(gate_system.id, "API REST do BigQuery: DELETE /bigquery/v2/projects/p/datasets/d",
+                                       origin="app", enforced=True, dialect="bigquery") is gate.GateClass.BLOCKED

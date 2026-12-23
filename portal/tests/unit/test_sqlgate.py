@@ -478,3 +478,52 @@ def test_merge_e_insert_overwrite():
 def test_leitura_pura_continua_leitura(sql):
     assert sqlgate.is_read_only(sql) == (True, "")
     assert _cls(sql) is Normal
+
+
+# ---------- dialeto do BigQuery (pentest A-05) ----------
+
+def _bq(sql: str):
+    return type(sqlgate.classify(sql, "bigquery"))
+
+
+@pytest.mark.parametrize("sql, expected", [
+    ("SELECT * FROM `p.d.t` WHERE id = 1", Normal),
+    ("SELECT * EXCEPT(a) FROM `p.d.t`", Normal),
+    ("SELECT a FROM `p.d.t` AS t, UNNEST(t.itens) AS a", Normal),
+    ("INSERT INTO `p.d.t` (a) VALUES (1)", Normal),
+    ("UPDATE `p.d.t` SET a = 1 WHERE id = 2", Normal),
+    ("DELETE FROM `p.d.t` WHERE id = 3", Normal),
+    ("DELETE FROM `p.d.t` WHERE true", Confirmable),
+    ("UPDATE `p.d.t` SET a = 1 WHERE true", Confirmable),
+    ("MERGE `p.d.t` T USING `p.d.s` S ON T.id = S.id WHEN MATCHED THEN DELETE", Confirmable),
+    ("DROP TABLE `p.d.t`", Blocked),
+    ("TRUNCATE TABLE `p.d.t`", Blocked),
+    ("CREATE OR REPLACE TABLE `p.d.t` AS SELECT 1", Blocked),
+    ("ALTER TABLE `p.d.t` ADD COLUMN b STRING", Blocked),
+    ("SELECT 1; DROP TABLE `p.d.t`", Blocked),
+    ("EXPORT DATA OPTIONS(uri='gs://b/x-*.csv', format='CSV') AS SELECT 1", Blocked),
+    ("LOAD DATA INTO `p.d.t` FROM FILES(format='CSV', uris=['gs://b/x'])", Blocked),
+    ("SELECT * FROM EXTERNAL_QUERY('conexao', 'DROP TABLE x')", Blocked),
+    ("EXECUTE IMMEDIATE 'DROP TABLE `p.d.t`'", Blocked),
+    ("CALL `p.d.proc`()", Blocked),
+])
+def test_classificacao_no_dialeto_do_bigquery(sql, expected):
+    assert _bq(sql) is expected
+
+
+def test_dialeto_padrao_continua_recusando_crases():
+    assert _cls("SELECT * FROM `p.d.t`") is Blocked
+
+
+def test_dialeto_desconhecido_cai_no_padrao():
+    assert type(sqlgate.classify("SELECT * FROM `p.d.t`", "oracle")) is Blocked
+    assert type(sqlgate.classify("SELECT 1", "oracle")) is Normal
+
+
+def test_funcoes_auxiliares_seguem_o_dialeto():
+    assert sqlgate.is_read_only("SELECT * FROM `p.d.t`", "bigquery")[0]
+    assert not sqlgate.is_read_only("EXPORT DATA OPTIONS(uri='gs://b/x') AS SELECT 1", "bigquery")[0]
+    assert sqlgate.is_write("INSERT INTO `p.d.t` (a) VALUES (1)", "bigquery")
+    assert not sqlgate.is_write("SELECT * FROM `p.d.t`", "bigquery")
+    assert sqlgate.is_additive_ddl("CREATE TABLE `p.d.n` (a INT64)", "bigquery")
+    assert not sqlgate.is_additive_ddl("CREATE OR REPLACE TABLE `p.d.n` (a INT64)", "bigquery")

@@ -139,6 +139,7 @@ def create_app() -> FastAPI:
             system_id, sql, origin=origin, connection_name=payload.get("connection_name", ""),
             enforced=bool(payload.get("enforced", False)),
             released=bool(payload.get("released", False)) and origin == "agente",
+            dialect=str(payload.get("dialect") or "postgres"),
         )
         return JSONResponse({"classification": gate_class.value})
 

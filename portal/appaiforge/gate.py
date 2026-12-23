@@ -22,9 +22,9 @@ class GateClass(str, enum.Enum):
     BLOCKED = "bloqueada"
 
 
-def classify_sql(sql: str) -> tuple[GateClass, str]:
+def classify_sql(sql: str, dialect: str = "postgres") -> tuple[GateClass, str]:
     """(classe, motivo) — motivo preenchido para confirmável/bloqueada."""
-    result = sqlgate.classify(sql)
+    result = sqlgate.classify(sql, dialect)
     if isinstance(result, sqlgate.Blocked):
         return GateClass.BLOCKED, result.reason
     if isinstance(result, sqlgate.Confirmable):
@@ -160,7 +160,7 @@ def _active_run_id(system_id: str, s) -> str | None:
 
 def record_shadow_decision(
     system_id: str, sql: str, *, origin: str, connection_name: str = "", enforced: bool = False,
-    released: bool = False,
+    released: bool = False, dialect: str = "postgres",
 ) -> GateClass:
     """Audita uma statement que o proxy classificou, sem pendência humana
     (task 6.1; `enforced` fecha uma lacuna achada no roteiro de teste
@@ -178,7 +178,7 @@ def record_shadow_decision(
     `released=True` (change add-db-manager-role, D8): em enforce, a statement destrutiva passou
     porque a conexão está em `schema_admin` no listener do agente — decision vira "liberada",
     para o histórico mostrar toda DDL executada."""
-    gate_class, reason = classify_sql(sql)
+    gate_class, reason = classify_sql(sql, dialect)
     with session_scope() as s:
         run_id = _active_run_id(system_id, s) if origin == "agente" else None
     decision = "liberada" if released else ("bloqueada" if enforced else "sombra")

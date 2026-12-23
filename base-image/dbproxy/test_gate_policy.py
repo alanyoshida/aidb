@@ -74,3 +74,15 @@ def test_modo_ausente_vale_read_write():
     ctx = GateContext(system_id="s", origin="agente")
     assert decide(ctx, "CREATE TABLE x (id int)", "enforce").action == "release"
     assert decide(ctx, "DROP TABLE x", "enforce").action == "refuse"
+
+
+def test_dialeto_do_contexto_vale_na_decisao():
+    from gate_policy import decide
+    from portal_gate import GateContext
+
+    bq = GateContext(system_id="s", origin="app", dialect="bigquery")
+    pg = GateContext(system_id="s", origin="app")
+    sql = "SELECT * FROM `p.d.t` WHERE id = 1"
+    assert decide(bq, sql, "enforce").action == "pass"
+    assert decide(pg, sql, "enforce").action == "refuse"  # crase não é do dialeto padrão
+    assert decide(bq, "DROP TABLE `p.d.t`", "enforce").action == "refuse"

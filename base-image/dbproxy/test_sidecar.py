@@ -47,9 +47,11 @@ def test_bigquery_ganha_so_o_gateway_da_app(monkeypatch):
     """change bigquery-credential-out-of-app, task 1.3: um gateway na `app_port`, nenhum listener de
     agente — o agente só fala com o BigQuery pelo MCP."""
     served = []
+    gates = []
 
     async def fake_serve(host, port, gateway):
         served.append((host, port, gateway.name, gateway.project, gateway._token_source is None))
+        gates.append((gateway._gate_ctx, gateway._gate_mode))
 
     monkeypatch.setattr(sidecar.bq_gateway, "serve", fake_serve)
     connections = [{"name": "dw", "kind": "bigquery", "dsn": "bigquery://proj/ds", "mcp_port": 15450,
@@ -62,6 +64,11 @@ def test_bigquery_ganha_so_o_gateway_da_app(monkeypatch):
 
     _run(go())
     assert served == [("127.0.0.1", 15401, "dw", "proj", True)]
+    # o gate vale no gateway: contexto da app, dialeto do BigQuery, modo vindo do sidecar
+    ctx, mode = gates[0]
+    assert (ctx.system_id, ctx.origin, ctx.connection_name, ctx.dialect, ctx.mode) == (
+        "sys-1", "app", "dw", "bigquery", "read_only")
+    assert ctx.allow_destructive is False and mode == "shadow"
 
 
 def test_build_tasks_sem_conexoes_devolve_lista_vazia():

@@ -280,3 +280,128 @@ def test_serve_atende_por_socket_real():
     resp = _run(go())
     assert resp.status_code == 200
     assert seen[0].headers["authorization"] == "Bearer tok-1"
+
+
+# ---------- gate no gateway (pentest A-05): SQL no dialeto do BigQuery e API REST ----------
+
+_BASE = f"/bigquery/v2/projects/{PROJECT}"
+
+
+def _gated(handler, mode, monkeypatch):
+    audited = []
+
+    async def fake_audit(ctx, sql, **kwargs):
+        audited.append((sql, bool(kwargs.get("enforced")), ctx.dialect, ctx.origin))
+
+    monkeypatch.setattr(bq_gateway.portal_gate, "audit_shadow", fake_audit)
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ctx = bq_gateway.portal_gate.GateContext(system_id="sys-1", origin="app", connection_name="vendas",
+                                             dialect="bigquery")
+    gw = bq_gateway.Gateway(PROJECT, None, upstream="https://bq.upstream", client=upstream, name="vendas",
+                            gate_ctx=ctx, gate_mode=mode)
+    return gw, audited
+
+
+def _send(gw, method, path, body=None, headers=None):
+    async def go():
+        async with _app_client(gw) as c:
+            return await c.request(method, path, content=body, headers=headers or {})
+
+    return _run(go())
+
+
+def _job(config: dict) -> bytes:
+    return json.dumps({"configuration": config}).encode()
+
+
+_REFUSED = [
+    ("POST", "/queries", json.dumps({"query": "DROP TABLE `meu-proj.vendas.pedidos`"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "DELETE FROM `meu-proj.vendas.pedidos` WHERE true"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "SELECT 1; TRUNCATE TABLE `meu-proj.vendas.pedidos`"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "EXPORT DATA OPTIONS(uri='gs://b/x-*.csv', format='CSV') AS SELECT 1"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "LOAD DATA INTO `meu-proj.vendas.t` FROM FILES(format='CSV', uris=['gs://b/x'])"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "SELECT * FROM EXTERNAL_QUERY('c', 'DROP TABLE x')"}).encode()),
+    ("POST", "/queries", b"isto nao e json"),
+    ("POST", "/queries", b"{}"),
+    ("POST", "/jobs", _job({"query": {"query": "DROP TABLE `meu-proj.vendas.pedidos`"}})),
+    ("POST", "/jobs", _job({"load": {"sourceUris": ["gs://b/x"]}})),
+    ("POST", "/jobs", _job({"copy": {"sourceTable": {}}})),
+    ("POST", "/jobs", _job({"extract": {"destinationUris": ["gs://b/x"]}})),
+    ("POST", "/jobs", _job({"query": {"query": "SELECT 1", "destinationTable": {"tableId": "pedidos"},
+                                      "writeDisposition": "WRITE_TRUNCATE"}})),
+    ("POST", "/jobs", _job({})),
+    ("DELETE", "/datasets/vendas/tables/pedidos", None),
+    ("DELETE", "/datasets/vendas?deleteContents=true", None),
+    ("PATCH", "/datasets/vendas/tables/pedidos", b'{"expirationTime": "1"}'),
+    ("PUT", "/datasets/vendas/tables/pedidos", b"{}"),
+    ("POST", "/datasets/vendas/tables", b'{"tableReference": {}}'),
+    ("POST", "/datasets", b"{}"),
+    ("POST", "/datasets/vendas/tables/pedidos:setIamPolicy", b"{}"),
+]
+
+
+@pytest.mark.parametrize("method,suffix,body", _REFUSED)
+def test_gate_em_enforce_recusa_sem_chegar_ao_google(method, suffix, body, monkeypatch):
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "enforce", monkeypatch)
+    resp = _send(gw, method, _BASE + suffix, body)
+    assert resp.status_code == 403
+    assert resp.json()["error"]["status"] == "PERMISSION_DENIED" and "AIDB" in resp.json()["error"]["message"]
+    assert seen == []
+    assert len(audited) == 1 and audited[0][1:] == (True, "bigquery", "app")
+
+
+def test_upload_em_enforce_e_recusado(monkeypatch):
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "enforce", monkeypatch)
+    resp = _send(gw, "POST", f"/upload/bigquery/v2/projects/{PROJECT}/jobs?uploadType=multipart", b"--x--")
+    assert resp.status_code == 403 and seen == [] and audited[0][1] is True
+
+
+_PASSES = [
+    ("POST", "/queries", json.dumps({"query": "SELECT * FROM `meu-proj.vendas.pedidos` WHERE id = 1"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "UPDATE `meu-proj.vendas.pedidos` SET pago = true WHERE id = 7"}).encode()),
+    ("POST", "/queries", json.dumps({"query": "INSERT INTO `meu-proj.vendas.pedidos` (id) VALUES (1)"}).encode()),
+    ("POST", "/jobs", _job({"query": {"query": "SELECT a FROM `meu-proj.vendas.t`, UNNEST(itens) AS a"}})),
+    ("POST", "/datasets/vendas/tables/pedidos/insertAll", b'{"rows": []}'),
+    ("POST", "/jobs/job-1/cancel", b""),
+    ("POST", "/datasets/vendas/tables/pedidos:getIamPolicy", b"{}"),
+    ("DELETE", "/jobs/job-1", None),
+    ("GET", "/datasets/vendas/tables", None),
+    ("GET", "/queries/job-1?pageToken=abc", None),
+]
+
+
+@pytest.mark.parametrize("method,suffix,body", _PASSES)
+def test_gate_em_enforce_deixa_passar_o_que_e_normal(method, suffix, body, monkeypatch):
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "enforce", monkeypatch)
+    resp = _send(gw, method, _BASE + suffix, body)
+    assert resp.status_code == 200 and len(seen) == 1
+    assert audited == []
+
+
+@pytest.mark.parametrize("method,suffix,body", [_REFUSED[0], _REFUSED[9], _REFUSED[14]])
+def test_gate_em_sombra_repassa_e_audita(method, suffix, body, monkeypatch):
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "shadow", monkeypatch)
+    resp = _send(gw, method, _BASE + suffix, body)
+    assert resp.status_code == 200 and len(seen) == 1
+    assert len(audited) == 1 and audited[0][1] is False
+
+
+def test_gate_le_corpo_comprimido(monkeypatch):
+    import gzip
+
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "enforce", monkeypatch)
+    body = gzip.compress(json.dumps({"query": "DROP TABLE `meu-proj.vendas.pedidos`"}).encode())
+    resp = _send(gw, "POST", _BASE + "/queries", body, {"Content-Encoding": "gzip"})
+    assert resp.status_code == 403 and seen == []
+
+
+def test_sql_auditado_e_o_da_consulta(monkeypatch):
+    seen, handler = _recorder()
+    gw, audited = _gated(handler, "enforce", monkeypatch)
+    _send(gw, "POST", _BASE + "/queries", json.dumps({"query": "DROP TABLE `meu-proj.vendas.pedidos`"}).encode())
+    assert audited[0][0] == "DROP TABLE `meu-proj.vendas.pedidos`"
