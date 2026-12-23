@@ -36,11 +36,11 @@ def register() -> None:
             else:
                 kind = ui.radio({KIND_AGENT: "Com agente (chat e geração)", KIND_DEPLOY_ONLY: "Só implantação"},
                                 value=KIND_AGENT).props("data-testid=system-kind")
-            provider_ids = [p["id"] for p in catalog.list_providers()] or ["glm"]
-            provider = ui.select(provider_ids, value="glm", label="Provedor de LLM").classes("w-full").props("data-testid=system-provider")
-            if production:
-                provider.set_visibility(False)
-            else:
+            # o editor cria com o provedor padrão do portal; escolher é do admin
+            provider = None
+            if user.is_admin and not production:
+                provider_ids = [p["id"] for p in catalog.list_providers()] or ["glm"]
+                provider = ui.select(provider_ids, value="glm", label="Provedor de LLM").classes("w-full").props("data-testid=system-provider")
                 provider.bind_visibility_from(kind, "value", backward=lambda v: v == KIND_AGENT)
             feedback = ui.label("").classes("text-sm")
 
@@ -48,7 +48,7 @@ def register() -> None:
                 try:
                     chosen = KIND_DEPLOY_ONLY if production else kind.value
                     system = create_system(user, name.value, slug.value,
-                                           provider.value if chosen == KIND_AGENT else None, kind=chosen)
+                                           provider.value if provider and chosen == KIND_AGENT else None, kind=chosen)
                 except SlugTaken:
                     feedback.classes("text-red-600 text-sm").set_text(f"slug '{slug.value}' já existe")
                     return

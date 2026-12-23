@@ -1,73 +1,83 @@
 # system-navigation Specification
 
 ## Purpose
-Define a navegação dentro de um sistema: uma barra lateral retrátil com as seções do sistema, para que se chegue a qualquer seção de qualquer largura de tela sem abas fora de vista.
+Define a tela de uma app: a conversa como conteúdo principal, o painel "Sua app" com bancos, publicação e versões, e os ajustes técnicos, que só o administrador vê, alcançáveis em qualquer largura de tela.
 
 ## Requirements
 
-### Requirement: Navegação por barra lateral
-A tela de um sistema SHALL exibir à esquerda uma barra lateral com uma entrada por seção a que o usuário tem acesso, cada uma com ícone e nome, e SHALL destacar a seção aberta. Para um sistema com agente as seções são Chat, Editor, Conexões, Domínios, Checkpoints, Repositório, Configurações e Auditoria; para um sistema só implantação, as que ele já oferece. Usuários sem permissão de gerenciar o sistema SHALL continuar sem acesso às seções, como hoje.
+### Requirement: Cabeçalho do sistema
+A tela do sistema SHALL apresentar, acima do conteúdo, as migalhas de navegação, o nome, o endereço e o estado do sistema e as ações principais numa faixa só. O provedor e o modelo de LLM SHALL aparecer no cabeçalho só para admins.
 
-#### Scenario: Abrir uma seção
-- **WHEN** o dono clica em "Conexões" na barra lateral
-- **THEN** o conteúdo de Conexões é exibido e a entrada "Conexões" aparece destacada
+#### Scenario: Cabeçalho em todas as seções
+- **WHEN** o admin troca de seção pelos ajustes técnicos
+- **THEN** o cabeçalho do sistema permanece e só o conteúdo muda
 
-#### Scenario: Sistema só implantação
-- **WHEN** o dono abre um sistema só implantação
-- **THEN** a barra lateral mostra apenas as seções desse tipo de sistema
+#### Scenario: Cabeçalho do dono
+- **WHEN** o dono que não é admin abre a app
+- **THEN** o cabeçalho mostra nome, endereço, estado e "Abrir app", sem provedor nem modelo
+
+### Requirement: Conversa em foco na tela da app
+Para o dono e para admins, a tela de uma app com agente SHALL mostrar a conversa como conteúdo principal e, ao lado, o painel "Sua app" com os bancos e APIs externas autorizados, a publicação e as versões. A tela SHALL NOT ter barra lateral. Quem não gerencia a app SHALL continuar a ver só o cabeçalho e "Abrir app".
+
+#### Scenario: Editor abre a própria app
+- **WHEN** o dono abre a tela da app em uma tela larga
+- **THEN** vê a conversa e o painel com bancos, publicação e versões, sem trocar de seção
+
+#### Scenario: App só implantação
+- **WHEN** o dono abre uma app só implantação
+- **THEN** o conteúdo principal são as versões do repositório e o histórico de implantações, e o painel mostra os bancos e APIs externas
 
 #### Scenario: Usuário sem permissão de gerenciar
-- **WHEN** um usuário com acesso ao sistema só por grupo abre a tela do sistema
-- **THEN** a barra lateral e as seções de gestão não são exibidas, como antes
+- **WHEN** um usuário com acesso à app só por grupo abre a tela dela
+- **THEN** a conversa, o painel e os ajustes técnicos não são exibidos
 
-### Requirement: Recolher e expandir pelo hambúrguer
-A barra superior da tela do sistema SHALL ter um botão hambúrguer que recolhe e expande a barra lateral. Recolhida em tela larga, a barra lateral SHALL mostrar só os ícones, com o nome da seção numa dica ao passar o mouse ou focar, e o conteúdo SHALL ocupar o espaço liberado. O botão e as entradas SHALL ser operáveis pelo teclado e ter nomes acessíveis.
+### Requirement: Nome e capa pelo cabeçalho
+O cabeçalho da app SHALL oferecer ao dono e a admins um botão ao lado do nome que abre a edição do nome e da capa.
 
-#### Scenario: Recolher a barra
-- **WHEN** o usuário clica no hambúrguer com a barra expandida
-- **THEN** a barra mostra só os ícones e o conteúdo se alarga
+#### Scenario: Mudar o nome
+- **WHEN** o dono aciona o botão ao lado do nome, muda o nome e salva
+- **THEN** o cabeçalho passa a mostrar o novo nome sem recarregar a página
 
-#### Scenario: Expandir a barra
-- **WHEN** o usuário clica no hambúrguer com a barra recolhida
-- **THEN** a barra volta a mostrar ícone e nome de cada seção
+### Requirement: Lista de conversas em gaveta
+A lista de conversas da app SHALL abrir pelo botão "Conversas" em qualquer largura de tela, sobre o conteúdo, e SHALL fechar ao escolher uma conversa, ao tocar fora dela ou com Esc. O título da conversa aberta SHALL ficar sempre visível.
 
-#### Scenario: Dica no modo recolhido
-- **WHEN** a barra está recolhida e o usuário passa o mouse ou foca um ícone
-- **THEN** o nome da seção é exibido
+#### Scenario: Trocar de conversa
+- **WHEN** o usuário aciona "Conversas" e escolhe outra conversa
+- **THEN** a gaveta fecha e a conversa escolhida é exibida com seu título
 
-#### Scenario: Uso pelo teclado
-- **WHEN** o usuário foca o hambúrguer e aciona com Enter ou Espaço
-- **THEN** a barra recolhe ou expande, como pelo clique
+### Requirement: Painel Sua app em telas estreitas
+Em telas estreitas, o painel "Sua app" SHALL começar fechado e abrir sobre a conversa pelo botão "Sua app", que SHALL ser operável pelo teclado e ter nome acessível. Nenhuma ação do painel SHALL ficar inalcançável.
 
-### Requirement: Estado lembrado e seção na URL
-O portal SHALL lembrar, para o navegador do usuário, se a barra lateral estava recolhida ou expandida, e SHALL refletir a seção aberta na URL, de modo que recarregar a página, inclusive pela troca de tema, reabra a mesma seção.
+#### Scenario: Abrir o painel no celular
+- **WHEN** o dono, numa tela estreita, aciona "Sua app"
+- **THEN** o painel abre sobre a conversa com bancos, publicação e versões, e pode ser fechado
 
-#### Scenario: Estado recolhido lembrado
-- **WHEN** o usuário recolhe a barra e abre outro sistema, ou recarrega a página
-- **THEN** a barra continua recolhida
+### Requirement: Ajustes técnicos para o admin
+Para admins, e só para eles, a tela da app SHALL ter o botão "Ajustes técnicos", que abre a lista: Git e branches, Modelo de LLM, Rede e domínios, Código, Auditoria, e Arquivar e excluir. Escolher uma entrada SHALL exibir a seção no lugar da conversa, com uma ação para voltar a ela. Numa app só implantação, a lista SHALL trazer só as entradas que se aplicam.
+
+#### Scenario: Admin abre uma seção técnica
+- **WHEN** o admin aciona "Ajustes técnicos" e escolhe "Git e branches"
+- **THEN** a configuração de Git ocupa o lugar da conversa, e "Voltar à conversa" a traz de volta
+
+#### Scenario: Dono sem o botão
+- **WHEN** o dono que não é admin abre a app
+- **THEN** o botão "Ajustes técnicos" não existe na tela
+
+#### Scenario: App só implantação
+- **WHEN** o admin abre os ajustes técnicos de uma app só implantação
+- **THEN** a lista não mostra "Modelo de LLM" e a entrada de Git inclui a implantação automática e o webhook
+
+### Requirement: Seção na URL
+O portal SHALL refletir na URL a seção técnica aberta e a conversa ativa, de modo que recarregar a página, inclusive pela troca de tema, reabra o mesmo lugar.
 
 #### Scenario: Recarregar mantém a seção
-- **WHEN** o usuário está em "Auditoria" e recarrega a página
+- **WHEN** o admin está em "Auditoria", nos ajustes técnicos, e recarrega a página
 - **THEN** a seção "Auditoria" é aberta de novo
 
 #### Scenario: Seção inexistente na URL
 - **WHEN** a URL pede uma seção que não existe ou à qual o usuário não tem acesso
-- **THEN** o portal abre a seção inicial (Chat, ou a primeira do sistema só implantação)
+- **THEN** o portal abre a conversa, ou as versões numa app só implantação
 
-### Requirement: Barra lateral em telas estreitas
-Em telas estreitas, a barra lateral SHALL começar fechada e, aberta pelo hambúrguer, SHALL aparecer sobre o conteúdo e fechar ao escolher uma seção ou ao tocar fora dela, sem deixar seção inalcançável.
-
-#### Scenario: Abrir no celular
-- **WHEN** o usuário numa tela estreita toca no hambúrguer
-- **THEN** a barra lateral abre sobre o conteúdo com todas as seções
-
-#### Scenario: Escolher uma seção no celular
-- **WHEN** o usuário numa tela estreita toca numa seção da barra aberta
-- **THEN** a barra fecha e a seção escolhida é exibida
-
-### Requirement: Cabeçalho do sistema
-A tela do sistema SHALL apresentar, acima do conteúdo da seção, as migalhas de navegação, o nome, o endereço e o estado do sistema e as ações principais numa faixa só, e o conteúdo das seções SHALL ter largura máxima e espaçamento consistentes entre as seções.
-
-#### Scenario: Cabeçalho em todas as seções
-- **WHEN** o usuário troca de seção pela barra lateral
-- **THEN** o cabeçalho do sistema permanece e só o conteúdo da seção muda
+#### Scenario: Link antigo para o Repositório
+- **WHEN** o dono que não é admin abre um link salvo da antiga aba Repositório
+- **THEN** o portal abre a conversa, sem erro

@@ -9,6 +9,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 
 from appaiforge import auth, checkpoints
 from appaiforge.git_backend import DockerGitBackend
+from tests.conftest import admin_user
 
 scenarios("features/workspace_repository.feature")
 
@@ -62,7 +63,7 @@ def _legacy_git(*args: str) -> str:
 def sistema_com_checkpoint(ws_env, clean_db):
     _new_system(f"wsr-{os.urandom(3).hex()}")
     _write("app/main.py", "print('v1')\n")
-    _ctx["cp"] = checkpoints.record_checkpoint(_ctx["system"], None, "primeiro")
+    _ctx["cp"] = checkpoints.record_checkpoint(_ctx["system"], None, "primeiro", admin_user())
     assert _ctx["cp"] is not None
 
 
@@ -97,7 +98,7 @@ def agente_planta(what):
 @when("um novo checkpoint é criado")
 def novo_checkpoint():
     _write("app/main.py", "print('v2')\n")
-    _ctx["cp2"] = checkpoints.record_checkpoint(_ctx["system"], None, "segundo")
+    _ctx["cp2"] = checkpoints.record_checkpoint(_ctx["system"], None, "segundo", admin_user())
 
 
 @then("o repositório de checkpoints não está em nenhum caminho do workspace")
@@ -127,7 +128,7 @@ def nada_executou():
 @when("o dono restaura esse checkpoint depois de o agente apagar o arquivo")
 def restaura_apos_apagar():
     os.remove(os.path.join(_ctx["ws"], "app/main.py"))
-    checkpoints.rollback(_ctx["system"], _ctx["cp"].git_sha)
+    checkpoints.rollback(_ctx["system"], _ctx["cp"].git_sha, admin_user())
 
 
 @then("o arquivo restaurado pode ser alterado pelo agente")
@@ -169,7 +170,7 @@ def agente_adultera_ref():
 
 @when("o dono restaura o primeiro checkpoint registrado")
 def restaura_primeiro():
-    checkpoints.rollback(_ctx["system"], _ctx["shas"][0])
+    checkpoints.rollback(_ctx["system"], _ctx["shas"][0], admin_user())
 
 
 @then("o workspace volta ao estado daquele checkpoint")
@@ -193,7 +194,7 @@ def exclui():
     from appaiforge.provisioning import delete_system
 
     _ctx["git_dir"] = DockerGitBackend().git_dir(_ctx["system"])
-    delete_system(_ctx["system"])
+    delete_system(_ctx["system"], admin_user())
 
 
 @then("o repositório git do sistema deixa de existir")
@@ -205,7 +206,7 @@ def repo_removido():
 def arquiva():
     from appaiforge.provisioning import archive_system
 
-    archive_system(_ctx["system"])
+    archive_system(_ctx["system"], admin_user())
 
 
 @then("o repositório git do sistema é preservado")

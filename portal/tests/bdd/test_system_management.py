@@ -4,6 +4,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 
 from appaiforge import auth
 from appaiforge.services.systems import SlugTaken, create_system, get_system, set_provider
+from tests.conftest import admin_user
 
 scenarios("features/system_management.feature")
 
@@ -55,7 +56,7 @@ def provedor_padrao(provider):
 
 @when(parsers.parse('ele altera o provedor do sistema para "{provider}"'))
 def altera_provedor(provider):
-    set_provider(_ctx["erp"].id, provider, f"{provider}-model-x")
+    set_provider(_ctx["erp"].id, provider, f"{provider}-model-x", actor=admin_user())
 
 
 @then(parsers.parse('o sistema passa a usar o provedor "{provider}"'))

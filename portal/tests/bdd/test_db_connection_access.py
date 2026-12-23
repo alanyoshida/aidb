@@ -1,4 +1,4 @@
-"""Feature BDD: db-connection-access — autorização, ativação com alias, teto e revogação.
+"""Feature BDD: db-connection-access — autorização com alias e modo, ativação e revogação.
 
 Cada cenário deriva de um `#### Scenario` da spec; convenção D13/ADR 0016."""
 
@@ -42,14 +42,24 @@ def _grant_id(name: str, slug: str) -> str:
     return next(c["grant_id"] for c in connections.list_system_connections(system.id) if c["name"] == name)
 
 
-@when(parsers.parse('o DB Manager autoriza "{name}" para o sistema "{slug}"'))
-def autoriza(name, slug):
-    connections.grant_connection(_ctx["conn"][name], _ctx["systems"][slug].id, actor=_ctx["dba"])
+@when(parsers.parse('o DB Manager autoriza "{name}" para o sistema "{slug}" com alias "{alias}" e modo "{mode}"'))
+def autoriza(name, slug, alias, mode):
+    connections.grant_connection(_ctx["conn"][name], _ctx["systems"][slug].id, alias, mode, actor=_ctx["dba"])
 
 
-@when(parsers.parse('o dono ativa "{name}" no sistema "{slug}" com alias "{alias}" e modo "{mode}"'))
-def ativa(name, slug, alias, mode):
-    connections.activate(_ctx["systems"][slug], _grant_id(name, slug), alias, mode, actor=_ctx["owner"])
+@when(parsers.parse('o dono liga "{name}" no sistema "{slug}"'))
+def liga(name, slug):
+    connections.activate(_ctx["systems"][slug], _grant_id(name, slug), actor=_ctx["owner"])
+
+
+@when(parsers.parse('o dono desliga "{name}" no sistema "{slug}"'))
+def desliga(name, slug):
+    connections.deactivate(_ctx["systems"][slug], _grant_id(name, slug), actor=_ctx["owner"])
+
+
+@when(parsers.parse('o DB Manager muda o modo de "{name}" no sistema "{slug}" para "{mode}"'))
+def muda_modo(name, slug, mode):
+    connections.set_mode(_grant_id(name, slug), mode, actor=_ctx["dba"])
 
 
 @when(parsers.parse('o DB Manager revoga "{name}" do sistema "{slug}"'))
@@ -74,13 +84,25 @@ def recebe(slug, alias, mode):
     assert (active.alias, active.mode) == (alias, mode)
 
 
-@then(parsers.parse('ativar "{name}" no sistema "{slug}" em "{mode}" é recusado por estar acima do teto'))
-def acima_do_teto(name, slug, mode):
-    with pytest.raises(connections.InvalidMode, match="teto"):
-        connections.activate(_ctx["systems"][slug], _grant_id(name, slug), "vendas", mode, actor=_ctx["owner"])
+@then(parsers.parse('mudar o modo de "{name}" no sistema "{slug}" em nome do dono é recusado'))
+def dono_nao_muda_modo(name, slug):
+    with pytest.raises(PermissionError):
+        connections.set_mode(_grant_id(name, slug), "schema_admin", actor=_ctx["owner"])
 
 
-@then(parsers.parse('a aba de conexões do sistema "{slug}" mostra que "{alias}" foi revogada'))
+@then(parsers.parse('autorizar outra conexão com o alias "{alias}" para o sistema "{slug}" é recusado'))
+def alias_em_uso(alias, slug):
+    with session_scope() as s:
+        conn = DbConnection(name="outra", kind="postgres", host="db", port=5432, database="outra",
+                            username="app", password_encrypted="x")
+        s.add(conn)
+        s.flush()
+        conn_id = conn.id
+    with pytest.raises(connections.AliasTaken):
+        connections.grant_connection(conn_id, _ctx["systems"][slug].id, alias, actor=_ctx["dba"])
+
+
+@then(parsers.parse('o painel de bancos do sistema "{slug}" mostra que "{alias}" foi revogada'))
 def aviso_revogada(slug, alias):
     [notice] = connections.list_notices(_ctx["systems"][slug].id)
     assert notice["kind"] == "revoked" and notice["alias"] == alias

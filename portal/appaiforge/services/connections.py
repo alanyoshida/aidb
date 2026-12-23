@@ -2,8 +2,8 @@
 
 Desde a change add-db-manager-role (ADR 0036) as conexões formam um catálogo único, gerido por
 quem tem a capacidade de DB Manager (ou por um admin). Uma conexão chega a um sistema por uma
-autorização (`DbConnectionGrant`), com teto de modo de acesso, e só é entregue ao agente e à app
-depois que quem gerencia o sistema a ativa, escolhendo alias e modo.
+autorização (`DbConnectionGrant`), em que quem gere o catálogo define o alias e o modo de acesso
+(ADR 0038), e só é entregue ao agente e à app depois que quem gerencia o sistema a liga.
 
 Senhas são cifradas em repouso (ADR 0007), nunca retornadas pela interface
 e nunca registradas em logs. O teste de conectividade é obrigatório antes de
@@ -30,7 +30,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..rbac import can_manage_catalog, can_manage_system
+from ..rbac import manages_catalog, manages_system
 from ..security import decrypt_secret, encrypt_secret
 from . import audit
 
@@ -62,7 +62,7 @@ class AliasTaken(Exception):
 
 
 class InvalidMode(ValueError):
-    """Modo desconhecido, acima do teto ou que não se aplica ao tipo da conexão."""
+    """Modo desconhecido ou que não se aplica ao tipo da conexão."""
 
 
 class NeedsConfirmation(Exception):
@@ -224,12 +224,18 @@ def _actor_fields(actor: User | None) -> dict:
 
 
 def _require_catalog(actor: User | None) -> None:
-    if actor is not None and not can_manage_catalog(actor):
+    if actor is not None and not manages_catalog(actor):
+        raise PermissionError("operação restrita a DB Managers e administradores")
+
+
+def _require_granter(actor: User | None) -> None:
+    """Autorizar mexe no que um sistema recebe: sem saber quem pede, é recusado."""
+    if not manages_catalog(actor):
         raise PermissionError("operação restrita a DB Managers e administradores")
 
 
 def _require_system_manager(actor: User | None, system: System) -> None:
-    if actor is not None and not can_manage_system(actor, system):
+    if not manages_system(actor, system):
         raise PermissionError("permissão insuficiente para gerenciar conexões deste sistema")
 
 
@@ -266,14 +272,8 @@ def _owner_view(g: DbConnectionGrant, c: DbConnection) -> dict:
         "description": c.description,
         "kind": c.kind,
         **_status_fields(c),
-        "max_mode": g.max_mode,
-        "modes": [m for m in modes_for(c.kind) if _MODE_RANK[m] <= _MODE_RANK[g.max_mode]],
         "active": g.active,
-        "alias": g.alias if g.active else None,
-        # O alias anterior volta como sugestão; um vindo da migração fora do formato (o nome
-        # antigo, ex. `Estoque legado`) vira um aceito com a mesma variável de ambiente.
-        "suggested_alias": (g.alias if g.alias and _ALIAS_RE.match(g.alias)
-                            else suggest_alias(g.alias or c.name)),
+        "alias": g.alias,
         "mode": g.mode,
         "schema_admin_since": g.schema_admin_since.isoformat() if g.active and g.schema_admin_since else None,
     }
@@ -462,6 +462,18 @@ def list_systems_for_grant() -> list[dict]:
         return [{"id": sys_.id, "slug": sys_.slug, "name": sys_.name, "owner_email": email} for sys_, email in rows]
 
 
+def _repeated_alias_ids(s, system_ids: list[str]) -> set[str]:
+    """Autorizações cujo alias gera a mesma variável de outra do mesmo sistema (só as anteriores ao
+    alias na autorização podem estar assim)."""
+    seen: dict[tuple[str, str], list[str]] = {}
+    for gid, sid, key in s.execute(
+        select(DbConnectionGrant.id, DbConnectionGrant.system_id, DbConnectionGrant.alias_key)
+        .where(DbConnectionGrant.system_id.in_(system_ids), DbConnectionGrant.alias_key.is_not(None))
+    ):
+        seen.setdefault((sid, key), []).append(gid)
+    return {gid for ids in seen.values() if len(ids) > 1 for gid in ids}
+
+
 def list_grants(connection_id: str) -> list[dict]:
     """Autorizações de uma conexão, para a página do catálogo."""
     with session_scope() as s:
@@ -472,11 +484,12 @@ def list_grants(connection_id: str) -> list[dict]:
             .where(DbConnectionGrant.connection_id == connection_id)
             .order_by(System.slug)
         ).all()
+        repeated = _repeated_alias_ids(s, [g.system_id for g, _, _ in rows])
         return [
             {
                 "grant_id": g.id, "system_id": sys_.id, "slug": sys_.slug, "system_name": sys_.name,
-                "owner_email": email, "max_mode": g.max_mode, "active": g.active,
-                "alias": g.alias if g.active else None, "mode": g.mode,
+                "owner_email": email, "active": g.active, "alias": g.alias, "mode": g.mode,
+                "repeated_alias": g.id in repeated,
                 "schema_admin_since": g.schema_admin_since.isoformat() if g.active and g.schema_admin_since else None,
                 "granted_by_email": g.granted_by_email,
             }
@@ -494,8 +507,8 @@ def _other_systems(s, connection_id: str, system_id: str) -> list[dict]:
     return [{"system_id": sid, "slug": slug, "name": name} for sid, slug, name in rows]
 
 
-def _confirm_schema_admin(s, connection_id: str, system_id: str, max_mode: str, confirmed: bool) -> None:
-    if max_mode != "schema_admin" or confirmed:
+def _confirm_schema_admin(s, connection_id: str, system_id: str, mode: str, confirmed: bool) -> None:
+    if mode != "schema_admin" or confirmed:
         return
     others = _other_systems(s, connection_id, system_id)
     if others:
@@ -505,18 +518,51 @@ def _confirm_schema_admin(s, connection_id: str, system_id: str, max_mode: str, 
         )
 
 
+def _alias_in_use(s, system_id: str, key: str, *, exclude: str | None = None, only_active: bool = False) -> bool:
+    q = select(DbConnectionGrant.id).where(
+        DbConnectionGrant.system_id == system_id, DbConnectionGrant.alias_key == key,
+    )
+    if exclude is not None:
+        q = q.where(DbConnectionGrant.id != exclude)
+    if only_active:
+        q = q.where(DbConnectionGrant.active.is_(True))
+    return s.execute(q.limit(1)).first() is not None
+
+
+def _free_alias(s, system_id: str, alias: str, exclude: str | None = None) -> str:
+    """Alias validado e livre no sistema; levanta `InvalidAlias` ou `AliasTaken`."""
+    clean = _validate_alias(alias)
+    if _alias_in_use(s, system_id, env_key(clean), exclude=exclude):
+        raise AliasTaken(f"outra conexão deste sistema já usa o alias '{clean}' (ou gera a mesma variável)")
+    return clean
+
+
+def suggest_alias_for(connection_id: str, system_id: str) -> str:
+    """Alias sugerido ao autorizar a conexão para o sistema, com sufixo se o nome já estiver em uso."""
+    with session_scope() as s:
+        conn = s.get(DbConnection, connection_id)
+        if conn is None:
+            raise NotFound("conexão não encontrada no catálogo")
+        base = alias = suggest_alias(conn.name)
+        n = 2
+        while _alias_in_use(s, system_id, env_key(alias)):
+            alias = f"{base[:115]}-{n}"
+            n += 1
+        return alias
+
+
 def grant_connection(
-    connection_id: str, system_id: str, max_mode: str = "read_write", actor: User | None = None,
+    connection_id: str, system_id: str, alias: str, mode: str = "read_write", actor: User | None = None,
     confirmed: bool = False,
 ) -> dict:
-    """Autoriza a conexão para o sistema com o teto dado. A conexão nasce inativa."""
-    _require_catalog(actor)
+    """Autoriza a conexão para o sistema com alias e modo. A conexão nasce desligada."""
+    _require_granter(actor)
     with session_scope() as s:
         conn = s.get(DbConnection, connection_id)
         system = s.get(System, system_id)
         if conn is None or system is None:
             raise NotFound("conexão ou sistema não encontrado")
-        _check_mode(max_mode, conn.kind)
+        _check_mode(mode, conn.kind)
         exists = s.execute(
             select(DbConnectionGrant.id).where(
                 DbConnectionGrant.connection_id == connection_id, DbConnectionGrant.system_id == system_id
@@ -524,20 +570,20 @@ def grant_connection(
         ).scalar_one_or_none()
         if exists is not None:
             raise GrantExists(f"a conexão já está autorizada para o sistema {system.slug}")
-        _confirm_schema_admin(s, connection_id, system_id, max_mode, confirmed)
+        clean = _free_alias(s, system_id, alias)
+        _confirm_schema_admin(s, connection_id, system_id, mode, confirmed)
         grant = DbConnectionGrant(
-            connection_id=connection_id, system_id=system_id, max_mode=max_mode, active=False,
-            mode=max_mode if max_mode != "schema_admin" else "read_write",
-            granted_by_email=actor.email if actor else None,
+            connection_id=connection_id, system_id=system_id, active=False, alias=clean,
+            alias_key=env_key(clean), mode=mode, max_mode=mode, granted_by_email=actor.email,
         )
         s.add(grant)
         s.flush()
         grant_id, conn_name = grant.id, conn.name
     audit.record(
         **_actor_fields(actor), action="conn.grant", resource_type="connection", resource_id=connection_id,
-        system_id=system_id, details={"name": conn_name, "max_mode": max_mode},
+        system_id=system_id, details={"name": conn_name, "alias": clean, "mode": mode},
     )
-    return {"grant_id": grant_id}
+    return {"grant_id": grant_id, "alias": clean}
 
 
 def _notice(s, system_id: str, kind: str, connection_name: str, alias: str | None, detail: str,
@@ -551,7 +597,7 @@ def _notice(s, system_id: str, kind: str, connection_name: str, alias: str | Non
 def revoke_grant(grant_id: str, actor: User | None = None) -> dict:
     """Revoga na hora. Se estava ativa, o sistema é reprovisionado e o dono recebe um aviso.
     Devolve `{"rotate_key": bool}` (BigQuery que estava ativo)."""
-    _require_catalog(actor)
+    _require_granter(actor)
     with session_scope() as s:
         grant = s.get(DbConnectionGrant, grant_id)
         if grant is None:
@@ -572,36 +618,55 @@ def revoke_grant(grant_id: str, actor: User | None = None) -> dict:
     return {"rotate_key": kind == "bigquery" and was_active}
 
 
-def set_ceiling(grant_id: str, max_mode: str, actor: User | None = None, confirmed: bool = False) -> dict:
-    """Altera o teto. Abaixo do modo vigente, o modo cai junto na hora (spec "Rebaixamento de
-    teto com efeito imediato"); elevar não muda o modo vigente."""
-    _require_catalog(actor)
+def set_alias(grant_id: str, alias: str, actor: User | None = None) -> str:
+    """Muda o alias de uma autorização desligada: ligada, a app já usa a variável com esse nome."""
+    _require_granter(actor)
+    with session_scope() as s:
+        grant = s.get(DbConnectionGrant, grant_id)
+        if grant is None:
+            raise NotFound("autorização não encontrada")
+        if grant.active:
+            raise InvalidAlias("o alias não muda enquanto a conexão estiver ligada no sistema")
+        clean, old = _free_alias(s, grant.system_id, alias, exclude=grant_id), grant.alias
+        if clean == old:
+            return clean
+        grant.alias, grant.alias_key = clean, env_key(clean)
+        system_id, conn = grant.system_id, s.get(DbConnection, grant.connection_id)
+        conn_id, conn_name = conn.id, conn.name
+    audit.record(
+        **_actor_fields(actor), action="conn.alias", resource_type="connection", resource_id=conn_id,
+        system_id=system_id, details={"name": conn_name, "old": old, "new": clean},
+    )
+    return clean
+
+
+def set_mode(grant_id: str, mode: str, actor: User | None = None, confirmed: bool = False) -> dict:
+    """Muda o modo da autorização. Com a conexão ligada vale na hora para o agente e a app, sem
+    depender do dono, que recebe um aviso quando o acesso diminui. Devolve `{"applied": bool}`."""
+    _require_granter(actor)
     with session_scope() as s:
         grant = s.get(DbConnectionGrant, grant_id)
         if grant is None:
             raise NotFound("autorização não encontrada")
         conn = s.get(DbConnection, grant.connection_id)
-        _check_mode(max_mode, conn.kind)
-        _confirm_schema_admin(s, grant.connection_id, grant.system_id, max_mode, confirmed)
-        old_ceiling, old_mode = grant.max_mode, grant.mode
-        grant.max_mode = max_mode
-        lowered = _MODE_RANK[grant.mode] > _MODE_RANK[max_mode]
-        if lowered:
-            grant.mode = max_mode
-            if grant.mode != "schema_admin":
-                grant.schema_admin_since = None
-        effective = lowered and grant.active
-        if effective:
-            _notice(s, grant.system_id, "ceiling_lowered", conn.name, grant.alias,
-                    f"o modo de acesso caiu de {MODE_LABELS[old_mode]} para {MODE_LABELS[max_mode]}", actor)
-        system_id, conn_id, conn_name = grant.system_id, conn.id, conn.name
+        _check_mode(mode, conn.kind)
+        old = grant.mode
+        if old == mode:
+            return {"applied": False}
+        _confirm_schema_admin(s, grant.connection_id, grant.system_id, mode, confirmed)
+        _apply_mode(grant, mode)
+        active = grant.active
+        if active and _MODE_RANK[mode] < _MODE_RANK[old]:
+            _notice(s, grant.system_id, "mode_lowered", conn.name, grant.alias,
+                    f"o modo de acesso caiu de {MODE_LABELS[old]} para {MODE_LABELS[mode]}", actor)
+        system_id, alias, conn_id, conn_name = grant.system_id, grant.alias, conn.id, conn.name
     audit.record(
-        **_actor_fields(actor), action="conn.ceiling", resource_type="connection", resource_id=conn_id,
-        system_id=system_id, details={"name": conn_name, "old": old_ceiling, "new": max_mode},
+        **_actor_fields(actor), action="conn.mode", resource_type="connection", resource_id=conn_id,
+        system_id=system_id, details={"name": conn_name, "alias": alias, "old": old, "new": mode},
     )
-    if effective:
+    if active:
         _refresh_systems([system_id])
-    return {"mode_lowered": effective}
+    return {"applied": active}
 
 
 # --- Ativação (quem gerencia o sistema) -----------------------------------------------------
@@ -625,42 +690,37 @@ def _load_grant(s, system: System, grant_id: str) -> tuple[DbConnectionGrant, Db
     return grant, s.get(DbConnection, grant.connection_id)
 
 
-def _apply_mode(grant: DbConnectionGrant, conn: DbConnection, mode: str) -> None:
-    _check_mode(mode, conn.kind)
-    if _MODE_RANK[mode] > _MODE_RANK[grant.max_mode]:
-        raise InvalidMode(f"o modo {mode} está acima do teto da autorização ({grant.max_mode})")
-    if mode == "schema_admin" and grant.schema_admin_since is None:
-        grant.schema_admin_since = utcnow()
-    elif mode != "schema_admin":
+def _apply_mode(grant: DbConnectionGrant, mode: str) -> None:
+    """Grava o modo; `schema_admin_since` marca desde quando a DDL está em vigor, então só existe
+    com a conexão ligada."""
+    grant.mode = grant.max_mode = mode
+    if mode != "schema_admin" or not grant.active:
         grant.schema_admin_since = None
-    grant.mode = mode
+    elif grant.schema_admin_since is None:
+        grant.schema_admin_since = utcnow()
 
 
-def activate(system: System, grant_id: str, alias: str, mode: str, actor: User | None = None) -> dict:
+def activate(system: System, grant_id: str, actor: User | None = None) -> dict:
+    """Liga a conexão com o alias e o modo da autorização."""
     _require_system_manager(actor, system)
-    clean = _validate_alias(alias)
-    key = env_key(clean)
     with session_scope() as s:
         grant, conn = _load_grant(s, system, grant_id)
+        alias, mode, conn_id = grant.alias, grant.mode, conn.id
         if grant.active:
-            raise InvalidAlias("a conexão já está ativa; o alias não muda enquanto ela estiver ativa")
-        clash = s.execute(
-            select(DbConnectionGrant.id).where(
-                DbConnectionGrant.system_id == system.id, DbConnectionGrant.active.is_(True),
-                DbConnectionGrant.alias_key == key, DbConnectionGrant.id != grant_id,
+            return {"alias": alias, "mode": mode}
+        if _alias_in_use(s, system.id, grant.alias_key, exclude=grant_id, only_active=True):
+            raise AliasTaken(
+                f"outro banco ligado nesta app já usa o alias '{alias}'; "
+                "fale com quem gere os bancos de dados para mudar um dos dois"
             )
-        ).scalar_one_or_none()
-        if clash is not None:
-            raise AliasTaken(f"outra conexão ativa já usa o alias '{clean}' (ou gera a mesma variável)")
-        _apply_mode(grant, conn, mode)
-        grant.alias, grant.alias_key, grant.active = clean, key, True
-        conn_id = conn.id
+        grant.active = True
+        _apply_mode(grant, mode)
     audit.record(
         **_actor_fields(actor), action="conn.activate", resource_type="connection", resource_id=conn_id,
-        system_id=system.id, details={"alias": clean, "mode": mode},
+        system_id=system.id, details={"alias": alias, "mode": mode},
     )
     _refresh_systems([system.id])
-    return {"alias": clean, "mode": mode}
+    return {"alias": alias, "mode": mode}
 
 
 def deactivate(system: System, grant_id: str, actor: User | None = None) -> None:
@@ -675,24 +735,6 @@ def deactivate(system: System, grant_id: str, actor: User | None = None) -> None
     audit.record(
         **_actor_fields(actor), action="conn.deactivate", resource_type="connection", resource_id=conn_id,
         system_id=system.id, details={"alias": alias},
-    )
-    _refresh_systems([system.id])
-
-
-def set_mode(system: System, grant_id: str, mode: str, actor: User | None = None) -> None:
-    _require_system_manager(actor, system)
-    with session_scope() as s:
-        grant, conn = _load_grant(s, system, grant_id)
-        if not grant.active:
-            raise InvalidMode("ative a conexão antes de mudar o modo")
-        old = grant.mode
-        if old == mode:
-            return
-        _apply_mode(grant, conn, mode)
-        alias, conn_id = grant.alias, conn.id
-    audit.record(
-        **_actor_fields(actor), action="conn.mode", resource_type="connection", resource_id=conn_id,
-        system_id=system.id, details={"alias": alias, "old": old, "new": mode},
     )
     _refresh_systems([system.id])
 

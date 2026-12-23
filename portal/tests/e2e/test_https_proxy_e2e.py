@@ -13,6 +13,7 @@ import time
 import uuid
 
 import pytest
+from catalog_flow import open_admin, open_as_admin, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -28,6 +29,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -43,23 +45,26 @@ def _logout(page) -> None:
 def _create_system(page, suffix: str) -> str:
     editor_email = f"httpsproxy-e2e-{suffix}@e2e.local"
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(editor_email)
     page.locator('[data-testid=new-user-password]').fill("pw-httpsproxy")
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(editor_email).first.wait_for(timeout=30_000)
     _logout(page)
 
     _login(page, editor_email, "pw-httpsproxy")
     page.get_by_role("button", name="Novo sistema").click()
     slug = f"httpsproxy-{suffix}"
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema HTTPS Proxy E2E")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
 
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -72,7 +77,7 @@ def _create_system(page, suffix: str) -> str:
 def test_toggles_e_lista_de_dominios_pela_ui(page, suffix):
     _create_system(page, suffix)
 
-    page.get_by_role("tab", name="Domínios").click()
+    open_as_admin(page, "net")
     # a lista nasce pré-populada (task 4.2) — mesmo sem nunca ligar o modo restrito
     page.locator('[data-testid=domain-item]').first.wait_for(timeout=30_000)
     pre_populated = page.locator('[data-testid=domain-item]').all_inner_texts()
@@ -82,7 +87,6 @@ def test_toggles_e_lista_de_dominios_pela_ui(page, suffix):
     page.locator('[data-testid=add-domain]').click()
     page.get_by_text("minha-api.e2e.local").wait_for(timeout=10_000)
 
-    page.get_by_role("tab", name="Configurações").click()
     internet_switch = page.locator('[data-testid=toggle-internet-enabled]')
     restricted_switch = page.locator('[data-testid=toggle-restricted-network]')
     internet_switch.wait_for(timeout=10_000)
@@ -101,7 +105,6 @@ def test_toggles_e_lista_de_dominios_pela_ui(page, suffix):
 
     # recarrega a página: os dois controles persistiram (não é só estado do widget)
     page.reload()
-    page.get_by_role("tab", name="Configurações").click()
     internet_switch = page.locator('[data-testid=toggle-internet-enabled]')
     restricted_switch = page.locator('[data-testid=toggle-restricted-network]')
     internet_switch.wait_for(timeout=10_000)

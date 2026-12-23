@@ -15,6 +15,7 @@ import time
 import uuid
 
 import pytest
+from catalog_flow import archive_app, flip, ready
 
 from appaiforge import __version__
 
@@ -101,6 +102,7 @@ def api_echo(tmp_path):
 
 def _login(page) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(ADMIN_EMAIL)
     page.locator('[data-testid=login-password]').fill(ADMIN_PASSWORD)
     page.get_by_role("button", name="Entrar").click()
@@ -140,6 +142,8 @@ def test_segredo_do_cadastro_a_chamada_da_app_e_revogacao(page, api_echo):
     secret_name = f"Eco {slug}"
     _login(page)
     page.goto("/systems/new")
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill(f"Segredo {slug}")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -159,15 +163,17 @@ def test_segredo_do_cadastro_a_chamada_da_app_e_revogacao(page, api_echo):
         card.locator('[data-testid=secret-grant]').click()
         page.locator('[data-testid=secret-grant-system]').click()
         page.locator(".q-menu .q-item", has_text=f"({slug})").click()
+        alias = page.locator('[data-testid=secret-grant-alias]')
+        page.wait_for_function("e => e.value !== ''", arg=alias.element_handle(), timeout=10_000)
+        alias.fill("eco")
+        page.get_by_text("Na app: EXTERNAL_API_ECO").wait_for(timeout=10_000)
         page.locator('[data-testid=secret-grant-confirm]').click()
         card.locator(f'[data-testid="secret-grant:{slug}"]').wait_for(timeout=15_000)
 
-        # dono (aqui o admin) ativa pela tela do sistema
-        page.goto(f"{system_url}?tab=conn")
-        page.locator('[data-testid=external-api-activate]').click()
-        page.locator('[data-testid=external-api-alias]').fill("eco")
-        page.locator('[data-testid=external-api-confirm]').click()
-        page.locator('[data-testid=external-api-env]').wait_for(timeout=15_000)
+        # dono (aqui o admin) liga pelo painel da app
+        page.goto(system_url)
+        page.locator(f'[data-testid="external-api-card:{secret_name}"]').wait_for(timeout=30_000)
+        flip(page, f"external-api-card:{secret_name}", True)
 
         # a app chama pelo gateway e o destino recebe a credencial
         result = _wait_app_call_ok(slug, "EXTERNAL_API_ECO")
@@ -190,7 +196,7 @@ def test_segredo_do_cadastro_a_chamada_da_app_e_revogacao(page, api_echo):
             time.sleep(2)
         else:
             raise AssertionError("a chamada continuou sendo atendida depois da revogação")
-        page.goto(f"{system_url}?tab=conn")
+        page.goto(system_url)
         page.locator('[data-testid=external-api-notice]').wait_for(timeout=15_000)
     finally:
         page.goto("/admin?tab=secrets")
@@ -198,6 +204,4 @@ def test_segredo_do_cadastro_a_chamada_da_app_e_revogacao(page, api_echo):
         if target.count():
             target.locator('[data-testid=secret-delete]').click()
             page.locator('[data-testid=confirm-action]').click()
-        page.goto(f"{system_url}?tab=cfg")
-        page.get_by_role("button", name="Arquivar sistema").click()
-        page.wait_for_url("**/", timeout=30_000)
+        archive_app(page, system_url.split("/systems/")[1])

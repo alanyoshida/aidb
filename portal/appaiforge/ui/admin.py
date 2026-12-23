@@ -13,25 +13,14 @@ from ..db import session_scope
 from ..models import System, User
 from ..services import audit, branding, catalog, directory, images, provider_keys
 from ..services.systems import NotPermitted
-from .common import ADMIN_PAGES, get_current_user, redirect_to_login, notify, render_header
+from .common import ADMIN_GROUP, get_current_user, redirect_to_login, notify, render_header
 from .external_secrets_admin import render_external_secrets_panel
 from .searchable_list import render_searchable_list
 from .status import render_dot
-from .sidebar import render_panels, render_sidebar
+from .sidebar import render_admin_pages
 
 _USER_TYPES = ["admin", "editor", "app_user"]
 AUDIT_LOG_LIMIT = 500
-
-# Subtítulo de cada página da Administração (change menu-de-administracao-no-topo, D6)
-ADMIN_PAGE_DESCRIPTIONS: dict[str, str] = {
-    "users": "Contas do portal: tipo de usuário, acesso e capacidade de DB Manager.",
-    "groups": "Agrupe usuários e vincule grupos a sistemas para controlar quem enxerga cada um.",
-    "keys": "Chaves e modelos dos provedores de LLM usados pelos agentes dos sistemas.",
-    "secrets": "Chaves de APIs externas que as apps usam pelo gateway de saída, sem que entrem no container.",
-    "audit": "Registro das ações de escrita da gestão do portal.",
-    "guidelines": "Regras de geração aplicadas a todos os agentes a partir das próximas execuções.",
-    "brand": "Nome e logo exibidos na barra superior e na tela de login; sem logo, aparece o nome.",
-}
 
 
 def _system_slugs() -> list[str]:
@@ -51,14 +40,7 @@ def register() -> None:
             ui.label("Permissão insuficiente.").classes("text-red-600 text-lg m-8")
             return
 
-        menu: dict = {"toggle": None}
-
-        async def toggle_menu() -> None:
-            if menu["toggle"] is not None:
-                await menu["toggle"]()
-
-        render_header(user, on_menu=toggle_menu)
-        builders = {
+        render_admin_pages(user, ADMIN_GROUP, {
             "users": lambda: _users_panel(user),
             "groups": lambda: _groups_panel(user),
             "keys": lambda: _llm_keys_panel(user),
@@ -66,17 +48,7 @@ def register() -> None:
             "audit": _audit_panel,
             "guidelines": lambda: _guidelines_panel(user),
             "brand": lambda: _branding_panel(user),
-        }
-        sections = [
-            (page_id, label, icon, "tab-brand" if page_id == "brand" else None, builders[page_id])
-            for page_id, label, icon in ADMIN_PAGES
-        ]
-        with ui.column().classes("af-page w-full"):
-            ui.label("Administração").classes("text-2xl font-bold")
-            panels_slot = ui.element("div").classes("w-full")
-        tabs, initial = render_sidebar(sections, menu, aria_label="Páginas da Administração")
-        with panels_slot:
-            render_panels(tabs, sections, initial, ADMIN_PAGE_DESCRIPTIONS)
+        })
 
 
 def _users_panel(user: User) -> None:

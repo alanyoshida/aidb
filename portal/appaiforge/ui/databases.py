@@ -8,7 +8,8 @@ from nicegui import ui
 
 from ..rbac import can_manage_catalog
 from ..services import connections
-from .common import get_current_user, notify, redirect_to_login, render_header
+from .common import DATABASES_GROUP, get_current_user, notify, redirect_to_login, render_header
+from .sidebar import render_admin_pages
 from .status import render_dot, tone_for_color
 
 KIND_OPTIONS = {"postgres": "PostgreSQL", "mysql": "MySQL", "bigquery": "BigQuery"}
@@ -16,6 +17,9 @@ KIND_DEFAULT_PORT = {"postgres": 5432, "mysql": 3306, "bigquery": 0}
 STATUS_COLOR = {"healthy": "positive", "degraded": "negative", "unknown": "neutral"}
 STATUS_LABEL = {"healthy": "saudável", "degraded": "degradada", "unknown": "não verificada"}
 MODE_LABELS = connections.MODE_LABELS
+ALIAS_HELP = "O alias é o nome que o código da app e o agente usam. Não muda enquanto a conexão estiver ligada."
+REPEATED_ALIAS = "Alias repetido neste sistema: só uma das autorizações pode ficar ligada. Mude o alias de uma delas."
+_ALIAS_ERRORS = (connections.InvalidAlias, connections.AliasTaken, connections.NotFound)
 
 
 def date_label(iso: str | None) -> str:
@@ -82,10 +86,10 @@ class ConfirmDialog:
         if self._on_cancel is not None:
             self._on_cancel()
 
-    def _run(self) -> None:
+    def _run(self):
         self.dialog.close()
-        if self._action is not None:
-            self._action()
+        # devolve o resultado: uma ação assíncrona é aguardada pelo NiceGUI
+        return self._action() if self._action is not None else None
 
 
 def register() -> None:
@@ -95,32 +99,20 @@ def register() -> None:
         if user is None:
             redirect_to_login()
             return
-        render_header(user)
         if not can_manage_catalog(user):
+            render_header(user)
             ui.label("Permissão insuficiente.").classes("text-red-600 text-lg m-8").props(
                 "data-testid=databases-forbidden"
             )
             return
-        ui.label("Bancos de dados").classes("text-2xl font-bold m-4")
-        with ui.tabs().classes("w-full").props("align=left") as tabs:
-            catalog_tab = ui.tab("Catálogo", icon="storage")
-            health_tab = ui.tab("Conexões degradadas", icon="warning").props("data-testid=tab-degraded")
-        with ui.tab_panels(tabs, value=catalog_tab).classes("w-full"):
-            with ui.tab_panel(catalog_tab):
-                _catalog_panel(user)
-            with ui.tab_panel(health_tab):
-                _degraded_panel()
+        render_admin_pages(user, DATABASES_GROUP, {"catalog": lambda: _catalog_panel(user), "degraded": _degraded_panel})
 
 
 def _catalog_panel(user) -> None:
-    ui.label(
-        "Conexões que você pode autorizar para sistemas. O dono do sistema escolhe se ativa cada "
-        "uma, com alias e modo até o teto que você definir."
-    ).classes("text-sm text-gray-600 mb-3 max-w-3xl")
     confirm = ConfirmDialog()
     form = _ConnectionForm(on_saved=lambda: refresh())
     systems_cache: dict = {"options": {}}
-    # Autorizações abertas sobrevivem ao redesenho: sem isto, autorizar, mudar o teto ou revogar
+    # Autorizações abertas sobrevivem ao redesenho: sem isto, autorizar, mudar o modo ou revogar
     # fechava o painel em que a pessoa estava trabalhando.
     open_grants: set[str] = set()
 
@@ -159,28 +151,55 @@ def _catalog_panel(user) -> None:
         )
         confirm.ask("Excluir conexão", message, "Excluir", do_delete, affected)
 
-    def apply_ceiling(c: dict, grant: dict, new_mode: str) -> None:
-        def do_set(confirmed: bool = False) -> None:
+    def _confirm_shared(exc: connections.NeedsConfirmation, label: str, go, on_cancel=None) -> None:
+        confirm.ask(
+            "Liberar DDL numa conexão compartilhada",
+            "Esta conexão também está autorizada para os sistemas abaixo. Uma alteração de "
+            "schema feita por este sistema pode afetá-los.",
+            label, go, exc.systems, negative=False, on_cancel=on_cancel,
+        )
+
+    def apply_mode(grant: dict, new_mode: str, confirmed: bool = False) -> None:
+        try:
+            result = connections.set_mode(grant["grant_id"], new_mode, actor=user, confirmed=confirmed)
+        except connections.NeedsConfirmation as exc:
+            _confirm_shared(exc, "Liberar mesmo assim", lambda: apply_mode(grant, new_mode, True), on_cancel=refresh)
+            return
+        except (connections.InvalidMode, connections.NotFound, PermissionError) as exc:
+            notify(str(exc), "negative")
+            refresh()
+            return
+        notify("Modo alterado; a app e o agente estão reiniciando." if result["applied"]
+               else "Modo alterado; vale quando o dono ligar a conexão.", "positive")
+        refresh()
+
+    alias_target: dict = {"grant": None}
+    with ui.dialog() as alias_dialog, ui.card().classes("w-96"):
+        alias_title = ui.label("").classes("font-semibold text-lg")
+        alias_input = ui.input("Alias").classes("w-full").props("data-testid=grant-alias-edit")
+        ui.label(ALIAS_HELP).classes("text-xs text-gray-600")
+        alias_feedback = ui.label("").classes("text-sm text-red-600")
+
+        def save_alias() -> None:
             try:
-                result = connections.set_ceiling(grant["grant_id"], new_mode, actor=user, confirmed=confirmed)
-            except connections.NeedsConfirmation as exc:
-                confirm.ask(
-                    "Liberar DDL numa conexão compartilhada",
-                    "Esta conexão também está autorizada para os sistemas abaixo. Uma alteração de "
-                    "schema feita por este sistema pode afetá-los.",
-                    "Liberar mesmo assim", lambda: do_set(True), exc.systems, negative=False,
-                    on_cancel=refresh,
-                )
+                connections.set_alias(alias_target["grant"]["grant_id"], alias_input.value or "", actor=user)
+            except (*_ALIAS_ERRORS, PermissionError) as exc:
+                alias_feedback.set_text(str(exc))
                 return
-            except connections.InvalidMode as exc:
-                notify(str(exc), "negative")
-                refresh()
-                return
-            if result["mode_lowered"]:
-                notify("Teto rebaixado; o modo do sistema caiu junto e o dono foi avisado.", "warning")
+            alias_dialog.close()
+            notify("Alias alterado.", "positive")
             refresh()
 
-        do_set()
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancelar", on_click=alias_dialog.close).props("flat")
+            ui.button("Salvar", icon="save", on_click=save_alias).props("data-testid=grant-alias-save")
+
+    def open_alias(g: dict) -> None:
+        alias_target["grant"] = g
+        alias_title.set_text(f"Alias em {g['system_name']}")
+        alias_input.set_value(g["alias"] or "")
+        alias_feedback.set_text("")
+        alias_dialog.open()
 
     def ask_revoke(c: dict, grant: dict) -> None:
         def do_revoke() -> None:
@@ -198,29 +217,20 @@ def _catalog_panel(user) -> None:
         )
         confirm.ask(f"Revogar de {grant['system_name']}", detail, "Revogar", do_revoke)
 
-    def grant(c: dict, system_id: str | None, max_mode: str) -> None:
+    def grant(c: dict, system_id: str | None, alias: str, mode: str, confirmed: bool = False) -> None:
         if not system_id:
             notify("Escolha o sistema.", "warning")
             return
-
-        def do_grant(confirmed: bool = False) -> None:
-            try:
-                connections.grant_connection(c["id"], system_id, max_mode, actor=user, confirmed=confirmed)
-            except connections.NeedsConfirmation as exc:
-                confirm.ask(
-                    "Liberar DDL numa conexão compartilhada",
-                    "Esta conexão também está autorizada para os sistemas abaixo. Uma alteração de "
-                    "schema feita por este sistema pode afetá-los.",
-                    "Autorizar mesmo assim", lambda: do_grant(True), exc.systems, negative=False,
-                )
-                return
-            except (connections.GrantExists, connections.InvalidMode) as exc:
-                notify(str(exc), "negative")
-                return
-            notify("Autorizado. O dono do sistema já pode ativar a conexão.", "positive")
-            refresh()
-
-        do_grant()
+        try:
+            connections.grant_connection(c["id"], system_id, alias, mode, actor=user, confirmed=confirmed)
+        except connections.NeedsConfirmation as exc:
+            _confirm_shared(exc, "Autorizar mesmo assim", lambda: grant(c, system_id, alias, mode, True))
+            return
+        except (*_ALIAS_ERRORS, connections.GrantExists, connections.InvalidMode, PermissionError) as exc:
+            notify(str(exc), "negative")
+            return
+        notify("Autorizado. O dono do sistema já pode ligar a conexão.", "positive")
+        refresh()
 
     def render_grants(c: dict) -> None:
         grants = connections.list_grants(c["id"])
@@ -228,36 +238,48 @@ def _catalog_panel(user) -> None:
         if not grants:
             ui.label("Ainda não autorizada para nenhum sistema.").classes("text-sm text-gray-500")
         for g in grants:
-            with ui.row().classes("w-full items-center gap-2 py-1 no-wrap").props(
-                f"data-testid=grant-row:{g['slug']}"
-            ):
+            with ui.row().classes("w-full items-center gap-2 py-1").props(f"data-testid=grant-row:{g['slug']}"):
                 with ui.column().classes("gap-1 grow min-w-0"):
                     ui.label(f"{g['system_name']} ({g['slug']})").classes("text-sm font-medium")
-                    state = (
-                        f"ativa como {g['alias']} · {MODE_LABELS[g['mode']]}" if g["active"] else "não ativada pelo dono"
-                    )
-                    ui.label(f"{g['owner_email']} · {state}").classes("text-xs text-gray-600")
+                    state = "ligada" if g["active"] else "desligada pelo dono"
+                    ui.label(f"{g['owner_email']} · alias {g['alias']} · {state}").classes(
+                        "text-xs text-gray-600"
+                    ).props("data-testid=grant-state")
                     ddl_badge(g["schema_admin_since"])
+                    if g["repeated_alias"]:
+                        ui.label(REPEATED_ALIAS).classes("text-xs text-amber-700").props(
+                            "data-testid=grant-repeated-alias"
+                        )
+                if not g["active"]:
+                    ui.button("Alias", icon="label", on_click=lambda g=g: open_alias(g)).props(
+                        "dense outline data-testid=grant-alias"
+                    )
                 ui.select(
-                    modes, value=g["max_mode"], label="Teto",
-                    on_change=lambda e, c=c, g=g: apply_ceiling(c, g, e.value) if e.value != g["max_mode"] else None,
-                ).classes("w-56").props("dense data-testid=grant-ceiling")
+                    modes, value=g["mode"], label="Modo de acesso",
+                    on_change=lambda e, g=g: apply_mode(g, e.value) if e.value != g["mode"] else None,
+                ).classes("w-56").props("dense data-testid=grant-mode")
                 ui.button("Revogar", icon="link_off", on_click=lambda c=c, g=g: ask_revoke(c, g)).props(
                     "dense outline color=warning data-testid=grant-revoke"
                 )
         granted = {g["system_id"] for g in grants}
         with ui.row().classes("w-full items-end gap-2 pt-2"):
             options = {k: v for k, v in system_options().items() if k not in granted}
-            target = ui.select(options, label="Autorizar para o sistema", with_input=True).classes("grow").props(
-                "dense data-testid=grant-system"
-            )
-            ceiling = ui.select(modes, value="read_write", label="Teto").classes("w-56").props(
-                "dense data-testid=grant-ceiling-new"
+            alias = ui.input("Alias").classes("w-44").props("dense data-testid=grant-alias-new")
+            target = ui.select(
+                options, label="Autorizar para o sistema", with_input=True,
+                on_change=lambda e: alias.set_value(
+                    connections.suggest_alias_for(c["id"], e.value) if e.value else ""
+                ),
+            ).classes("grow").props("dense data-testid=grant-system")
+            target.move(target_index=0)
+            mode = ui.select(modes, value="read_write", label="Modo de acesso").classes("w-56").props(
+                "dense data-testid=grant-mode-new"
             )
             ui.button("Autorizar", icon="add_link",
-                      on_click=lambda c=c, t=target, m=ceiling: grant(c, t.value, m.value)).props(
+                      on_click=lambda: grant(c, target.value, alias.value or "", mode.value)).props(
                 "dense data-testid=grant-submit"
             )
+        ui.label(ALIAS_HELP).classes("text-xs text-gray-600")
 
     def refresh() -> None:
         box.clear()
@@ -288,7 +310,7 @@ def _catalog_panel(user) -> None:
                         address = f"{c['username']}@{c['host']}:{c['port']}/{c['database']}"
                     ui.label(address).classes("text-xs text-gray-600 font-mono")
                     summary = (
-                        f"Autorizada para {c['granted_count']} sistema(s), ativa em {c['active_count']}"
+                        f"Autorizada para {c['granted_count']} sistema(s), ligada em {c['active_count']}"
                         if c["granted_count"] else "Sem autorizações"
                     )
                     with ui.expansion(
@@ -436,9 +458,6 @@ class _ConnectionForm:
 
 def _degraded_panel() -> None:
     """Conexões do catálogo com falha de conectividade (design D11)."""
-    ui.label("Conexões de banco com falha de conectividade detectada pelo reconciliador.").classes(
-        "text-sm text-gray-600 mb-3"
-    )
     box = ui.column().classes("w-full max-w-4xl gap-2").props("data-testid=degraded-connections-box")
 
     def refresh() -> None:

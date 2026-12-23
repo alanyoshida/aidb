@@ -9,6 +9,7 @@ import uuid
 
 import docker
 import pytest
+from catalog_flow import ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -19,6 +20,7 @@ OPSX = ("opsx-apply", "opsx-archive", "opsx-explore", "opsx-propose")
 
 def _login(page) -> None:
     page.goto("/login")
+    ready(page)
     page.locator("[data-testid=login-email]").fill(ADMIN_EMAIL)
     page.locator("[data-testid=login-password]").fill(ADMIN_PASSWORD)
     page.get_by_role("button", name="Entrar").click()
@@ -26,7 +28,7 @@ def _login(page) -> None:
 
 
 def _wait_system_active(page) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
     for _ in range(60):
         badges = page.locator(".q-badge").all_inner_texts()
         if "ativo" in badges:
@@ -47,6 +49,8 @@ def chat(page):
     slug = f"ospec-{uuid.uuid4().hex[:8]}"
     _login(page)
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator("[data-testid=system-name]").fill("Sistema OpenSpec")
     page.locator("[data-testid=system-slug]").fill(slug)
     page.locator("[data-testid=create-system]").click()
@@ -55,7 +59,6 @@ def chat(page):
         if _workspace_has(slug, ".opencode/commands/opsx-propose.md"):
             break
         page.wait_for_timeout(1000)
-    page.get_by_role("tab", name="Chat").click()
     page.locator("[data-testid=chat-input]").wait_for(timeout=30_000)
     return {"slug": slug, "page": page}
 
@@ -128,5 +131,5 @@ def test_texto_sem_barra_nao_sugere_e_enter_envia(chat):
     page.wait_for_timeout(800)
     assert not _menu(page).is_visible()
     field.press("Enter")
-    page.get_by_text("adicionar filtro por data").first.wait_for(timeout=30_000)
+    page.locator(".q-message", has_text="adicionar filtro por data").first.wait_for(timeout=30_000)
     page.get_by_text("agente livre").wait_for(timeout=60_000)

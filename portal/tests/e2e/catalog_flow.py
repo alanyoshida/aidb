@@ -1,5 +1,6 @@
 """Passos de navegador do catálogo de conexões (change add-db-manager-role), compartilhados pelos
-testes E2E: cadastrar no catálogo, autorizar para um sistema e ativar no sistema.
+testes E2E: cadastrar no catálogo, autorizar para um sistema e ligar na tela da app. Também os
+passos de navegação da tela da app e da Administração.
 
 O alvo das conexões é o próprio Postgres/MySQL do stack (hosts "postgres" e "mysql" na rede
 interna). Nomes no catálogo são únicos na instalação inteira e o banco do stack é persistente,
@@ -11,6 +12,7 @@ ADMIN_PASSWORD = "admin123"
 
 def login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -34,9 +36,74 @@ def pick(page, testid: str, text: str, scope=None) -> None:
     page.locator(".q-menu:visible").wait_for(state="hidden", timeout=5_000)
 
 
+def ready(page) -> None:
+    """Espera o canal do NiceGUI: um clique antes dele se perde."""
+    page.wait_for_function("window.did_handshake === true", timeout=30_000)
+
+
+def open_admin(page, page_id: str = "users") -> None:
+    """Página da Administração pela engrenagem da barra superior."""
+    ready(page)
+    page.locator('[data-testid=nav-gear]').click()
+    with page.expect_navigation(url=f"**/admin?tab={page_id}", timeout=30_000):
+        page.locator(f'[data-testid=nav-admin-{page_id}]').click()
+    page.locator(f'[data-testid=side-admin-{page_id}][aria-current=page]').wait_for(timeout=30_000)
+    ready(page)
+
+
+def open_side_page(page, group: str, page_id: str) -> None:
+    """Outra página pela barra lateral, com o grupo dela aberto."""
+    item = page.locator(f'[data-testid=side-{group}-{page_id}]')
+    if not item.is_visible():
+        page.locator(f'[data-testid=side-{group}]').click()
+    item.click()
+    page.locator(f'[data-testid=side-{group}-{page_id}][aria-current=page]').wait_for(timeout=30_000)
+
+
+def wait_app_screen(page, timeout_ms: int = 60_000) -> None:
+    """A tela da app com agente está pronta quando o campo da conversa aparece."""
+    page.locator('[data-testid=chat-input]').wait_for(timeout=timeout_ms)
+    ready(page)
+
+
+def open_technical(page, section: str) -> None:
+    """Seção dos ajustes técnicos (só admin), pela gaveta."""
+    page.locator('[data-testid=technical-settings]').click()
+    page.locator(f'[data-testid=tech-{section}]').click()
+    page.locator(f'[data-testid=section-{section}]').wait_for(timeout=30_000)
+
+
+def back_to_app(page) -> None:
+    page.locator('[data-testid=back-to-app]').click()
+    page.locator('[data-testid=app-panel]').wait_for(state="attached", timeout=30_000)
+
+
+def archive_app(page, system_id: str) -> None:
+    page.goto(f"/systems/{system_id}?tab=lifecycle")
+    ready(page)
+    page.locator('[data-testid=archive-system]').click()
+    page.locator('[data-testid=confirm-action]').click()
+    page.wait_for_url("**/", timeout=60_000)
+
+
+def open_as_admin(page, section: str) -> None:
+    """Sai da conta do dono e abre, como admin, uma seção técnica da app que está na tela."""
+    system_id = page.url.split("/systems/")[1].split("?")[0]
+    logout(page)
+    login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+    page.goto(f"/systems/{system_id}?tab={section}")
+    page.locator(f'[data-testid=section-{section}]').wait_for(timeout=30_000)
+    ready(page)
+
+
+def open_conversations(page) -> None:
+    page.locator('[data-testid=chat-sidebar-toggle]').click()
+    page.locator('[data-testid=chat-sessions].af-open').wait_for(timeout=10_000)
+
+
 def create_user(page, email: str, password: str, user_type: str, db_manager: bool = False) -> None:
     """Admin já logado cria um usuário (modo local)."""
-    page.goto("/admin")
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(email)
     page.locator('[data-testid=new-user-password]').fill(password)
@@ -45,21 +112,25 @@ def create_user(page, email: str, password: str, user_type: str, db_manager: boo
     if db_manager:
         page.locator('[data-testid=new-user-db-manager]').click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.locator(f'[data-testid="user-card:{email}"]').wait_for(timeout=30_000)
 
 
 def create_system(page, name: str, slug: str) -> None:
     page.goto("/")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill(name)
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
-    page.get_by_role("tab", name="Chat").wait_for(timeout=30_000)
+    wait_app_screen(page, 30_000)
 
 
 def open_catalog(page) -> None:
     page.goto("/databases")
     page.locator('[data-testid=new-catalog-connection]').wait_for(timeout=30_000)
+    ready(page)
 
 
 def fill_catalog_connection(page, name: str, database: str, password: str, host: str = "postgres",
@@ -114,30 +185,42 @@ def open_grants(page, name: str):
     return card
 
 
-def grant(page, conn_name: str, slug: str, ceiling: str | None = None) -> None:
-    """No catálogo, autoriza a conexão para o sistema pelo slug (teto opcional, pelo rótulo)."""
+def grant(page, conn_name: str, slug: str, alias: str | None = None, mode: str | None = None) -> None:
+    """No catálogo, autoriza a conexão para o sistema pelo slug, com alias (senão, o sugerido) e modo (rótulo)."""
     card = open_grants(page, conn_name)
     pick(page, "grant-system", f"({slug})", scope=card)
-    if ceiling:
-        pick(page, "grant-ceiling-new", ceiling, scope=card)
+    alias_field = card.locator('[data-testid=grant-alias-new]')
+    page.wait_for_function("e => e.value !== ''", arg=alias_field.element_handle(), timeout=10_000)
+    if alias:
+        alias_field.fill(alias)
+    if mode:
+        pick(page, "grant-mode-new", mode, scope=card)
     card.locator('[data-testid=grant-submit]').click()
     card.locator(f'[data-testid="grant-row:{slug}"]').wait_for(timeout=30_000)
 
 
-def open_system_connections(page, slug: str) -> None:
+def open_app(page, slug: str) -> None:
     page.goto("/")
     page.get_by_text(f"/{slug}", exact=True).first.click()
-    page.get_by_role("tab", name="Conexões").click()
+    page.locator('[data-testid=app-databases]').wait_for(timeout=30_000)
+    ready(page)
 
 
-def activate(page, conn_name: str, alias: str, mode: str | None = None) -> None:
-    """Na aba Conexões do sistema, ativa a conexão autorizada com alias e modo (rótulo)."""
-    card = page.locator(f'[data-testid="conn-card:{conn_name}"]')
-    card.locator('[data-testid=conn-activate]').click()
-    alias_field = page.locator('[data-testid=activate-alias]')
-    alias_field.wait_for(state="visible", timeout=10_000)
-    alias_field.fill(alias)
-    if mode:
-        pick(page, "activate-mode", mode)
-    page.locator('[data-testid=confirm-activate]').click()
-    card.locator('[data-testid=conn-mode-badge]').wait_for(timeout=30_000)
+def app_switch(page, card_testid: str):
+    """Chave de um banco ou de uma API no painel "Sua app"."""
+    return page.locator(f'[data-testid="{card_testid}"]').locator('[data-testid=app-row-switch]')
+
+
+def flip(page, card_testid: str, on: bool) -> None:
+    """Liga ou desliga no painel "Sua app" e confirma o reinício."""
+    switch = app_switch(page, card_testid)
+    switch.click()
+    page.locator('[data-testid=confirm-action]:visible').click()
+    page.locator(
+        f'[data-testid="{card_testid}"] [data-testid=app-row-switch][aria-checked={"true" if on else "false"}]'
+    ).wait_for(timeout=60_000)
+    page.locator(".q-dialog__backdrop").wait_for(state="hidden", timeout=10_000)
+
+
+def activate(page, conn_name: str) -> None:
+    flip(page, f"conn-card:{conn_name}", True)

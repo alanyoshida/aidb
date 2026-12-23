@@ -243,8 +243,8 @@ class ExternalSecret(Base):
 
 
 class ExternalSecretGrant(Base):
-    """Autorização de um segredo para um sistema (D1). `max_rpm` é do admin; `active` e `alias`, do
-    dono. `alias_key` é o alias normalizado para `EXTERNAL_API_<...>`, único entre os ativos."""
+    """Autorização de um segredo para um sistema (D1). `max_rpm` e `alias` são do admin; `active`,
+    do dono. `alias_key` é o alias normalizado para `EXTERNAL_API_<...>`."""
 
     __tablename__ = "external_secret_grants"
     __table_args__ = (
@@ -351,9 +351,10 @@ class DbConnection(Base):
 class DbConnectionGrant(Base):
     """Autorização de uma conexão do catálogo para um sistema (D3).
 
-    `max_mode` é o teto definido por quem gere o catálogo; `active`, `alias` e `mode` são do
-    dono do sistema. O alias vira `DATABASE_URL_<ALIAS>` e o nome da ferramenta do agente;
-    `alias_key` é o alias normalizado para a variável de ambiente, único entre as ativas."""
+    `alias` e `mode` são de quem gere o catálogo; `active`, do dono do sistema. O alias vira
+    `DATABASE_URL_<ALIAS>` e o nome da ferramenta do agente; `alias_key` é o alias normalizado para
+    a variável de ambiente. `max_mode` é o antigo teto (ADR 0038): sempre igual a `mode`, mantido
+    para que a versão anterior do portal continue lendo a tabela."""
 
     __tablename__ = "db_connection_grants"
     __table_args__ = (
@@ -486,8 +487,37 @@ class SystemGitRemote(Base):
     merge_in_progress: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     unsaved_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     last_mr_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    mr_iid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mr_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    mr_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mr_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    mr_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AdminRequest(Base):
+    """Pedido do dono de uma app ao administrador (change permissoes-e-conversa-em-foco, D7).
+
+    Aberto enquanto `closed_at` é nulo, no máximo um por app e motivo. `dismissed` separa o pedido
+    que um admin dispensou do que se encerrou porque o motivo acabou."""
+
+    __tablename__ = "admin_requests"
+    __table_args__ = (
+        Index(
+            "uq_admin_request_open", "system_id", "reason", unique=True,
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(30))
+    author_email: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    dismissed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class DeploySettings(Base):

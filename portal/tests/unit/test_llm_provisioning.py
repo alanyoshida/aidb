@@ -20,6 +20,7 @@ from appaiforge.provisioning import (
 from appaiforge.security import encrypt_secret
 from appaiforge.services import catalog, connections
 from appaiforge.services.systems import create_system
+from tests.conftest import admin_user
 
 GLM_BASE = "https://api.z.ai/api/coding/paas/v4"
 
@@ -46,7 +47,7 @@ def test_glm_preset_mantem_comportamento(editor, tmp_path):
 
 
 def test_openrouter_preset_declara_so_o_modelo(editor, tmp_path):
-    system = create_system(editor, "OR", "prov-or", provider="openrouter", model="openai/gpt-4o")
+    system = create_system(admin_user(), "OR", "prov-or", provider="openrouter", model="openai/gpt-4o")
     config = _config(tmp_path, system)
     assert config["model"] == "openrouter/openai/gpt-4o"
     assert config["provider"] == {"openrouter": {"models": {"openai/gpt-4o": {}}}}
@@ -55,7 +56,7 @@ def test_openrouter_preset_declara_so_o_modelo(editor, tmp_path):
 def test_modelo_fora_do_catalogo_do_opencode_fica_declarado(editor, tmp_path):
     """O catálogo embutido do opencode não conhece modelos novos da lista ao vivo do provedor (e não
     se atualiza atrás do proxy de saída): sem a declaração o agente recusava com "Model not found"."""
-    system = create_system(editor, "OR", "prov-or-novo", provider="openrouter", model="z-ai/glm-5.3-flashx-legal")
+    system = create_system(admin_user(), "OR", "prov-or-novo", provider="openrouter", model="z-ai/glm-5.3-flashx-legal")
     config = _config(tmp_path, system)
     assert config["model"] == "openrouter/z-ai/glm-5.3-flashx-legal"
     assert "z-ai/glm-5.3-flashx-legal" in config["provider"]["openrouter"]["models"]
@@ -64,7 +65,7 @@ def test_modelo_fora_do_catalogo_do_opencode_fica_declarado(editor, tmp_path):
 def test_provedor_openai_compatible(editor, tmp_path):
     catalog.create_provider("minha-ia", "Minha IA", "openai-compatible", "https://api.minha.ai/v1",
                             models=["m1", "m2"], actor=None)
-    system = create_system(editor, "M", "prov-mia", provider="minha-ia", model="m2")
+    system = create_system(admin_user(), "M", "prov-mia", provider="minha-ia", model="m2")
     config = _config(tmp_path, system)
     assert config["model"] == "minha-ia/m2"
     block = config["provider"]["minha-ia"]
@@ -508,7 +509,7 @@ def test_broker_ligado_aponta_config_para_o_broker(editor, tmp_path, monkeypatch
     glm = create_system(editor, "BG", "prov-broker-glm")
     assert _config(tmp_path, glm)["provider"]["zhipuai"]["options"]["baseURL"] == "http://broker:4001/v1"
 
-    anthropic = create_system(editor, "BA", "prov-broker-anthropic", provider="anthropic", model="claude-3-5-sonnet-latest")
+    anthropic = create_system(admin_user(), "BA", "prov-broker-anthropic", provider="anthropic", model="claude-3-5-sonnet-latest")
     assert _config(tmp_path, anthropic)["provider"]["anthropic"]["options"]["baseURL"] == "http://broker:4001"
 
     assert _broker_base("zhipuai") == "http://broker:4001/v1"

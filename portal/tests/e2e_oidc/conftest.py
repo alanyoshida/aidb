@@ -16,8 +16,12 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
+
+# os passos de navegador da suíte local valem aqui também; no fim do caminho, para não trocar o conftest
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "e2e"))
 
 BASE_URL = os.environ.get("APPAIFORGE_E2E_OIDC_BASE_URL", "http://localhost:8082").rstrip("/")
 PG_CONTAINER = os.environ.get("APPAIFORGE_E2E_OIDC_PG_CONTAINER", "appaiforge-e2e-oidc-postgres-1")

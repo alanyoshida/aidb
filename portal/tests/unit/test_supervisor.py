@@ -424,10 +424,10 @@ def test_placeholder_de_sistema_com_agente_aponta_para_o_chat(tmp_path):
     assert "ainda nao gerada" in text and "chat do portal" in text
 
 
-def test_placeholder_de_sistema_so_implantacao_aponta_para_a_aba_implantacao(tmp_path):
+def test_placeholder_de_sistema_so_implantacao_aponta_para_a_tela_da_app(tmp_path):
     text = _placeholder_text(tmp_path, "deploy_only")
     assert "chat" not in text
-    assert "nenhuma versao implantada" in text and "aba Implantacao" in text
+    assert "nenhuma versao implantada" in text and "tela da app" in text
 
 
 _ORPHAN_SCRIPT = r"""

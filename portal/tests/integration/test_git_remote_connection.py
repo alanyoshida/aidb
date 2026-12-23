@@ -4,6 +4,7 @@
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -27,9 +28,9 @@ def linked(docker_env, clean_db, git_ssh_server, monkeypatch):
     monkeypatch.setattr(git_sync, "_secret_dir", lambda: tempfile.mkdtemp(prefix="aidb-ssh-", dir=str(secret_dirs)))
     owner = auth.create_user("conn@t.local", "pw", UserType.editor.value)
     system = create_system(owner, "Conn", f"conn-{os.urandom(3).hex()}")
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     scanned = git_sync.scan_host_key(git_remote.parse_remote_url(view["url"]))
-    git_remote.confirm_host_key(system, owner, scanned.key)
+    git_remote.confirm_host_key(system, admin_user(), scanned.key)
     return system, owner, view, secret_dirs
 
 
@@ -88,7 +89,7 @@ def test_sem_identidade_confirmada_nao_conecta(docker_env, clean_db, git_ssh_ser
 
     owner = auth.create_user("conn2@t.local", "pw", UserType.editor.value)
     system = create_system(owner, "Conn2", f"conn2-{os.urandom(3).hex()}")
-    git_remote.configure(system, owner, url=git_ssh_server.url)
+    git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     with pytest.raises(git_sync.RemoteError) as exc:
         git_sync.check_access(system.slug, git_remote.load_secrets(system.id))
     assert exc.value.kind == "host_key_changed"

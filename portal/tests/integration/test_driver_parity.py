@@ -7,6 +7,7 @@ sem nenhuma chamada direta ao SDK do Docker ou ao client do Kubernetes neste arq
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -142,7 +143,7 @@ def test_paridade_materialize_e_exclusao_definitiva(driver, tmp_path, monkeypatc
         assert _workspace_storage_exists(driver, system)
 
         # 2. exclusão definitiva remove o armazenamento real do workspace, nos dois drivers
-        delete_system(system)
+        delete_system(system, admin_user())
         assert not _workspace_storage_exists(driver, system)
     finally:
         _cleanup(driver, system)
@@ -272,6 +273,6 @@ def test_paridade_checkpoint_hook_plantado_e_restauracao(driver, tmp_path, monke
                 assert result.returncode != 0, f"hook executou no container {container}"
         else:
             assert not os.path.exists(marker)
-        delete_system(system)
+        delete_system(system, admin_user())
     finally:
         _cleanup(driver, system)

@@ -12,14 +12,19 @@ import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from nicegui import run as _run
 from nicegui import ui
 
-from .. import telemetry
+from .. import git_sync, telemetry
 from ..agent_queue import get_queue
 from ..config import get_settings
+from ..git_backend import GitError
 from ..models import AgentRun, ChatSession, RunStatus, System, User
-from ..rbac import can_chat, can_manage_system
+from ..rbac import NotPermitted, can_chat, can_configure_system
+from ..services import git_remote
 from . import theme as _theme
+from .common import notify
+from .databases import ConfirmDialog
 
 _telemetry_log = telemetry.get_logger()
 
@@ -181,6 +186,7 @@ def render_chat(
     queue = get_queue()
     ui.add_css(_DEBUG_CSS)
     _AVATAR_USER, _AVATAR_AGENT = _avatars(user)
+    can_revoke = can_configure_system(user, system)
 
     if not can_chat(user):
         ui.label("Somente editores conversam com o agente.").classes("text-gray-500")
@@ -191,41 +197,42 @@ def render_chat(
     rename_state: dict = {"editing": False}
 
     with ui.row().classes("w-full gap-4").style("flex-wrap: wrap; align-items: flex-start"):
-        # --- sidebar de sessões, sempre visível ------------------------------
-        # Coluna fixa à esquerda (pedido do operador, depois do critique): a
-        # versão anterior (lista inline acima do título, com scroll limitado a
-        # 150px) resolvia "esconder qual sessão está ativa", mas ainda
-        # competia por espaço vertical com o resto do chat. Uma coluna própria
-        # não compete com nada — sobra a largura toda do log pro conteúdo.
-        # Abaixo de 700px (theme.py) ela vira um drawer deslizante; o fundo
-        # escurecido (fecha ao tocar fora) só existe de verdade nessa largura.
-        with ui.column().classes("gap-2 af-chat-sidebar").style("width: 256px; flex: none") as sidebar_col:
-            ui.button("Nova sessão", icon="add", on_click=lambda: _new_session()).props(
-                'flat dense no-caps data-testid=chat-new-session aria-label="Nova sessão"'
-            ).classes("text-xs")
-            ui.label("Sessões").classes("text-xs font-semibold text-gray-500")
-            with ui.scroll_area().classes("w-full h-96"):
-                sessions_col = ui.column().classes("w-full gap-1")
+        # --- lista de conversas, em gaveta (change permissoes-e-conversa-em-foco, D3) ---
+        with ui.element("aside").classes("af-chat-sidebar").props(
+            'id=af-chat-sidebar aria-label="Conversas" data-testid=chat-sessions'
+        ) as sidebar_col:
+            with ui.row().classes("w-full items-center justify-between no-wrap"):
+                ui.label("Conversas").classes("font-semibold")
+                sidebar_close = ui.button(icon="close", on_click=lambda: _close_sidebar(refocus=True)).props(
+                    'flat dense round aria-label="Fechar a lista de conversas"'
+                )
+            ui.button("Nova conversa", icon="add", on_click=lambda: _new_session()).props(
+                "outline no-caps data-testid=chat-new-session"
+            ).classes("w-full")
+            sessions_col = ui.column().classes("w-full gap-1")
         sidebar_backdrop = ui.element("div").classes("af-chat-backdrop").on(
-            "click", lambda: _close_sidebar()
+            "click", lambda: _close_sidebar(refocus=True)
         )
+        sidebar_col.on("keydown.esc", lambda: _close_sidebar(refocus=True))
 
         # --- área principal do chat -------------------------------------------
         with ui.column().classes("grow gap-1").style("min-width: 0"):
             session_title_row = ui.row().classes("w-full items-center gap-1")
             with session_title_row:
-                ui.button(icon="menu", on_click=lambda: _toggle_sidebar()).props(
-                    'flat dense round data-testid=chat-sidebar-toggle '
-                    'aria-label="Abrir lista de sessões"'
-                ).classes("af-chat-sidebar-toggle")
-                session_title_label = ui.label("").classes("text-sm font-medium text-gray-700 grow")
+                sidebar_btn = ui.button("Conversas", icon="forum", on_click=lambda: _open_sidebar()).props(
+                    "flat dense no-caps aria-expanded=false aria-controls=af-chat-sidebar "
+                    "data-testid=chat-sidebar-toggle"
+                )
+                session_title_label = ui.label("").classes("text-sm font-medium text-gray-700 grow af-break").props(
+                    "data-testid=chat-title"
+                )
                 # desabilitado até uma sessão existir: antes ficava clicável
                 # sem nenhum efeito (_start_rename só retornava cedo), sem
                 # nada avisando que não tinha nada pra renomear ainda
                 # (achado do critique)
                 rename_btn = ui.button(icon="edit", on_click=lambda: _start_rename()).props(
-                    'flat dense round aria-label="Renomear esta sessão"'
-                ).tooltip("Renomear esta sessão")
+                    'flat dense round aria-label="Renomear esta conversa"'
+                ).tooltip("Renomear esta conversa")
                 rename_btn.disable()
             # Botões de ícone (check/×) em vez de texto "OK"/"×": o "×" cru não
             # tinha aria-label nenhum (achado do critique — único ícone sem
@@ -251,7 +258,7 @@ def render_chat(
             def _on_chat_scroll(e) -> None:
                 follow["bottom"] = e.vertical_percentage >= 0.95 or e.vertical_size <= e.vertical_container_size
 
-            with ui.scroll_area(on_scroll=_on_chat_scroll).classes("w-full h-96 border rounded af-chat-scroll") as chat_scroll:
+            with ui.scroll_area(on_scroll=_on_chat_scroll).classes("w-full border rounded af-chat-scroll") as chat_scroll:
                 log_box = ui.column().classes("w-full gap-1 p-2 af-hide-debug")
                 approval_box = ui.column().classes("w-full")
             with ui.row().classes("w-full items-center justify-center gap-2"):
@@ -272,13 +279,12 @@ def render_chat(
             blocked_row.set_visibility(False)
             with blocked_row:
                 ui.icon("refresh").classes("text-sm text-amber-600")
-                ui.label("Contexto do agente foi reiniciado nesta sessão.").classes("text-xs text-amber-600")
+                ui.label("Contexto do agente foi reiniciado nesta conversa.").classes("text-xs text-amber-600")
                 # ação embutida no próprio aviso (achado do critique: a correção só
                 # existia no botão do topo, fora do aviso — atrito extra bem na hora
                 # em que o usuário já está frustrado)
-                ui.button("Nova sessão", icon="add", on_click=lambda: _new_session()).props(
-                    'flat dense no-caps aria-label="Nova sessão"'
-                ).classes("text-xs text-amber-600")
+                ui.button("Nova conversa", icon="add", on_click=lambda: _new_session()).props("flat dense no-caps").classes("text-xs text-amber-600")
+            unsaved_box = ui.column().classes("w-full")
             # autocomplete de comandos do agente (change add-openspec-to-system-container, D5):
             # aparece acima do campo quando a mensagem começa com "/" e ainda não tem espaço
             cmd_box = ui.column().classes("w-full af-cmd-menu").props(
@@ -298,6 +304,7 @@ def render_chat(
                 ).tooltip("Interromper")
                 interrupt_btn.set_visibility(False)
 
+    confirm = ConfirmDialog()
     current_run: dict = {"id": None, "shown": 0}
     pending_prompt: dict = {"text": None}
     # runs cujo pedido já está na tela: nenhum caminho desenha o mesmo pedido duas vezes (a run
@@ -333,15 +340,19 @@ def render_chat(
             ui.label(text).classes("text-xs text-gray-400")
         empty_hint["el"] = hint
 
-    def _toggle_sidebar() -> None:
-        # só tem efeito visual abaixo de 700px (CSS em theme.py) — no desktop
-        # a sidebar já é sempre visível e o botão fica escondido
-        sidebar_col.classes(toggle="af-open")
-        sidebar_backdrop.classes(toggle="af-open")
+    def _open_sidebar() -> None:
+        sidebar_col.classes(add="af-open")
+        sidebar_backdrop.classes(add="af-open")
+        sidebar_btn.props("aria-expanded=true")
+        # depois de a gaveta aparecer: um elemento oculto não recebe foco
+        ui.run_javascript(f"setTimeout(() => getElement({sidebar_close.id}).$el.focus(), 60)")
 
-    def _close_sidebar() -> None:
+    def _close_sidebar(refocus: bool = False) -> None:
         sidebar_col.classes(remove="af-open")
         sidebar_backdrop.classes(remove="af-open")
+        sidebar_btn.props("aria-expanded=false")
+        if refocus:
+            ui.run_javascript(f"getElement({sidebar_btn.id}).$el.focus()")
 
     def _sync_url() -> None:
         # grava sessão ativa e o estado do switch de Debug na URL (sem
@@ -385,10 +396,10 @@ def render_chat(
     # padrão já usado pro revogar em nível de sistema (system_detail.py).
     revoke_target: dict = {"id": None}
     with ui.dialog() as revoke_dialog, ui.card().classes("w-96"):
-        ui.label("Revogar inferência desta sessão").classes("font-semibold text-lg")
+        ui.label("Revogar inferência desta conversa").classes("font-semibold text-lg")
         ui.label(
-            "O agente deixa de poder chamar o provedor de LLM nesta sessão. "
-            "Não tem como desfazer — pra voltar a conversar, crie uma sessão nova."
+            "O agente deixa de poder chamar o provedor de LLM nesta conversa. "
+            "Não tem como desfazer: para voltar a conversar, crie uma conversa nova."
         ).classes("text-sm text-gray-600")
 
         def _confirm_revoke() -> None:
@@ -436,13 +447,18 @@ def render_chat(
         if fingerprint == getattr(_load_sessions, "_last", None):
             return
         _load_sessions._last = fingerprint
+        # a primeira mensagem cria a conversa e o título dela sai do pedido
+        active_row = next((r for r in rows if r.id == active_session["id"]), None)
+        if active_row is not None:
+            session_title_label.set_text(active_row.title or "conversa sem título")
+            rename_btn.enable()
         sessions_col.clear()
         with sessions_col:
             if not rows:
-                ui.label("Nenhuma sessão ainda.").classes("text-xs text-gray-400")
+                ui.label("Nenhuma conversa ainda.").classes("text-xs text-gray-400")
             for r in rows:
                 sess_id = r.id
-                base_label = r.title or "sessão sem título"
+                base_label = r.title or "conversa sem título"
                 # título + horário numa linha só, mesmo padrão "Nome · horário"
                 # já usado pro remetente das mensagens (_sender_label) — a
                 # primeira versão colocava o horário numa segunda linha abaixo
@@ -473,9 +489,9 @@ def render_chat(
                         # ícone solto e minúsculo parecia quebrado e desalinhado)
                         ui.button(icon="block", color="negative").props(
                             'flat dense round tabindex=-1 aria-disabled=true '
-                            'aria-label="Inferência revogada nesta sessão" data-testid=session-revoked'
-                        ).classes("cursor-default").tooltip("Inferência revogada nesta sessão")
-                    else:
+                            'aria-label="Inferência revogada nesta conversa" data-testid=session-revoked'
+                        ).classes("cursor-default").tooltip("Inferência revogada nesta conversa")
+                    elif can_revoke:
                         # color=negative: sem isto, o mesmo bug de sempre do
                         # NiceGUI (color='primary' por padrão) pintava o ícone
                         # de revogar — uma ação destrutiva — na cor de destaque,
@@ -488,11 +504,10 @@ def render_chat(
                             icon="do_not_disturb_on", color="negative",
                             on_click=lambda sid=sess_id: _open_revoke_dialog(sid),
                         ).props(
-                            'flat dense round aria-label="Revogar inferência desta sessão"'
-                        ).tooltip("Revogar inferência desta sessão")
+                            'flat dense round aria-label="Revogar inferência desta conversa"'
+                        ).tooltip("Revogar inferência desta conversa")
 
     def _revoke_session_inference(sess_id: str) -> None:
-        from .common import notify
         from ..services.systems import revoke_session_inference
 
         try:
@@ -500,7 +515,7 @@ def render_chat(
         except Exception as exc:  # noqa: BLE001 - feedback direto ao operador
             notify(str(exc), kind="negative")
             return
-        notify("Inferência revogada para esta sessão.", kind="warning")
+        notify("Inferência revogada para esta conversa.", kind="warning")
         _load_sessions._last = None
         _load_sessions()
 
@@ -528,7 +543,7 @@ def render_chat(
         with session_scope() as s:
             cs = s.get(ChatSession, sess_id)
             title = cs.title if cs else ""
-            session_title_label.set_text(title or "sessão sem título")
+            session_title_label.set_text(title or "conversa sem título")
             # context_reset: container foi recriado (edição de conexão, provedor,
             # etc.) desde a última mensagem desta sessão — harness_session_id
             # já foi descartado, então reaproveitar daria um contexto vazio sem
@@ -575,7 +590,7 @@ def render_chat(
         from ..db import session_scope
 
         with session_scope() as s:
-            cs = ChatSession(system_id=system.id, user_id=user.id, title="Nova sessão")
+            cs = ChatSession(system_id=system.id, user_id=user.id, title="Nova conversa")
             s.add(cs)
             s.flush()
             sess_id = cs.id
@@ -676,8 +691,6 @@ def render_chat(
         if query is None:
             _set_cmd_open(False)
             return
-        from nicegui import run as _run
-
         from ..services import agent_commands
 
         commands = await _run.io_bound(agent_commands.list_for, system)
@@ -892,6 +905,82 @@ def render_chat(
                     if color_props:
                         msg.props(color_props)
 
+    def _show_new_events(buffer) -> None:
+        events = buffer.snapshot()
+        new = events[current_run["shown"]:]
+        for event in new:
+            render_event(log_box, event)
+        current_run["shown"] = len(events)
+        if new:
+            _scroll_to_end()
+        if any(event.kind == "run_blocked" for event in new):
+            _give_prompt_back(current_run["id"])
+            refresh_unsaved()
+
+    def _give_prompt_back(run_id: str) -> None:
+        """O pedido que não chegou ao agente volta ao campo, a menos que a pessoa já esteja escrevendo outro."""
+        from ..db import session_scope
+
+        with session_scope() as s:
+            run = s.get(AgentRun, run_id)
+            text = run.prompt if run else ""
+        if text and not (prompt.value or "").strip():
+            prompt.set_value(text)
+
+    unsaved: dict = {"shown": False, "busy": False}
+
+    def refresh_unsaved() -> None:
+        """Aviso de alterações não salvas (change permissoes-e-conversa-em-foco, D9). Sai do estado gravado
+        do repositório, não da execução: continua na tela depois de recarregar."""
+        if unsaved["busy"]:  # refazer o aviso agora apagaria o botão que ainda espera o resultado
+            return
+        view = git_remote.get_view(system)
+        blocked = bool(view and view["enabled"] and view["unsaved_blocked"])
+        if blocked == unsaved["shown"]:
+            return
+        unsaved["shown"] = blocked
+        unsaved_box.clear()
+        if not blocked:
+            return
+        with unsaved_box, ui.column().classes("af-app-notice w-full gap-2").props(
+            "role=status data-testid=unsaved-notice"
+        ):
+            ui.label("Há alterações na app que ainda não viraram versão").classes("text-sm font-medium")
+            ui.label(
+                "Chegaram mudanças do GitLab e o agente só continua depois da sua escolha. Guardar cria uma versão "
+                "com as alterações. Descartar volta a app à última versão."
+            ).classes("text-sm")
+            with ui.row().classes("gap-2"):
+                ui.button("Guardar", icon="bookmark_add", on_click=lambda: _decide_unsaved(True)).props(
+                    "no-caps data-testid=unsaved-save"
+                )
+                ui.button("Descartar", icon="delete", on_click=lambda: confirm.ask(
+                    "Descartar alterações",
+                    "O que mudou na app desde a última versão é apagado. Não há como desfazer.",
+                    "Descartar", _discard_unsaved,
+                )).props("outline no-caps color=negative data-testid=unsaved-discard")
+
+    async def _discard_unsaved() -> None:
+        await _decide_unsaved(False)
+
+    async def _decide_unsaved(save: bool) -> None:
+        if unsaved["busy"]:
+            return
+        unsaved["busy"] = True
+        try:
+            await _run.io_bound(git_sync.save_unsaved if save else git_sync.discard_unsaved, system, user)
+        except git_sync.Diverged:
+            notify("Alterações resolvidas, mas o GitLab tem mudanças que não combinam com as desta app. A conversa "
+                   "continua funcionando; avise o administrador pelo cartão Publicação.", "warning")
+        except (git_sync.RemoteError, GitError, NotPermitted) as exc:
+            notify(str(exc), "negative")
+        else:
+            notify("Alterações guardadas numa versão. Já pode enviar o pedido." if save
+                   else "Alterações descartadas. Já pode enviar o pedido.", "positive")
+        finally:
+            unsaved["busy"] = False
+            refresh_unsaved()
+
     def refresh_state() -> None:
         state = queue.system_state(system.id)
         position = state.get("queued", [])
@@ -909,7 +998,7 @@ def render_chat(
             active_session["id"] = state["running_session_id"]
             with _session_scope() as s:
                 cs = s.get(ChatSession, active_session["id"])
-                session_title_label.set_text((cs.title if cs else "") or "sessão sem título")
+                session_title_label.set_text((cs.title if cs else "") or "conversa sem título")
                 active_session["blocked"] = bool(cs.context_reset) if cs else False
             _update_input_blocked()
             _load_sessions()
@@ -922,7 +1011,7 @@ def render_chat(
             # critique). `empty_hint["el"] is None` evita recriar o
             # placeholder a cada tick do timer de 0.5s.
             with log_box:
-                _show_empty_hint("Selecione uma sessão ou crie uma nova para começar.")
+                _show_empty_hint("Peça a primeira mudança da app ou continue uma conversa em \"Conversas\".")
         if running_here:
             if current_run["id"] != state["running"]:
                 # run desta sessão que começou sem passar por esta aba (outra aba, fila):
@@ -934,12 +1023,7 @@ def render_chat(
                 _append_run_prompt(current_run["id"])
             buffer = queue.buffers.get(current_run["id"])
             if buffer:
-                events = buffer.snapshot()
-                for event in events[current_run["shown"]:]:
-                    render_event(log_box, event)
-                if len(events) > current_run["shown"]:
-                    _scroll_to_end()
-                current_run["shown"] = len(events)
+                _show_new_events(buffer)
             interrupt_btn.set_visibility(True)
             _update_input_blocked()
             # queue.pending_gates reflete só o pedido ATUALMENTE pendente — ao contrário
@@ -959,14 +1043,9 @@ def render_chat(
             if current_run["id"] is not None:
                 buffer = queue.buffers.get(current_run["id"])
                 if buffer:
-                    events = buffer.snapshot()
-                    for event in events[current_run["shown"]:]:
-                        render_event(log_box, event)
-                    if len(events) > current_run["shown"]:
-                        _scroll_to_end()
-                    current_run["shown"] = len(events)
+                    _show_new_events(buffer)
             if state["running"] is not None:
-                set_state("agente ocupado em outra sessão", busy=True)
+                set_state("agente ocupado em outra conversa", busy=True)
             elif position:
                 set_state(f"{len(position)} pedido(s) na fila", busy=True)
             else:
@@ -1081,5 +1160,7 @@ def render_chat(
             owned = cs is not None and cs.system_id == system.id and cs.user_id == user.id
         if owned:
             _switch_session(initial_session_id)
+    refresh_unsaved()
     ui.timer(2.0, _load_sessions)
+    ui.timer(2.0, refresh_unsaved)
     ui.timer(0.5, refresh_state)

@@ -1,16 +1,20 @@
-"""Aba Implantação de um sistema só implantação (change add-deploy-only-system, D9): repositório
-com chave só leitura, versões com "Implantar", versão atual, modo automático, webhook e histórico.
-Rollback é implantar uma tag anterior pelo mesmo botão."""
+"""Telas de um sistema só implantação (changes add-deploy-only-system, D9, e
+permissoes-e-conversa-em-foco, D3/D4): as versões e o histórico, para quem gerencia a app, e o
+repositório, o modo automático e o webhook, nos ajustes técnicos. Voltar a uma versão é implantar
+uma tag anterior pelo mesmo botão."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from nicegui import run as _run
 from nicegui import ui
 
 from .. import deploy, git_sync
 from ..config import get_settings
-from ..services import git_remote
-from .common import notify
+from ..services import admin_requests, git_remote
+from .app_panel import render_ask_admin
+from .common import checked, notify, short_time
 from .status import render_dot
 
 _STATUS = {"running": "em andamento", "succeeded": "sucesso", "failed": "falha", "rolled_back": "voltou à anterior"}
@@ -23,10 +27,117 @@ def _webhook_url(system_id: str) -> str:
     return f"{base}/hooks/gitlab/{system_id}"
 
 
-def render_deploy_tab(system, user) -> None:
+def render_versions(system, user, open_repository: Callable[[], None] | None) -> None:
+    """Versões do repositório com "Implantar" e histórico de implantações. `open_repository`: para
+    admins, abre a configuração do repositório."""
+    with ui.card().classes("w-full"):
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label("Versões").classes("font-semibold")
+            ui.button("Atualizar", icon="refresh", on_click=lambda: refresh_versions()).props(
+                "flat dense data-testid=deploy-refresh")
+        current_label = ui.label("").classes("text-sm").props("data-testid=deploy-current")
+        versions_box = ui.column().classes("w-full gap-1")
+
+    async def do_deploy(tag: str) -> None:
+        notify(f"Implantando {tag}…", "info")
+        try:
+            result = await _run.io_bound(deploy.deploy_by_user, system, user, tag)
+        except deploy.DeployError as exc:
+            notify(str(exc), "negative")
+            return
+        if result["status"] == "succeeded":
+            notify(f"{tag} implantada." + (f" {result['detail']}" if result["detail"] else ""), "positive")
+        else:
+            notify(f"{tag} não foi implantada: {result['detail']}", "negative")
+        await refresh_versions()
+        refresh_history()
+
+    async def refresh_versions() -> None:
+        current = deploy.current_deployment(system.id)
+        current_label.set_text(
+            f"Versão atual: {current['tag']} ({current['commit_sha'][:8]})" if current else "Nenhuma versão implantada ainda."
+        )
+        remote = git_remote.get_view(system)
+        if remote is None or not remote["url"] or not remote["host_key_confirmed"]:
+            versions_box.clear()
+            with versions_box:
+                _render_not_linked()
+            return
+        try:
+            versions = await _run.io_bound(deploy.list_versions, system)
+        except (deploy.DeployError, git_sync.RemoteError, git_remote.InvalidRemote) as exc:
+            versions, error = [], str(exc)
+        else:
+            error = None
+        versions_box.clear()
+        with versions_box:
+            if error:
+                ui.label(error).classes("text-sm text-gray-500").props("data-testid=deploy-versions-error")
+                return
+            if not versions:
+                ui.label("Nenhuma versão disponível ainda.").classes("text-sm text-gray-500")
+                return
+            for version in versions:
+                with ui.row().classes("w-full items-center gap-3").props(f"data-testid=deploy-version-{version['tag']}"):
+                    ui.label(version["tag"]).classes("font-mono w-32")
+                    ui.label(version["sha"][:8]).classes("font-mono text-xs text-gray-500 w-20")
+                    if version["current"]:
+                        render_dot("atual", "ok").props("data-testid=deploy-version-current")
+                    elif version["deployed"]:
+                        render_dot("já implantada", "neutral")
+                    ui.space()
+                    ui.button("Implantar", icon="rocket_launch",
+                              on_click=lambda t=version["tag"]: do_deploy(t)).props(
+                        f"dense outline data-testid=deploy-run-{version['tag']}")
+
+    def _render_not_linked() -> None:
+        ui.label(
+            "Esta app ainda não está ligada a um repositório. Um administrador precisa ligá-la antes da "
+            "primeira implantação."
+        ).classes("text-sm").props("data-testid=deploy-not-linked")
+        if open_repository is not None:
+            ui.button("Ligar ao GitLab", icon="settings", on_click=open_repository).props(
+                "outline no-caps data-testid=publication-configure"
+            )
+            return
+        request = admin_requests.get_open(system.id, admin_requests.GIT_SETUP)
+        render_ask_admin(system, user, admin_requests.GIT_SETUP, request["created_at"] if request else None,
+                         "Pedir ao administrador", refresh_versions)
+
+
+    with ui.card().classes("w-full"):
+        ui.label("Histórico de implantações").classes("font-semibold")
+        history_box = ui.column().classes("w-full gap-1").props("data-testid=deploy-history")
+
+    def refresh_history() -> None:
+        history_box.clear()
+        with history_box:
+            rows = deploy.list_deployments(system.id)
+            if not rows:
+                ui.label("Nenhuma implantação ainda.").classes("text-sm text-gray-500")
+                return
+            for row in rows:
+                with ui.column().classes("w-full gap-0 border-b pb-1").props(f"data-testid=deploy-history-{row['id']}"):
+                    with ui.row().classes("items-center gap-3"):
+                        ui.label(row["tag"]).classes("font-mono")
+                        ui.label((row["commit_sha"] or "")[:8]).classes("font-mono text-xs text-gray-500")
+                        render_dot(_STATUS.get(row["status"], row["status"]),
+                                   {"succeeded": "ok", "running": "warn"}.get(row["status"], "danger")
+                                   ).props(f"data-testid=deploy-history-status-{row['status']}")
+                        ui.label(_TRIGGER.get(row["trigger"], row["trigger"])).classes("text-xs text-gray-500")
+                        ui.label(short_time(row["created_at"])).classes("text-xs text-gray-500")
+                    if row["detail"]:
+                        ui.label(row["detail"]).classes("text-xs text-gray-500")
+
+    ui.timer(0.1, refresh_versions, once=True)
+    refresh_history()
+    ui.timer(10.0, refresh_history)
+
+
+def render_repository_settings(system, user) -> None:
     ui.label(
-        "Implanta neste sistema só versões (tags) do repositório GitLab que estão na branch de "
-        "destino. O portal só lê o repositório; nunca envia nada a ele."
+        "O portal só lê o repositório; nunca envia nada a ele. Só entram as versões (tags) que estão na "
+        "branch de destino."
     ).classes("text-sm text-gray-500 mb-2")
 
     view = git_remote.ensure_remote(system, user)
@@ -70,7 +181,6 @@ def render_deploy_tab(system, user) -> None:
                 notify(str(exc), "negative")
                 return
             notify("Repositório salvo. Teste a conexão para confirmar o servidor.", "positive")
-            refresh_versions()
 
         with ui.row().classes("gap-2 items-center"):
             ui.button("Salvar", icon="save", on_click=save_repo).props("data-testid=deploy-save")
@@ -90,6 +200,7 @@ def render_deploy_tab(system, user) -> None:
         ui.label("Confira se a impressão digital abaixo é a do seu GitLab antes de continuar.").classes("text-sm")
         host_fp = ui.label("").classes("font-mono text-xs").props("data-testid=deploy-host-fingerprint")
 
+        @checked
         async def confirm_host() -> None:
             git_remote.confirm_host_key(system, user, state["pending_host"])
             host_dialog.close()
@@ -100,16 +211,15 @@ def render_deploy_tab(system, user) -> None:
             ui.button("Confirmar", on_click=confirm_host).props("data-testid=deploy-confirm-host")
 
     async def _check_access() -> None:
-        secrets = git_remote.load_secrets(system.id)
         try:
-            await _run.io_bound(git_sync.check_access, system.slug, secrets)
-        except git_sync.RemoteError as exc:
+            await _run.io_bound(git_sync.test_access, system, user)
+        except (git_sync.RemoteError, git_remote.InvalidRemote) as exc:
             notify(str(exc), "negative")
             return
         notify("Conexão válida.", "positive")
         _host_state()
-        refresh_versions()
 
+    @checked
     async def test_connection() -> None:
         current = git_remote.get_view(system)
         if not current or not current["url"]:
@@ -127,57 +237,6 @@ def render_deploy_tab(system, user) -> None:
         state["pending_host"] = scanned.key
         host_fp.set_text("\n".join(scanned.fingerprints))
         host_dialog.open()
-
-    # --- versão atual e versões -------------------------------------------------------------
-    with ui.card().classes("w-full max-w-3xl mt-2"):
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("Versões").classes("font-semibold")
-            ui.button("Atualizar", icon="refresh", on_click=lambda: refresh_versions()).props(
-                "flat dense data-testid=deploy-refresh")
-        current_label = ui.label("").classes("text-sm").props("data-testid=deploy-current")
-        versions_box = ui.column().classes("w-full gap-1")
-
-    async def do_deploy(tag: str) -> None:
-        notify(f"Implantando {tag}…", "info")
-        try:
-            result = await _run.io_bound(deploy.deploy_by_user, system, user, tag)
-        except deploy.DeployError as exc:
-            notify(str(exc), "negative")
-            return
-        if result["status"] == "succeeded":
-            notify(f"{tag} implantada." + (f" {result['detail']}" if result["detail"] else ""), "positive")
-        else:
-            notify(f"{tag} não foi implantada: {result['detail']}", "negative")
-        refresh_versions()
-        refresh_history()
-
-    def refresh_versions() -> None:
-        current = deploy.current_deployment(system.id)
-        current_label.set_text(
-            f"Versão atual: {current['tag']} ({current['commit_sha'][:8]})" if current else "Nenhuma versão implantada ainda."
-        )
-        versions_box.clear()
-        with versions_box:
-            try:
-                versions = deploy.list_versions(system)
-            except (deploy.DeployError, git_sync.RemoteError, git_remote.InvalidRemote) as exc:
-                ui.label(str(exc)).classes("text-sm text-gray-500").props("data-testid=deploy-versions-error")
-                return
-            if not versions:
-                ui.label("Nenhuma tag do padrão no repositório.").classes("text-sm text-gray-500")
-                return
-            for version in versions:
-                with ui.row().classes("w-full items-center gap-3").props(f"data-testid=deploy-version-{version['tag']}"):
-                    ui.label(version["tag"]).classes("font-mono w-32")
-                    ui.label(version["sha"][:8]).classes("font-mono text-xs text-gray-500 w-20")
-                    if version["current"]:
-                        render_dot("atual", "ok").props("data-testid=deploy-version-current")
-                    elif version["deployed"]:
-                        render_dot("já implantada", "neutral")
-                    ui.space()
-                    ui.button("Implantar", icon="rocket_launch",
-                              on_click=lambda t=version["tag"]: do_deploy(t)).props(
-                        f"dense outline data-testid=deploy-run-{version['tag']}")
 
     # --- modo automático e webhook ----------------------------------------------------------
     with ui.card().classes("w-full max-w-3xl mt-2"):
@@ -215,8 +274,13 @@ def render_deploy_tab(system, user) -> None:
         secret_input = ui.input("Segredo", value=deploy.webhook_secret(system.id)).props(
             "readonly data-testid=deploy-webhook-secret").classes("w-full font-mono text-xs")
 
+        @checked
         def rotate_secret() -> None:
-            secret_input.set_value(deploy.rotate_webhook_secret(system, user))
+            try:
+                secret_input.set_value(deploy.rotate_webhook_secret(system, user))
+            except deploy.DeployError as exc:
+                notify(str(exc), "negative")
+                return
             notify("Segredo trocado. Atualize o webhook no GitLab.", "info")
 
         with ui.row().classes("gap-2"):
@@ -225,32 +289,3 @@ def render_deploy_tab(system, user) -> None:
                       ).props("outline")
             ui.button("Trocar segredo", icon="autorenew", on_click=rotate_secret).props(
                 "outline data-testid=deploy-webhook-rotate")
-
-    # --- histórico ---------------------------------------------------------------------------
-    with ui.card().classes("w-full max-w-3xl mt-2"):
-        ui.label("Histórico de implantações").classes("font-semibold")
-        history_box = ui.column().classes("w-full gap-1").props("data-testid=deploy-history")
-
-    def refresh_history() -> None:
-        history_box.clear()
-        with history_box:
-            rows = deploy.list_deployments(system.id)
-            if not rows:
-                ui.label("Nenhuma implantação ainda.").classes("text-sm text-gray-500")
-                return
-            for row in rows:
-                with ui.column().classes("w-full gap-0 border-b pb-1").props(f"data-testid=deploy-history-{row['id']}"):
-                    with ui.row().classes("items-center gap-3"):
-                        ui.label(row["tag"]).classes("font-mono")
-                        ui.label((row["commit_sha"] or "")[:8]).classes("font-mono text-xs text-gray-500")
-                        render_dot(_STATUS.get(row["status"], row["status"]),
-                                   {"succeeded": "ok", "running": "warn"}.get(row["status"], "danger")
-                                   ).props(f"data-testid=deploy-history-status-{row['status']}")
-                        ui.label(_TRIGGER.get(row["trigger"], row["trigger"])).classes("text-xs text-gray-500")
-                        ui.label((row["created_at"] or "")[:19].replace("T", " ")).classes("text-xs text-gray-500")
-                    if row["detail"]:
-                        ui.label(row["detail"]).classes("text-xs text-gray-500")
-
-    refresh_versions()
-    refresh_history()
-    ui.timer(10.0, refresh_history)

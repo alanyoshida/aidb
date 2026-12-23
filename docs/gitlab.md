@@ -39,7 +39,7 @@ No GitLab Free a aprovação de merge request é opcional; a garantia de revisã
 
 ## 4. Chave de implantação
 
-Na aba **Repositório** do sistema, copie a chave pública e cadastre-a em **Settings › Repository ›
+Quem faz esta parte é um admin do AIDB. Na tela da app, em **Ajustes técnicos → Git e branches**, copie a chave pública e cadastre-a em **Settings › Repository ›
 Deploy keys** com **Grant write permissions**. Quem cadastra importa:
 
 - O GitLab trata o push como sendo de quem cadastrou a chave. Cadastre com alguém que pode empurrar
@@ -47,15 +47,17 @@ Deploy keys** com **Grant write permissions**. Quem cadastra importa:
 - Push, merge request e pipeline aparecem em nome dessa pessoa; os commits continuam com o editor do
   AIDB como autor.
 
-## 5. Token de API (opcional, para a promoção)
+## 5. Token de API (recomendado, para o envio para aprovação)
 
 Em **Settings › Access tokens**, crie um token de projeto com papel **Developer** e escopo **api** e
-cadastre-o na aba **Repositório** ("Testar token" confere o acesso). Sem token, "Solicitar promoção"
-mostra o link de criação do merge request já preenchido.
+cadastre-o em **Git e branches** ("Testar token" confere o acesso). Prefira o token de projeto ao pessoal:
+ele não deixa de valer quando alguém sai do GitLab e só alcança este projeto. Com o token, "Enviar para
+aprovação" abre o merge request e a tela da app acompanha se ele foi aceito ou fechado. Sem token, o dono
+recebe o link de criação do merge request já preenchido e a situação não é acompanhada.
 
 ## 6. Primeiro envio e a `main`
 
-Na aba **Repositório**: salve o endereço SSH, **Testar conexão** (confira a impressão digital do
+Em **Git e branches**: salve o endereço SSH, **Testar conexão** (confira a impressão digital do
 servidor), **Ativar vínculo**. O primeiro envio cria a `homolog`. Crie então a `main` a partir da
 `homolog` e marque-a como branch padrão — a partir daí as promoções seguem por merge request.
 
@@ -65,7 +67,7 @@ O portal de produção é outra instalação, com banco próprio e `APPAIFORGE_I
 Cada sistema dele lê o mesmo projeto do GitLab e implanta as tags da `main`
 (ver [Sistema só implantação](guia-de-uso.md#sistema-só-implantação)).
 
-- **Chave só leitura.** Na aba **Implantação** do sistema de produção, copie a chave pública e
+- **Chave só leitura.** Em **Ajustes técnicos → Repositório e implantação automática** do sistema de produção, um admin copia a chave pública e
   cadastre-a em **Settings › Repository › Deploy keys** **sem** marcar *Grant write permissions*. O
   portal de produção só lê o repositório; com essa chave, nem conseguiria escrever.
 - **Tags protegidas.** Proteja o padrão das tags de versão (**Settings › Repository › Protected
@@ -73,7 +75,7 @@ Cada sistema dele lê o mesmo projeto do GitLab e implanta as tags da `main`
   que a tag aponta no momento e confere que ele está na `main`. Uma tag movida não engana essa
   conferência, mas fica registrada com o commit novo.
 - **Webhook (opcional).** Com a implantação automática por webhook, cadastre em **Settings ›
-  Webhooks** o **endereço** e o **segredo** mostrados na aba, com o evento **Tag push events**. O
+  Webhooks** o **endereço** e o **segredo** mostrados ali, com o evento **Tag push events**. O
   GitLab precisa alcançar o portal de produção. Numa rede interna, o administrador do GitLab pode
   ter que liberar requisições para a rede local (**Admin › Settings › Network › Outbound
   requests**). Quando o GitLab não alcança o portal, use a consulta periódica, que não precisa de

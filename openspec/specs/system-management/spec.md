@@ -17,21 +17,6 @@ O portal SHALL permitir que usuários do tipo `editor` cadastrem sistemas com no
 - **WHEN** um editor cadastra sistema com slug já existente
 - **THEN** o portal recusa o cadastro e informa o conflito
 
-### Requirement: Provedor de LLM configurável por sistema
-O portal SHALL permitir escolher, no cadastro do sistema, o provedor e o modelo de LLM — dentre os provedores do catálogo — a ser usado pelo seu agente, com provedor padrão GLM quando não informado.
-
-#### Scenario: Cadastro sem escolha de provedor
-- **WHEN** um sistema é criado sem provedor informado
-- **THEN** o sistema usa o provedor padrão GLM e o modelo padrão associado
-
-#### Scenario: Dono altera provedor do sistema
-- **WHEN** o dono altera o provedor/modelo de um sistema existente
-- **THEN** as próximas conversas com o agente usam a nova configuração
-
-#### Scenario: Provedor do catálogo disponível na escolha
-- **WHEN** um editor cria um sistema ou edita o provedor de um sistema existente
-- **THEN** as opções de provedor e modelo vêm do catálogo de provedores
-
 ### Requirement: Visibilidade de sistemas conforme permissão
 O portal SHALL listar para cada usuário somente os sistemas dos quais ele é dono ou admin, e, para os demais, apenas os vinculados a grupos dos quais é membro.
 
@@ -77,7 +62,7 @@ O portal SHALL exibir, em cada card da lista de sistemas, o botão "Abrir app", 
 
 #### Scenario: Editar pelo card
 - **WHEN** o dono clica em "Editar" no card de um sistema
-- **THEN** o portal abre a tela do sistema, onde nome, provedor, rede e capa podem ser alterados
+- **THEN** o portal abre a tela do sistema, onde conversa com o agente e altera nome e capa
 
 #### Scenario: Sistema que ainda não está ativo
 - **WHEN** o sistema está provisionando, em erro ou arquivado
@@ -116,3 +101,26 @@ O portal SHALL exibir o estado do sistema, na lista de sistemas e no cabeçalho 
 #### Scenario: Estado muda com a tela aberta
 - **WHEN** o estado do sistema muda enquanto a tela do sistema está aberta
 - **THEN** o indicador e o texto passam ao novo estado sem recarregar a página
+
+### Requirement: Provedor de LLM escolhido pelo admin
+O portal SHALL permitir que um admin escolha, no cadastro do sistema ou depois, o provedor e o modelo de LLM — dentre os provedores do catálogo — a ser usado pelo seu agente. Um sistema criado sem essa escolha, inclusive todo sistema criado por um editor, SHALL usar o provedor e o modelo padrão do portal, com provedor padrão GLM.
+
+#### Scenario: Cadastro sem escolha de provedor
+- **WHEN** um sistema é criado sem provedor informado
+- **THEN** o sistema usa o provedor padrão GLM e o modelo padrão associado
+
+#### Scenario: Editor cria sem ver o provedor
+- **WHEN** um editor abre a criação de sistema
+- **THEN** o formulário não mostra o provedor de LLM e o sistema criado usa o padrão
+
+#### Scenario: Admin altera provedor do sistema
+- **WHEN** um admin altera o provedor/modelo de um sistema existente
+- **THEN** as próximas conversas com o agente usam a nova configuração
+
+#### Scenario: Escolha pedida pelo editor é recusada
+- **WHEN** um pedido para criar um sistema com provedor escolhido, ou para mudar o provedor, chega em nome de quem não é admin
+- **THEN** o portal recusa com mensagem de permissão insuficiente
+
+#### Scenario: Provedor do catálogo disponível na escolha
+- **WHEN** um admin cria um sistema ou edita o provedor de um sistema existente
+- **THEN** as opções de provedor e modelo vêm do catálogo de provedores

@@ -1,5 +1,5 @@
-"""E2E browser: capa e ações no card, marca do portal e barra lateral do sistema
-(changes capa-e-acoes-no-card-de-sistema, logo-e-nome-do-portal e sidebar-lateral-do-sistema).
+"""E2E browser: capa e ações no card, marca do portal e ajustes técnicos
+(changes capa-e-acoes-no-card-de-sistema, logo-e-nome-do-portal e permissoes-e-conversa-em-foco).
 
 Stack fake: não depende de LLM. Usa o admin de demonstração; cada teste devolve o estado que mudou
 (capa removida, marca no padrão)."""
@@ -10,6 +10,7 @@ import time
 import uuid
 
 import pytest
+from catalog_flow import archive_app, open_side_page, open_technical, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -30,6 +31,7 @@ def suffix() -> str:
 
 def _login(page, email: str = ADMIN_EMAIL, password: str = ADMIN_PASSWORD) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -39,11 +41,13 @@ def _login(page, email: str = ADMIN_EMAIL, password: str = ADMIN_PASSWORD) -> No
 def _create_system(page, name: str, slug: str) -> str:
     """Cria um sistema com agente (stack fake) e devolve o id."""
     page.goto("/systems/new")
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill(name)
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
     page.wait_for_url("**/systems/*", timeout=30_000)
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page)
     start = time.time()
     while time.time() - start < 60:
         if "ativo" in page.locator(".q-badge").all_inner_texts():
@@ -53,9 +57,8 @@ def _create_system(page, name: str, slug: str) -> str:
 
 
 def _archive_current_system(page) -> None:
-    page.get_by_role("tab", name="Configurações").click()
-    page.get_by_role("button", name="Arquivar sistema").click()
-    page.wait_for_url("**/", timeout=30_000)
+    page.wait_for_url("**/systems/*", timeout=30_000)
+    archive_app(page, page.url.split("/systems/")[1].split("?")[0])
 
 
 def test_card_tem_capa_padrao_botoes_com_icone_e_upload_de_capa(page, suffix):
@@ -77,7 +80,7 @@ def test_card_tem_capa_padrao_botoes_com_icone_e_upload_de_capa(page, suffix):
         page.wait_for_url("**/systems/*", timeout=30_000)
 
         # imagem inválida (SVG renomeado) é recusada; PNG válido vira a capa
-        page.get_by_role("tab", name="Configurações").click()
+        page.locator('[data-testid=edit-identity]').click()
         upload = page.locator('[data-testid=cover-upload] input[type=file]')
         upload.set_input_files({"name": "capa.png", "mimeType": "image/png", "buffer": SVG})
         page.get_by_text("formato não aceito").wait_for(timeout=15_000)
@@ -93,7 +96,7 @@ def test_card_tem_capa_padrao_botoes_com_icone_e_upload_de_capa(page, suffix):
         # remover volta à capa padrão
         card.locator('[data-testid=card-edit]').click()
         page.wait_for_url("**/systems/*", timeout=30_000)
-        page.get_by_role("tab", name="Configurações").click()
+        page.locator('[data-testid=edit-identity]').click()
         page.locator('[data-testid=cover-remove]').click()
         page.get_by_text("Capa removida").wait_for(timeout=15_000)
         page.goto("/")
@@ -108,45 +111,43 @@ def test_card_tem_capa_padrao_botoes_com_icone_e_upload_de_capa(page, suffix):
             _archive_current_system(page)
 
 
-def test_barra_lateral_recolhe_lembra_o_estado_e_guarda_a_secao_na_url(page, suffix):
-    name = f"Barra {suffix}"
+def test_ajustes_tecnicos_guardam_a_secao_na_url_e_voltam_a_conversa(page, suffix):
     _login(page)
-    system_id = _create_system(page, name, f"barra-{suffix}")
+    system_id = _create_system(page, f"Ajustes {suffix}", f"ajustes-{suffix}")
     try:
         page.goto(f"/systems/{system_id}")
-        sidebar = page.locator("aside.q-drawer")
-        sidebar.wait_for(timeout=30_000)
-        assert sidebar.bounding_box()["width"] > 200  # expandida, com nomes
-        for section in ("Chat", "Editor", "Conexões", "Domínios", "Checkpoints", "Repositório", "Configurações", "Auditoria"):
-            page.get_by_role("tab", name=section).wait_for()
+        wait_app_screen(page)
+        assert page.locator("aside.q-drawer").count() == 0
+        for card in ("app-databases", "app-publication", "app-versions"):
+            assert page.locator(f"[data-testid={card}]").is_visible()
 
-        # hambúrguer recolhe para a coluna de ícones; o estado sobrevive ao recarregamento
-        page.locator('[data-testid=sidebar-toggle]').click()
-        page.wait_for_function("document.querySelector('aside.q-drawer').getBoundingClientRect().width < 100")
+        for section in ("repo", "model", "net", "editor", "audit", "lifecycle"):
+            open_technical(page, section)
+            page.wait_for_function(f"location.search.includes('tab={section}')")
+            assert page.locator("[data-testid=system-title]").is_visible()
+            assert not page.locator("[data-testid=app-panel]").is_visible()
+
+        # recarregar mantém a seção; voltar limpa a URL
+        page.goto(f"/systems/{system_id}?tab=audit")
         page.reload()
-        page.wait_for_function("document.querySelector('aside.q-drawer.q-drawer--mini')")
-        page.locator('[data-testid=sidebar-toggle]').click()
-        page.wait_for_function("document.querySelector('aside.q-drawer').getBoundingClientRect().width > 200")
+        page.locator("[data-testid=section-audit]").wait_for(timeout=30_000)
+        page.locator("[data-testid=back-to-app]").click()
+        wait_app_screen(page)
+        page.wait_for_function("!location.search.includes('tab=')")
 
-        # a seção aberta vai para a URL e o recarregamento a mantém
-        page.get_by_role("tab", name="Auditoria").click()
-        page.wait_for_function("location.search.includes('tab=audit')")
-        page.reload()
-        page.wait_for_function("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label') === 'Auditoria'")
-
-        # seção desconhecida cai no Chat
-        page.goto(f"/systems/{system_id}?tab=naoexiste")
-        page.wait_for_function("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label') === 'Chat'")
+        # id antigo ou desconhecido abre a conversa
+        for old in ("conn", "cfg", "naoexiste"):
+            page.goto(f"/systems/{system_id}?tab={old}")
+            wait_app_screen(page)
+            assert page.locator("[data-testid=back-to-app]").count() == 0
     finally:
-        page.evaluate("localStorage.removeItem('af-sidebar-mini')")
-        page.goto(f"/systems/{system_id}")
-        _archive_current_system(page)
+        archive_app(page, system_id)
 
 
 def _reset_brand(page) -> None:
     """Marca no padrão: sem logo e com o nome AIDB (espera o painel montar antes de olhar o botão)."""
     page.goto("/admin")
-    page.locator('[data-testid=tab-brand]').click()
+    open_side_page(page, "admin", "brand")
     page.locator('[data-testid=brand-name-input]').wait_for(timeout=15_000)
     page.wait_for_timeout(500)
     if page.locator('[data-testid=brand-logo-remove]').is_visible():
@@ -162,7 +163,7 @@ def test_admin_troca_logo_e_nome_da_marca_e_volta_ao_padrao(page):
     _reset_brand(page)  # parte do padrão, mesmo que uma execução anterior tenha parado no meio
     try:
         page.goto("/admin")
-        page.locator('[data-testid=tab-brand]').click()
+        open_side_page(page, "admin", "brand")
         page.locator('[data-testid=brand-name-input]').fill("Marca E2E")
         page.locator('[data-testid=brand-name-save]').click()
         page.get_by_text("Nome da marca salvo.").wait_for(timeout=15_000)
@@ -172,7 +173,7 @@ def test_admin_troca_logo_e_nome_da_marca_e_volta_ao_padrao(page):
 
         # logo inválido é recusado; PNG válido substitui o texto na barra e no login
         page.goto("/admin")
-        page.locator('[data-testid=tab-brand]').click()
+        open_side_page(page, "admin", "brand")
         upload = page.locator('[data-testid=brand-logo-upload] input[type=file]')
         upload.set_input_files({"name": "logo.png", "mimeType": "image/png", "buffer": SVG})
         page.get_by_text("formato não aceito").wait_for(timeout=15_000)

@@ -2,7 +2,7 @@
 #
 # Portal de homologação (harness fake) + GitLab CE + GitLab Runner, para testar o vínculo de um
 # sistema com um repositório remoto de ponta a ponta: envio dos checkpoints, merges humanos na
-# branch de trabalho, solicitação de promoção e pipeline que cria a tag de versão.
+# branch de trabalho, envio para aprovação e pipeline que cria a tag de versão.
 #
 # Mais um portal de produção (change add-deploy-only-system), com banco, volumes e Traefik
 # próprios: só sistemas só implantação, que implantam as tags do mesmo GitLab. Portal de

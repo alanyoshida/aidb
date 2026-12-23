@@ -8,6 +8,7 @@ e2e-vendas (app_user, grupo e2e-vendas — nunca cadastrado no portal), e2e-semr
 import uuid
 
 import pytest
+from catalog_flow import open_admin, open_side_page, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -44,7 +45,7 @@ def _breakglass_login(page) -> None:
 
 
 def _wait_system_active(page) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page)
     for _ in range(60):
         badges = page.locator(".q-badge").all_inner_texts()
         if "ativo" in badges:
@@ -82,6 +83,8 @@ def system(browser):
 
     _sso_login(page, "e2e-editor")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator("[data-testid=system-name]").wait_for(timeout=30_000)
+    ready(page)
     page.locator("[data-testid=system-name]").fill("Sistema SSO")
     page.locator("[data-testid=system-slug]").fill(slug)
     page.locator("[data-testid=create-system]").click()
@@ -96,8 +99,7 @@ def system(browser):
     _logout(page)
 
     _breakglass_login(page)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Grupos").click()
+    open_admin(page, "groups")
     page.get_by_role("button", name="Novo grupo").click()
     page.locator("[data-testid=new-group-name]").fill("e2e-financeiro")
     page.locator("[data-testid=create-group]").click()
@@ -125,11 +127,11 @@ def test_login_sso_por_papel_sem_formulario_local(page):
 
 def test_admin_do_idp_ve_usuarios_somente_leitura(page):
     _sso_login(page, "e2e-admin")
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.locator("[data-testid=users-managed-by-idp]").wait_for(timeout=30_000)
     assert page.get_by_role("button", name="Novo usuário").count() == 0
     page.locator('[data-testid="user-card:e2e-admin@e2e-oidc.local"]').wait_for(timeout=30_000)
-    page.get_by_role("tab", name="Grupos").click()
+    open_side_page(page, "admin", "groups")
     assert page.get_by_role("button", name="Adicionar membro a um grupo").count() == 0
 
 
@@ -162,8 +164,7 @@ def test_grupo_visto_aparece_como_sugestao(page, system):
     _sso_login(page, "e2e-vendas")  # registra e2e-vendas como grupo visto
     _logout(page)
     _breakglass_login(page)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Grupos").click()
+    open_admin(page, "groups")
     page.get_by_role("button", name="Novo grupo").click()
     page.locator('[data-testid="group-suggestion:e2e-vendas"]').wait_for(timeout=30_000)
     page.locator("[data-testid=new-group-name]").fill("nome-nunca-visto")
@@ -193,12 +194,15 @@ def test_break_glass_entra_e_usuario_comum_nao(page):
 def test_db_manager_do_idp_abre_o_catalogo(page):
     """change add-db-manager-role, task 2.5: `e2e-dba` tem `editor` e `db_manager` no token."""
     _sso_login(page, "e2e-dba")
-    page.locator("[data-testid=nav-databases]").click()
+    ready(page)
+    page.locator("[data-testid=nav-gear]").click()
+    assert page.locator("[data-testid=nav-admin-users]").count() == 0, "db_manager não é admin"
+    page.locator("[data-testid=nav-databases-catalog]").click()
     page.locator("[data-testid=new-catalog-connection]").wait_for(timeout=30_000)
     _logout(page)
 
     # quem só tem `editor` não vê o catálogo
     _sso_login(page, "e2e-editor")
-    assert page.locator("[data-testid=nav-databases]").count() == 0
+    assert page.locator("[data-testid=nav-gear]").count() == 0
     page.goto("/databases")
     page.locator("[data-testid=databases-forbidden]").wait_for(timeout=30_000)

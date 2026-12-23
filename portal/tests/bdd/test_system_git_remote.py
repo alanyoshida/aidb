@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "integration"))
 
 from appaiforge import auth, checkpoints, git_sync  # noqa: E402
 from appaiforge.services import git_remote  # noqa: E402
+from tests.conftest import admin_user
 
 scenarios("features/system_git_remote.feature")
 
@@ -74,16 +75,16 @@ def sistema_com_checkpoint(env, clean_db):
 def sistema_configurado(env, clean_db):
     sistema_com_checkpoint(env, clean_db)
     server = _server()
-    view = git_remote.configure(_ctx["system"], _ctx["owner"], url=server.url)
+    view = git_remote.configure(_ctx["system"], admin_user(), url=server.url)
     server.authorize(view["public_key"])
-    git_remote.confirm_host_key(_ctx["system"], _ctx["owner"],
+    git_remote.confirm_host_key(_ctx["system"], admin_user(),
                                 git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
 
 
 @given("um sistema vinculado ao repositório remoto")
 def sistema_vinculado(env, clean_db):
     sistema_configurado(env, clean_db)
-    git_sync.activate(_ctx["system"], _ctx["owner"])
+    git_sync.activate(_ctx["system"], admin_user())
 
 
 @given("dois sistemas com repositório configurado")
@@ -91,26 +92,26 @@ def dois_sistemas(env, clean_db):
     _ctx["keys"] = []
     for _ in range(2):
         owner, system = _new_system(f"bdd-dois-{os.urandom(3).hex()}")
-        _ctx["keys"].append(git_remote.configure(system, owner, url="git@h:a/b.git")["public_key"])
+        _ctx["keys"].append(git_remote.configure(system, admin_user(), url="git@h:a/b.git")["public_key"])
 
 
-@when("o editor informa apenas o endereço do repositório")
+@when("o admin informa apenas o endereço do repositório")
 def informa_endereco():
-    _ctx["view"] = git_remote.configure(_ctx["system"], _ctx["owner"], url="git@gitlab.exemplo.com:time/app.git")
+    _ctx["view"] = git_remote.configure(_ctx["system"], admin_user(), url="git@gitlab.exemplo.com:time/app.git")
 
 
-@when(parsers.parse('o editor informa o endereço "{url}"'))
+@when(parsers.parse('o admin informa o endereço "{url}"'))
 def informa_endereco_invalido(url):
     try:
-        git_remote.configure(_ctx["system"], _ctx["owner"], url=url)
+        git_remote.configure(_ctx["system"], admin_user(), url=url)
         _ctx["error"] = None
     except git_remote.InvalidRemote as exc:
         _ctx["error"] = str(exc)
 
 
-@when(parsers.parse('o editor informa o endereço "{url}" sem endereço de API'))
+@when(parsers.parse('o admin informa o endereço "{url}" sem endereço de API'))
 def informa_sem_api(url):
-    _ctx["view"] = git_remote.configure(_ctx["system"], _ctx["owner"], url=url)
+    _ctx["view"] = git_remote.configure(_ctx["system"], admin_user(), url=url)
 
 
 @then(parsers.parse('a branch de trabalho fica "{working}" e a de destino fica "{target}"'))
@@ -152,7 +153,7 @@ def servidor_troca_chave():
     _server().rotate_host_keys()
     _write("app/main.py", "linha 1\nmudou\nlinha 3\n")
     checkpoints.record_checkpoint(_ctx["system"], None, "depois da troca", _ctx["owner"])
-    _ctx["result"] = git_sync.push_now(_ctx["system"], _ctx["owner"])
+    _ctx["result"] = git_sync.push_now(_ctx["system"], admin_user())
 
 
 @then("o envio é recusado porque a identidade do servidor mudou")
@@ -161,9 +162,9 @@ def recusado_por_identidade():
     assert git_remote.get_view(_ctx["system"])["state"] == "error"
 
 
-@when("o editor ativa o vínculo")
+@when("o admin ativa o vínculo")
 def ativa():
-    git_sync.activate(_ctx["system"], _ctx["owner"])
+    git_sync.activate(_ctx["system"], admin_user())
 
 
 @then("a branch de trabalho é criada no remoto com os checkpoints do sistema")
@@ -177,10 +178,10 @@ def historico_proprio():
     _ctx["remote_before"] = _server().git("rev-parse", "homolog")
 
 
-@when("o editor tenta ativar o vínculo")
+@when("o admin tenta ativar o vínculo")
 def tenta_ativar():
     try:
-        git_sync.activate(_ctx["system"], _ctx["owner"])
+        git_sync.activate(_ctx["system"], admin_user())
         _ctx["error"] = None
     except git_sync.UnrelatedHistory as exc:
         _ctx["error"] = exc
@@ -245,9 +246,9 @@ def checkpoint_remoto():
     assert checkpoints.list_checkpoints(_ctx["system"])[0]["origin"] == "remote"
 
 
-@then("a execução é impedida pedindo para salvar ou descartar as alterações")
+@then("a execução é impedida pedindo para guardar ou descartar as alterações")
 def execucao_impedida():
-    assert _ctx["blocked"] and "salve ou descarte" in _ctx["blocked"]
+    assert _ctx["blocked"] and "guarde ou descarte" in _ctx["blocked"]
     assert _read("humano.txt") is None
 
 
@@ -270,9 +271,9 @@ def sem_marcas():
     assert "<<<<<<<" not in _read("app/main.py")
 
 
-@when("o editor adota a versão do remoto")
+@when("o admin adota a versão do remoto")
 def adota():
-    git_sync.adopt_remote(_ctx["system"], _ctx["owner"])
+    git_sync.adopt_remote(_ctx["system"], admin_user())
 
 
 @then("o workspace tem o conteúdo do remoto e o sistema deixa de estar divergente")
@@ -281,8 +282,8 @@ def adotado():
     assert git_remote.get_view(_ctx["system"])["state"] == "synced"
 
 
-@when("o editor solicita promoção")
-def solicita_promocao():
+@when("o editor envia para aprovação")
+def envia_para_aprovacao():
     try:
         git_sync.request_promotion(_ctx["system"], _ctx["owner"])
         _ctx["error"] = None
@@ -290,9 +291,9 @@ def solicita_promocao():
         _ctx["error"] = str(exc)
 
 
-@then("a solicitação é recusada explicando o que resolver")
-def promocao_recusada():
-    assert _ctx["error"] and "divergência" in _ctx["error"]
+@then("o envio é recusado avisando que um administrador precisa resolver")
+def envio_recusado():
+    assert _ctx["error"] and "administrador precisa resolver" in _ctx["error"]
 
 
 @when(parsers.parse('o agente cria "{name}" e um checkpoint é criado'))
@@ -306,10 +307,10 @@ def pipeline_fora():
     assert ".gitlab-ci.yml" not in _server().git("ls-tree", "--name-only", "homolog").split()
 
 
-@when("o editor desativa o vínculo e um novo checkpoint é criado")
+@when("o admin desativa o vínculo e um novo checkpoint é criado")
 def desativa():
     _ctx["remote_before"] = _server().git("rev-parse", "homolog")
-    git_remote.set_enabled(_ctx["system"], _ctx["owner"], False)
+    git_remote.set_enabled(_ctx["system"], admin_user(), False)
     novo_checkpoint()
 
 

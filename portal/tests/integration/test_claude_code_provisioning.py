@@ -37,7 +37,7 @@ def claude_code_system(docker_env, clean_db, monkeypatch):
     get_settings.cache_clear()
 
     catalog.ensure_presets()
-    editor = auth.create_user("prov-cc@t.local", "pw", UserType.editor.value)
+    editor = auth.create_user("prov-cc@t.local", "pw", UserType.admin.value)
     sys = create_system(
         editor, "Sistema Claude Code", f"prov-cc-{os.urandom(3).hex()}",
         agent_profile="claude-code", provider="anthropic",

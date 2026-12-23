@@ -4,6 +4,7 @@ add-system-git-remote, tarefa 3.3)."""
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -61,6 +62,6 @@ def test_pacote_exportado_e_reimportado_preserva_os_commits(driver, tmp_path, mo
 
         with pytest.raises(GitError):
             backend.import_bundle(system, b"isto nao e um pacote", "+refs/heads/main:refs/aidb/lixo")
-        delete_system(system)
+        delete_system(system, admin_user())
     finally:
         parity._cleanup(driver, system)

@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -43,10 +44,10 @@ def linked(docker_env, clean_db, git_ssh_server, monkeypatch):
     system = create_system(owner, "Sync", f"sync-{os.urandom(3).hex()}")
     _write(system, "app/main.py", "linha 1\nlinha 2\nlinha 3\n")
     checkpoints.record_checkpoint(system, None, "inicial", owner)
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     git_ssh_server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
-    git_sync.activate(system, owner)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_sync.activate(system, admin_user())
     return system, owner
 
 
@@ -155,7 +156,7 @@ def test_alteracoes_nao_salvas_com_commits_a_trazer_bloqueiam_a_execucao(linked,
 
     queue = AgentQueue(Spy(str(docker_env / "workspaces"), step_delay=0))
     status, summary = _wait_run(queue.enqueue(system.id, owner.id, "crie o painel").id)
-    assert status == "failed" and "salve ou descarte" in summary
+    assert status == "failed" and "guarde ou descarte" in summary
     assert "harness" not in called
     assert _read(system, "humano.txt") is None, "o workspace não muda"
     assert _read(system, "app/rascunho.py") == "sobras de execução interrompida\n"
@@ -232,7 +233,7 @@ def test_resolucao_no_workspace_concluida(linked, git_ssh_server):
 
     system, owner = linked
     _diverge(system, owner, git_ssh_server)
-    files = git_sync.resolve_in_workspace(system, owner)
+    files = git_sync.resolve_in_workspace(system, admin_user())
     assert files == ["app/main.py"]
     assert "<<<<<<<" in _read(system, "app/main.py")
     _write(system, "app/main.py", "linha 1\nLOCAL E REMOTO\nlinha 3\n")
@@ -248,7 +249,7 @@ def test_resolucao_incompleta_nao_conclui(linked, git_ssh_server):
 
     system, owner = linked
     _diverge(system, owner, git_ssh_server)
-    git_sync.resolve_in_workspace(system, owner)
+    git_sync.resolve_in_workspace(system, admin_user())
     with pytest.raises(checkpoints.MergeIncomplete) as exc:
         checkpoints.record_checkpoint(system, None, "ainda com marcas", owner)
     assert exc.value.files == ["app/main.py"]
@@ -260,8 +261,8 @@ def test_cancelar_resolucao_volta_ao_estado_local(linked, git_ssh_server):
 
     system, owner = linked
     _diverge(system, owner, git_ssh_server)
-    git_sync.resolve_in_workspace(system, owner)
-    git_sync.cancel_resolution(system, owner)
+    git_sync.resolve_in_workspace(system, admin_user())
+    git_sync.cancel_resolution(system, admin_user())
     assert _read(system, "app/main.py") == "linha 1\nLOCAL\nlinha 3\n"
     assert _view(system)["state"] == "diverged" and not git_sync.merge_in_progress(system)
 
@@ -274,7 +275,7 @@ def test_adotar_a_versao_do_remoto(linked, git_ssh_server):
     remote_tip = git_ssh_server.git("rev-parse", "homolog")
     pending = git_sync.unsent_checkpoints(system)
     assert [cp["git_sha"] for cp in pending] == [local.git_sha]
-    git_sync.adopt_remote(system, owner)
+    git_sync.adopt_remote(system, admin_user())
     assert _read(system, "app/main.py") == "linha 1\nREMOTO\nlinha 3\n"
     assert _view(system)["state"] == "synced"
     assert git_ssh_server.git("rev-parse", "homolog") == remote_tip, "nada muda no remoto"
@@ -296,11 +297,11 @@ def test_sincronizar_agora_recusa_com_execucao_em_andamento(linked, git_ssh_serv
         s.flush()
         run_id = run.id
     with pytest.raises(git_sync.RunInProgress):
-        git_sync.sync_now(system, owner)
+        git_sync.sync_now(system, admin_user())
     assert _read(system, "humano.txt") is None
     with session_scope() as s:
         s.get(AgentRun, run_id).status = RunStatus.succeeded
-    assert git_sync.sync_now(system, owner)["integrated"] is True
+    assert git_sync.sync_now(system, admin_user())["integrated"] is True
 
 
 def test_auditoria_de_sincronizacao_divergencia_e_saidas(linked, git_ssh_server):
@@ -314,15 +315,15 @@ def test_auditoria_de_sincronizacao_divergencia_e_saidas(linked, git_ssh_server)
     git_ssh_server.commit_as_human("homolog", {"humano.txt": "x\n"}, "merge humano")
     git_sync.sync(system, owner)
     _diverge(system, owner, git_ssh_server)
-    git_sync.resolve_in_workspace(system, owner)
-    git_sync.cancel_resolution(system, owner)
-    git_sync.adopt_remote(system, owner)
+    git_sync.resolve_in_workspace(system, admin_user())
+    git_sync.cancel_resolution(system, admin_user())
+    git_sync.adopt_remote(system, admin_user())
     with session_scope() as s:
         rows = s.execute(select(ManagementAudit).where(ManagementAudit.system_id == system.id)).scalars().all()
         actions = {(r.action, r.actor_email) for r in rows}
-    for action in ("git_remote.sync", "git_remote.resolution_started", "git_remote.resolution_cancelled",
-                   "git_remote.adopt_remote"):
-        assert (action, owner.email) in actions, action
+    assert ("git_remote.sync", owner.email) in actions
+    for action in ("git_remote.resolution_started", "git_remote.resolution_cancelled", "git_remote.adopt_remote"):
+        assert (action, admin_user().email) in actions, action
 
 
 # --- grupo 8.2: definição de pipeline protegida ---------------------------------------------

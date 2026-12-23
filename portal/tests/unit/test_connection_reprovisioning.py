@@ -69,11 +69,10 @@ def ctx(clean_db, driver):
         s.flush()
         conn_id = conn.id
     grants = {}
-    for sys_ in (x, y, z):
-        grants[sys_.slug] = connections.grant_connection(conn_id, sys_.id, "schema_admin", actor=dba,
-                                                         confirmed=True)["grant_id"]
-    for sys_, alias in ((x, "vendas"), (y, "erp")):
-        connections.activate(sys_, grants[sys_.slug], alias, "read_write", actor=owner)
+    for sys_, alias in ((x, "vendas"), (y, "erp"), (z, "vendas")):
+        grants[sys_.slug] = connections.grant_connection(conn_id, sys_.id, alias, actor=dba)["grant_id"]
+    for sys_ in (x, y):
+        connections.activate(sys_, grants[sys_.slug], actor=owner)
     _settle()
     driver.provisioned.clear()
     return {"owner": owner, "dba": dba, "x": x, "y": y, "z": z, "conn": conn_id, "grants": grants}
@@ -96,7 +95,7 @@ def test_desativar_reprovisiona_o_sistema(ctx, driver):
 
 
 def test_mudar_modo_reprovisiona_o_sistema(ctx, driver):
-    connections.set_mode(ctx["y"], ctx["grants"]["rep-y"], "read_only", actor=ctx["owner"])
+    connections.set_mode(ctx["grants"]["rep-y"], "read_only", actor=ctx["dba"])
     assert _provisioned(driver) == [ctx["y"].id]
     assert set(driver.provisioned[0][1]) == {"DATABASE_URL_ERP"}
 
@@ -107,17 +106,9 @@ def test_editar_credencial_reprovisiona_os_ativos(ctx, driver):
     assert sorted(_provisioned(driver)) == sorted([ctx["x"].id, ctx["y"].id])  # z está só autorizado
 
 
-def test_rebaixar_teto_que_reduz_o_modo_reprovisiona(ctx, driver):
-    connections.set_mode(ctx["x"], ctx["grants"]["rep-x"], "schema_admin", actor=ctx["owner"])
-    _settle()
-    driver.provisioned.clear()
-    connections.set_ceiling(ctx["grants"]["rep-x"], "read_write", actor=ctx["dba"])
-    assert _provisioned(driver) == [ctx["x"].id]
-
-
 def test_autorizar_nao_reprovisiona(ctx, driver):
     other = create_system(ctx["owner"], "W", "rep-w")
-    connections.grant_connection(ctx["conn"], other.id, actor=ctx["dba"])
+    connections.grant_connection(ctx["conn"], other.id, "vendas", actor=ctx["dba"])
     assert _provisioned(driver) == []
 
 
@@ -126,6 +117,6 @@ def test_renomear_no_catalogo_nao_reprovisiona(ctx, driver):
     assert _provisioned(driver) == []
 
 
-def test_rebaixar_teto_sem_reduzir_o_modo_nao_reprovisiona(ctx, driver):
-    connections.set_ceiling(ctx["grants"]["rep-x"], "read_write", actor=ctx["dba"])
+def test_mudar_modo_de_conexao_desligada_nao_reprovisiona(ctx, driver):
+    connections.set_mode(ctx["grants"]["rep-z"], "read_only", actor=ctx["dba"])
     assert _provisioned(driver) == []

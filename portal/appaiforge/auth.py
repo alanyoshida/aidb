@@ -173,26 +173,54 @@ def resolve_principal(token: str | None) -> Principal | None:
         user = s.get(User, sess.user_id)
         if user is None or not user.active:
             return None
-        if sess.auth_method == "oidc":
-            user_type = UserType(sess.user_type)
-            group_names: tuple[str, ...] | None = tuple(sess.groups or ())
-            db_manager = bool(sess.db_manager)
-        else:
-            user_type = user.type
-            group_names = None
-            db_manager = bool(user.db_manager)
-        return Principal(
-            id=user.id,
-            email=user.email,
-            type=user_type,
-            theme=user.theme,
-            active=user.active,
-            auth_method=sess.auth_method,
-            break_glass=user.break_glass,
-            group_names=group_names,
-            session_id=sid,
-            db_manager=db_manager,
-        )
+        return _principal(user, sess)
+
+
+def _principal(user: User, sess: DbSession) -> Principal:
+    if sess.auth_method == "oidc":
+        user_type = UserType(sess.user_type)
+        group_names: tuple[str, ...] | None = tuple(sess.groups or ())
+        db_manager = bool(sess.db_manager)
+    else:
+        user_type = user.type
+        group_names = None
+        db_manager = bool(user.db_manager)
+    return Principal(
+        id=user.id,
+        email=user.email,
+        type=user_type,
+        theme=user.theme,
+        active=user.active,
+        auth_method=sess.auth_method,
+        break_glass=user.break_glass,
+        group_names=group_names,
+        session_id=sess.id,
+        db_manager=db_manager,
+    )
+
+
+def current_identity(actor: "User | Principal | None") -> "User | Principal | None":
+    """A identidade de `actor` como está agora, ou None se ele não pode mais agir.
+
+    As telas guardam o usuário da montagem da página; quem perdeu a permissão, foi desativado ou
+    saiu do portal com a página aberta não pode continuar agindo com ela (change
+    permissoes-e-conversa-em-foco, D2). Não consulta o IdP: no modo oidc vale o snapshot da sessão."""
+    if actor is None:
+        return None
+    session_id = getattr(actor, "session_id", None)
+    with session_scope() as s:
+        user = s.get(User, actor.id)
+        if user is None or not user.active:
+            return None
+        if session_id is not None:
+            sess = s.get(DbSession, session_id)
+            if sess is None or sess.user_id != user.id or sess.expires_at < utcnow():
+                return None
+            return _principal(user, sess)
+        if isinstance(actor, Principal):
+            return actor
+        s.expunge(user)
+        return user
 
 
 # Nome histórico: as páginas e testes chamam `resolve_user`; devolve um Principal.

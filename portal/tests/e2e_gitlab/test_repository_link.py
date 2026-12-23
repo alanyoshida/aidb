@@ -1,5 +1,5 @@
-"""E2E com GitLab local: aba Repositório e envio dos checkpoints (change add-system-git-remote,
-tarefas 4.1-4.3). O teste faz o papel do humano no GitLab pela API."""
+"""E2E com GitLab local: ligação ao repositório e envio dos checkpoints (change add-system-git-remote,
+tarefas 4.1-4.3; o admin configura desde a change permissoes-e-conversa-em-foco). O teste faz o papel do humano no GitLab pela API."""
 
 import time
 import uuid
@@ -7,45 +7,14 @@ import uuid
 import pytest
 
 import gitlab
+from catalog_flow import create_system, create_user, login, logout, ready
 from conftest import portal_python
 
 pytestmark = pytest.mark.e2e
 
-ADMIN_EMAIL = "admin@appaiforge.local"
-ADMIN_PASSWORD = "admin123"
-
-
-def _login(page, email: str, password: str) -> None:
-    page.goto("/login")
-    page.locator('[data-testid=login-email]').fill(email)
-    page.locator('[data-testid=login-password]').fill(password)
-    page.get_by_role("button", name="Entrar").click()
-    page.locator('[data-testid=user-menu]').wait_for(timeout=30_000)
-
-
-def _logout(page) -> None:
-    page.locator('[data-testid=user-menu]').click()
-    page.locator('[data-testid=logout]').click()
-    page.get_by_role("button", name="Entrar").wait_for(timeout=30_000)
-
-
-def _create_user(page, email: str, kind: str) -> None:
-    _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("button", name="Novo usuário").click()
-    page.locator('[data-testid=new-user-email]').fill(email)
-    page.locator('[data-testid=new-user-password]').fill("pw-e2e")
-    page.locator('[data-testid=new-user-type]').click()
-    page.locator('.q-menu:visible').get_by_text(kind, exact=True).click()
-    page.locator('[data-testid=create-user]').click()
-    page.get_by_text(email).first.wait_for(timeout=30_000)
-    _logout(page)
-
-
 def _wait_active(page, timeout_s: int = 90) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=timeout_s * 1000)
-    start = time.time()
-    while time.time() - start < timeout_s:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
         if "ativo" in page.locator(".q-badge").all_inner_texts():
             return
         page.wait_for_timeout(1000)
@@ -53,7 +22,6 @@ def _wait_active(page, timeout_s: int = 90) -> None:
 
 
 def _send(page, prompt: str) -> None:
-    page.get_by_role("tab", name="Chat").click()
     page.locator('[data-testid=chat-input]').fill(prompt)
     page.locator('[data-testid=chat-send]').click()
     page.get_by_text(f"Entendi o pedido: {prompt}").wait_for(timeout=30_000)
@@ -73,67 +41,107 @@ def _wait_badge(page, expected: str, timeout_s: int = 60) -> None:
     raise AssertionError(f"estado esperado {expected!r}, ficou {_badge_text(page)!r}")
 
 
-def test_vincula_e_envia_checkpoint_ao_gitlab(page):
+def _system_id(page) -> str:
+    return page.url.split("/systems/")[1].split("?")[0]
+
+
+def _open_repository(admin, system_id: str) -> None:
+    admin.goto(f"/systems/{system_id}?tab=repo")
+    admin.locator('[data-testid=section-repo]').wait_for(timeout=30_000)
+    ready(admin)
+
+
+def _link_repository(admin, system_id: str, project: dict) -> None:
+    """O admin cadastra a chave no GitLab, salva o endereço, confirma o servidor e ativa."""
+    _open_repository(admin, system_id)
+    public_key = admin.locator('[data-testid=repo-public-key]').input_value()
+    assert public_key.startswith("ssh-ed25519 ")
+    assert _badge_text(admin) == "desativado"
+    gitlab.add_deploy_key(project["id"], public_key)
+
+    admin.locator('[data-testid=repo-url]').fill(gitlab.ssh_url(project))
+    admin.locator('[data-testid=repo-api-url]').fill(gitlab.INTERNAL_API)
+    admin.locator('[data-testid=repo-save]').click()
+    admin.get_by_text("Repositório salvo").wait_for(timeout=15_000)
+
+    # teste de conexão: confirma a identidade do servidor no primeiro uso
+    admin.locator('[data-testid=repo-test]').click()
+    admin.locator('[data-testid=repo-host-fingerprint]').wait_for(timeout=30_000)
+    assert "SHA256:" in admin.locator('[data-testid=repo-host-fingerprint]').inner_text()
+    admin.locator('[data-testid=repo-confirm-host]').click()
+    admin.get_by_text("Conexão válida").wait_for(timeout=30_000)
+
+    admin.locator('[data-testid=repo-enable]').click()
+    admin.get_by_text("Vínculo ativado").wait_for(timeout=60_000)
+    _wait_badge(admin, "sincronizado")
+
+
+def _wait_publication(page, state: str, timeout_ms: int = 90_000) -> None:
+    page.locator(f'[data-testid=app-publication] [data-state={state}]').wait_for(timeout=timeout_ms)
+
+
+def test_editor_pede_a_ligacao_e_o_admin_liga(page, admin):
     suffix = uuid.uuid4().hex[:8]
     editor = f"repo-editor-{suffix}@e2e.local"
     viewer = f"repo-viewer-{suffix}@e2e.local"
     slug = f"repo-{suffix}"
-    _create_user(page, editor, "editor")
-    _create_user(page, viewer, "app_user")
+    create_user(admin, editor, "pw-e2e", "editor")
+    create_user(admin, viewer, "pw-e2e", "app_user")
     project = gitlab.create_system_project(f"sistema-{suffix}")
     try:
-        _login(page, editor, "pw-e2e")
-        page.get_by_role("button", name="Novo sistema").click()
-        page.locator('[data-testid=system-name]').fill("Sistema Repositório")
-        page.locator('[data-testid=system-slug]').fill(slug)
-        page.locator('[data-testid=create-system]').click()
+        login(page, editor, "pw-e2e")
+        create_system(page, "Sistema Repositório", slug)
         _wait_active(page)
+        system_id = _system_id(page)
 
-        # 4.1: aba visível para o dono, com a chave pública
-        page.locator('[data-testid=tab-repository]').click()
-        public_key = page.locator('[data-testid=repo-public-key]').input_value()
-        assert public_key.startswith("ssh-ed25519 ")
-        assert _badge_text(page) == "desativado"
+        # o dono não configura o repositório: pede ao administrador, e o pedido fica na tela
+        assert page.locator('[data-testid=technical-settings]').count() == 0
+        page.goto(f"/systems/{system_id}?tab=repo")
+        page.locator('[data-testid=chat-input]').wait_for(timeout=30_000)
+        ready(page)
+        assert page.locator('[data-testid=repo-public-key]').count() == 0
+        card = page.locator('[data-testid=app-publication]')
+        card.locator('[data-testid=ask-admin]').click()
+        card.locator('[data-testid=ask-admin-sent]').wait_for(timeout=15_000)
 
-        # o humano cadastra a chave no GitLab
-        gitlab.add_deploy_key(project["id"], public_key)
+        # o admin encontra o pedido na engrenagem, que o leva à configuração
+        admin.goto("/")
+        ready(admin)
+        admin.locator('[data-testid=nav-gear]').click()
+        request = admin.locator('[data-testid^="admin-request:"]', has_text="Sistema Repositório")
+        request.locator('[data-testid=admin-request-open]').click()
+        admin.wait_for_url(f"**/systems/{system_id}?tab=repo", timeout=30_000)
+        _link_repository(admin, system_id, project)
 
-        page.locator('[data-testid=repo-url]').fill(gitlab.ssh_url(project))
-        page.locator('[data-testid=repo-api-url]').fill(gitlab.INTERNAL_API)
-        page.locator('[data-testid=repo-save]').click()
-        page.get_by_text("Repositório salvo").wait_for(timeout=15_000)
-
-        # teste de conexão: confirma a identidade do servidor no primeiro uso
-        page.locator('[data-testid=repo-test]').click()
-        page.locator('[data-testid=repo-host-fingerprint]').wait_for(timeout=30_000)
-        assert "SHA256:" in page.locator('[data-testid=repo-host-fingerprint]').inner_text()
-        page.locator('[data-testid=repo-confirm-host]').click()
-        page.get_by_text("Conexão válida").wait_for(timeout=30_000)
-
-        page.locator('[data-testid=repo-enable]').click()
-        page.get_by_text("Vínculo ativado").wait_for(timeout=60_000)
-        _wait_badge(page, "sincronizado")
+        # ligar encerra o pedido e muda o cartão do dono sem recarregar
+        card.locator('[data-testid=ask-admin-sent]').wait_for(state="detached", timeout=30_000)
+        admin.goto("/")
+        ready(admin)
+        admin.locator('[data-testid=nav-gear]').click()
+        admin.locator('[data-testid=nav-admin-users]').wait_for(timeout=10_000)
+        assert admin.locator('[data-testid^="admin-request:"]', has_text="Sistema Repositório").count() == 0
 
         # pedido no chat -> checkpoint -> commit na homolog do GitLab, com o editor como autor
         _send(page, "crie o painel de clientes")
         homolog = gitlab.wait_branch(project["id"], "homolog")
         commit = gitlab.api("GET", f"/projects/{project['id']}/repository/commits/{homolog['commit']['id']}")
         assert commit["author_email"] == editor
-        page.locator('[data-testid=tab-repository]').click()
-        _wait_badge(page, "sincronizado")
-        page.locator('[data-testid=repo-last-sent]').get_by_text(homolog["commit"]["id"][:12]).wait_for(timeout=15_000)
-        _logout(page)
+        _open_repository(admin, system_id)
+        _wait_badge(admin, "sincronizado")
+        admin.locator('[data-testid=repo-last-sent]').get_by_text(homolog["commit"]["id"][:12]).wait_for(timeout=15_000)
+        logout(page)
 
-        # 4.1: quem tem acesso mas não gerencia o sistema não vê a aba
+        # 4.1: quem tem acesso mas não gerencia o sistema não vê a configuração
         portal_python(
             "from appaiforge.services import directory\n"
             f"directory.create_group('e2e-repo-{suffix}')\n"
             f"directory.add_member('e2e-repo-{suffix}', '{viewer}')\n"
             f"directory.link_group_to_system('e2e-repo-{suffix}', '{slug}')\n"
         )
-        _login(page, viewer, "pw-e2e")
-        page.goto(f"/entry/{slug}")
+        login(page, viewer, "pw-e2e")
+        page.goto(f"/systems/{system_id}?tab=repo")
         page.wait_for_timeout(2000)
-        assert page.locator('[data-testid=tab-repository]').count() == 0
+        assert page.locator('[data-testid=section-repo]').count() == 0
+        assert page.locator('[data-testid=app-panel]').count() == 0
     finally:
         gitlab.delete_project(project["id"])

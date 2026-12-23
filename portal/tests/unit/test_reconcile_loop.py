@@ -12,6 +12,7 @@ from appaiforge import auth, provisioning
 from appaiforge.drivers import ComputeUnitNotFound
 from appaiforge.models import SystemStatus, UserType
 from appaiforge.services.systems import create_system, get_system, set_status
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -132,9 +133,10 @@ def test_operacoes_sobre_a_unidade_esperam_a_trava(editor, monkeypatch, operatio
     if operation == "delete_system":
         monkeypatch.setattr("appaiforge.git_backend.get_backend", lambda: type("B", (), {"remove": lambda self, s: None})())
 
+    args = (system,) if operation == "refresh_https_allowlist" else (system, admin_user())
     lock = provisioning.system_operation_lock(system.id)
     lock.acquire()
-    t = threading.Thread(target=lambda: getattr(provisioning, operation)(system))
+    t = threading.Thread(target=lambda: getattr(provisioning, operation)(*args))
     t.start()
     try:
         assert not started.wait(0.3), "a operação não esperou a trava"

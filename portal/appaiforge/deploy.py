@@ -554,7 +554,7 @@ def schedule_webhook_check(system_id: str) -> None:
 
 
 def webhook_secret(system_id: str) -> str:
-    """Segredo do webhook do sistema, gerado na primeira leitura (exibido na aba Implantação)."""
+    """Segredo do webhook do sistema, gerado na primeira leitura (exibido ao admin nos ajustes técnicos)."""
     with session_scope() as s:
         row = s.get(DeploySettings, system_id)
         if row is None:
@@ -569,7 +569,7 @@ def webhook_secret(system_id: str) -> str:
 def rotate_webhook_secret(system: System, actor: User) -> str:
     from .services import audit
 
-    _require_manager(actor, system)
+    _require_configurator(actor, system)
     with session_scope() as s:
         row = s.get(DeploySettings, system.id)
         if row is None:
@@ -594,16 +594,23 @@ def matches_webhook_secret(system_id: str, supplied: str) -> bool:
 
 
 def _require_manager(user: User, system: System) -> None:
-    from .rbac import can_manage_system
+    from .rbac import manages_system
 
-    if not can_manage_system(user, system):
-        raise DeployError("somente o dono do sistema ou um admin gerenciam a implantação")
+    if not manages_system(user, system):
+        raise DeployError("permissão insuficiente: só o dono do sistema ou um admin implantam versões")
+
+
+def _require_configurator(user: User, system: System) -> None:
+    from .rbac import configures_system
+
+    if not configures_system(user, system):
+        raise DeployError("permissão insuficiente: só um administrador configura a implantação automática")
 
 
 def update_settings(system: System, actor: User, *, tag_pattern: str, mode: str, detection: str) -> None:
     from .services import audit
 
-    _require_manager(actor, system)
+    _require_configurator(actor, system)
     tag_pattern = (tag_pattern or "v*").strip()
     if not tag_pattern or any(ch.isspace() for ch in tag_pattern) or len(tag_pattern) > 100:
         raise DeployError("padrão de tags inválido")

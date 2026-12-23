@@ -101,7 +101,7 @@ Mudanças seguem o workflow OpenSpec (specs em `openspec/specs/`, propostas em
 `openspec/changes/`). Antes de implementar, leia a change ativa (se houver) e a spec afetada. Não edite
 specs diretamente para refletir código novo sem passar pelo fluxo de change: propor → aplicar →
 arquivar (o arquivamento sincroniza os deltas para `openspec/specs/`). Mudança de decisão arquitetural
-vira ADR sequencial em `docs/adr/` (o próximo número é 0019).
+vira ADR sequencial em `docs/adr/` (o próximo número é 0039).
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence

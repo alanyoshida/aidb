@@ -8,6 +8,7 @@ from appaiforge import auth
 from appaiforge.models import UserType
 from appaiforge.services import git_remote
 from appaiforge.services.git_remote import InvalidRemote, NotPermitted, parse_remote_url
+from tests.conftest import admin_user
 
 
 @pytest.mark.parametrize("url, expected", [
@@ -68,7 +69,7 @@ def owner_and_system(clean_db):
 
 def test_padroes_de_branch_e_chave_publica(owner_and_system):
     owner, _, system = owner_and_system
-    view = git_remote.configure(system, owner, url="git@gitlab.exemplo.com:time/app.git")
+    view = git_remote.configure(system, admin_user(), url="git@gitlab.exemplo.com:time/app.git")
     assert view["working_branch"] == "homolog" and view["target_branch"] == "main"
     assert view["public_key"].startswith("ssh-ed25519 ")
     assert view["fingerprint"].startswith("SHA256:")
@@ -86,15 +87,15 @@ def test_somente_quem_gerencia_configura(owner_and_system):
 
 def test_ativar_exige_identidade_do_servidor_confirmada(owner_and_system):
     owner, _, system = owner_and_system
-    git_remote.configure(system, owner, url="git@h:a/b.git")
+    git_remote.configure(system, admin_user(), url="git@h:a/b.git")
     with pytest.raises(InvalidRemote, match="identidade do servidor"):
-        git_remote.set_enabled(system, owner, True)
+        git_remote.set_enabled(system, admin_user(), True)
 
 
 def test_branches_iguais_recusadas(owner_and_system):
     owner, _, system = owner_and_system
     with pytest.raises(InvalidRemote):
-        git_remote.configure(system, owner, url="git@h:a/b.git", working_branch="main", target_branch="main")
+        git_remote.configure(system, admin_user(), url="git@h:a/b.git", working_branch="main", target_branch="main")
 
 
 def test_chaves_diferentes_por_sistema_e_troca_de_chave(owner_and_system):
@@ -102,14 +103,14 @@ def test_chaves_diferentes_por_sistema_e_troca_de_chave(owner_and_system):
 
     owner, _, system = owner_and_system
     second = create_system(owner, "Repo2", "repo-cfg-2")
-    k1 = git_remote.ensure_remote(system, owner)["public_key"]
-    k2 = git_remote.ensure_remote(second, owner)["public_key"]
+    k1 = git_remote.ensure_remote(system, admin_user())["public_key"]
+    k2 = git_remote.ensure_remote(second, admin_user())["public_key"]
     assert k1 != k2
-    assert git_remote.ensure_remote(system, owner)["public_key"] == k1, "abrir de novo não troca a chave"
-    rotated = git_remote.rotate_key(system, owner)["public_key"]
+    assert git_remote.ensure_remote(system, admin_user())["public_key"] == k1, "abrir de novo não troca a chave"
+    rotated = git_remote.rotate_key(system, admin_user())["public_key"]
     assert rotated != k1
     assert git_remote.load_secrets(system.id) is None  # sem endereço, nada a usar
-    git_remote.configure(system, owner, url="git@h:a/b.git")
+    git_remote.configure(system, admin_user(), url="git@h:a/b.git")
     secrets = git_remote.load_secrets(system.id)
     assert "BEGIN OPENSSH PRIVATE KEY" in secrets.private_key
     assert secrets.private_key not in repr(secrets)
@@ -122,9 +123,9 @@ def test_segredos_nunca_saem_nas_respostas_nem_na_auditoria(owner_and_system):
     from appaiforge.models import ManagementAudit
 
     owner, _, system = owner_and_system
-    git_remote.configure(system, owner, url="git@gitlab.exemplo.com:time/app.git")
-    git_remote.rotate_key(system, owner)
-    view = git_remote.set_api_token(system, owner, "tok-segredo-de-teste-123")
+    git_remote.configure(system, admin_user(), url="git@gitlab.exemplo.com:time/app.git")
+    git_remote.rotate_key(system, admin_user())
+    view = git_remote.set_api_token(system, admin_user(), "tok-segredo-de-teste-123")
     secrets = git_remote.load_secrets(system.id)
     assert secrets.api_token == "tok-segredo-de-teste-123"
     dumped = json.dumps(view)
@@ -136,7 +137,7 @@ def test_segredos_nunca_saem_nas_respostas_nem_na_auditoria(owner_and_system):
         actions = [r.action for r in rows]
     assert "tok-segredo" not in details and "PRIVATE KEY" not in details
     assert {"git_remote.key_create", "git_remote.configure", "git_remote.key_rotate", "git_remote.api_access_set"} <= set(actions)
-    assert git_remote.remove_api_token(system, owner)["has_api_token"] is False
+    assert git_remote.remove_api_token(system, admin_user())["has_api_token"] is False
 
 
 def test_endereco_de_criacao_de_mr_preenchido(owner_and_system):
@@ -144,7 +145,7 @@ def test_endereco_de_criacao_de_mr_preenchido(owner_and_system):
     from appaiforge.models import SystemGitRemote
 
     owner, _, system = owner_and_system
-    git_remote.configure(system, owner, url="git@gitlab.exemplo.com:time/app.git", api_url="http://gitlab")
+    git_remote.configure(system, admin_user(), url="git@gitlab.exemplo.com:time/app.git", api_url="http://gitlab")
     with session_scope() as s:
         url = git_remote.create_mr_url(s.get(SystemGitRemote, system.id))
     assert url == ("http://gitlab/time/app/-/merge_requests/new"

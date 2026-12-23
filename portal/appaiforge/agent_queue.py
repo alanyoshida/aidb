@@ -540,7 +540,7 @@ class AgentQueue:
                     if author is not None:
                         s.expunge(author)
                 try:
-                    checkpoints.record_checkpoint(fresh, run_id, run.summary or run.prompt[:80], author)
+                    checkpoints._record(fresh, run_id, run.summary or run.prompt[:80], author)
                 except Exception:
                     log.exception("checkpoint falhou para %s", fresh.slug)
                 # envio ao repositório remoto, quando o sistema tem um vínculo ativo (change

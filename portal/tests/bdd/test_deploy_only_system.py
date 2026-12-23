@@ -12,6 +12,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "integration"))
 
 from appaiforge import auth, deploy  # noqa: E402
+from tests.conftest import admin_user
 
 scenarios("features/deploy_only_system.feature")
 
@@ -126,9 +127,9 @@ def sistema_ligado(env, clean_db):
     system = _ctx["system"] = create_system(owner, "Prod", f"bdd-dep-{os.urandom(3).hex()}", kind=KIND_DEPLOY_ONLY)
     provision_system(system)
     set_status(system.id, SystemStatus.active, "")
-    view = git_remote.configure(system, owner, url=server.url)
+    view = git_remote.configure(system, admin_user(), url=server.url)
     server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
     _ctx["refs_before"] = None
 
 

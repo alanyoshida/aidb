@@ -14,6 +14,7 @@ from appaiforge.models import UserType
 from appaiforge.provisioning import PACKAGE_REGISTRY_HOSTS, default_https_allowlist
 from appaiforge.services import catalog, network_policy
 from appaiforge.services.systems import create_system
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -61,7 +62,7 @@ def test_provider_host_openai_compatible_usa_base_url():
 # ---------- 3.2/3.3: allow-list padrão por sistema ----------
 
 def test_allowlist_padrao_inclui_registros_de_pacote(editor):
-    system = create_system(editor, "Sys", "allowlist-pkg", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "allowlist-pkg", provider="openrouter")
     allow = default_https_allowlist(system)
     for host_port in PACKAGE_REGISTRY_HOSTS:
         assert host_port in allow
@@ -71,7 +72,7 @@ def test_allowlist_padrao_sem_broker_inclui_host_do_provedor(editor, monkeypatch
     monkeypatch.setenv("APPAIFORGE_INFERENCE_BROKER_ENABLED", "false")
     get_settings.cache_clear()
     try:
-        system = create_system(editor, "Sys", "allowlist-sem-broker", provider="openrouter")
+        system = create_system(admin_user(), "Sys", "allowlist-sem-broker", provider="openrouter")
         allow = default_https_allowlist(system)
         assert ("openrouter.ai", 443) in allow
     finally:
@@ -82,7 +83,7 @@ def test_allowlist_padrao_com_broker_inclui_host_do_broker_nao_do_provedor(edito
     monkeypatch.setenv("APPAIFORGE_INFERENCE_BROKER_ENABLED", "true")
     get_settings.cache_clear()
     try:
-        system = create_system(editor, "Sys", "allowlist-com-broker", provider="openrouter")
+        system = create_system(admin_user(), "Sys", "allowlist-com-broker", provider="openrouter")
         allow = default_https_allowlist(system)
         assert ("openrouter.ai", 443) not in allow
         extra = [hp for hp in allow if hp not in PACKAGE_REGISTRY_HOSTS]
@@ -94,17 +95,17 @@ def test_allowlist_padrao_com_broker_inclui_host_do_broker_nao_do_provedor(edito
 # ---------- 4.1/4.2: pré-população da lista do modo restrito ----------
 
 def test_sistema_novo_ja_nasce_com_a_lista_pre_populada(editor):
-    system = create_system(editor, "Sys", "preseed-create", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "preseed-create", provider="openrouter")
     domains = {d["domain"] for d in network_policy.list_allowed_domains(system.id)}
     assert domains == {h for h, _ in PACKAGE_REGISTRY_HOSTS}
 
 
 def test_seed_e_idempotente_nao_duplica_nem_reseta_edicao_do_editor(editor):
-    system = create_system(editor, "Sys", "preseed-idempotente", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "preseed-idempotente", provider="openrouter")
     network_policy.remove_allowed_domain(
-        system.id, network_policy.list_allowed_domains(system.id)[0]["id"]
+        system.id, network_policy.list_allowed_domains(system.id)[0]["id"], admin_user(),
     )
-    network_policy.add_allowed_domain(system.id, "minha-api.exemplo.com")
+    network_policy.add_allowed_domain(system.id, "minha-api.exemplo.com", admin_user())
     before = {d["domain"] for d in network_policy.list_allowed_domains(system.id)}
 
     network_policy.seed_default_domains_if_empty(system.id)  # chamar de novo não deve mexer
@@ -119,9 +120,9 @@ def test_add_allowed_domain_e_idempotente():
     from appaiforge.models import UserType
 
     editor = auth.create_user("https-proxy-add@t.local", "pw", UserType.editor.value)
-    system = create_system(editor, "Sys", "add-idempotente", provider="openrouter")
-    first = network_policy.add_allowed_domain(system.id, "exemplo.com")
-    second = network_policy.add_allowed_domain(system.id, "EXEMPLO.com")  # mesmo domínio, outra caixa
+    system = create_system(admin_user(), "Sys", "add-idempotente", provider="openrouter")
+    first = network_policy.add_allowed_domain(system.id, "exemplo.com", admin_user())
+    second = network_policy.add_allowed_domain(system.id, "EXEMPLO.com", admin_user())  # mesmo domínio, outra caixa
     assert first is not None
     assert second is None
     assert [d["domain"] for d in network_policy.list_allowed_domains(system.id) if d["domain"] == "exemplo.com"]
@@ -132,7 +133,7 @@ def test_add_allowed_domain_e_idempotente():
 def test_allowlist_final_usa_a_padrao_por_default(editor):
     from appaiforge.services.systems import get_system
 
-    system = create_system(editor, "Sys", "final-default", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "final-default", provider="openrouter")
     allow = network_policy.final_https_allowlist(get_system(system.id))
     assert ("openrouter.ai", 443) in allow
 
@@ -140,9 +141,9 @@ def test_allowlist_final_usa_a_padrao_por_default(editor):
 def test_internet_desabilitada_esvazia_tudo_mesmo_com_modo_restrito_ligado(editor):
     from appaiforge.services.systems import get_system
 
-    system = create_system(editor, "Sys", "final-internet-off", provider="openrouter")
-    network_policy.set_restricted_network(system.id, True)
-    network_policy.set_internet_enabled(system.id, False)
+    system = create_system(admin_user(), "Sys", "final-internet-off", provider="openrouter")
+    network_policy.set_restricted_network(system.id, True, admin_user())
+    network_policy.set_internet_enabled(system.id, False, admin_user())
     allow = network_policy.final_https_allowlist(get_system(system.id))
     assert allow == []
 
@@ -150,8 +151,8 @@ def test_internet_desabilitada_esvazia_tudo_mesmo_com_modo_restrito_ligado(edito
 def test_modo_restrito_substitui_a_padrao_por_completo(editor):
     from appaiforge.services.systems import get_system
 
-    system = create_system(editor, "Sys", "final-restrito", provider="openrouter")
-    network_policy.set_restricted_network(system.id, True)
+    system = create_system(admin_user(), "Sys", "final-restrito", provider="openrouter")
+    network_policy.set_restricted_network(system.id, True, admin_user())
     allow = network_policy.final_https_allowlist(get_system(system.id))
     assert ("openrouter.ai", 443) not in allow  # provedor não entra, só a lista cadastrada
     assert set(allow) == {(h, 443) for h, _ in PACKAGE_REGISTRY_HOSTS}  # pré-populada
@@ -205,7 +206,7 @@ def _provision_with_fake_docker(system, tmp_path, monkeypatch) -> list[dict]:
 def test_provision_system_sobe_sidecar_do_proxy_https(editor, tmp_path, monkeypatch):
     from appaiforge.provisioning import httpsproxy_sidecar_name
 
-    system = create_system(editor, "Sys", "prov-httpsproxy", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-httpsproxy", provider="openrouter")
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
 
     sidecar_call = next(c for c in calls if c.get("name") == httpsproxy_sidecar_name(system.slug))
@@ -218,7 +219,7 @@ def test_provision_system_sobe_sidecar_do_proxy_https(editor, tmp_path, monkeypa
 def test_provision_system_injeta_http_proxy_env_no_container_principal(editor, tmp_path, monkeypatch):
     from appaiforge.provisioning import HTTPS_PROXY_PORT
 
-    system = create_system(editor, "Sys", "prov-http-proxy-env", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-http-proxy-env", provider="openrouter")
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
 
     main_call = next(c for c in calls if "volumes" in c)
@@ -232,7 +233,7 @@ def test_provision_system_injeta_http_proxy_env_no_container_principal(editor, t
 def test_provision_system_sobe_sidecar_de_banco_so_com_bigquery(editor, tmp_path, monkeypatch, active_connection):
     from appaiforge.provisioning import dbgate_sidecar_name
 
-    system = create_system(editor, "Sys", "prov-dbgate-bq", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-dbgate-bq", provider="openrouter")
     active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
                       username="sa@proj.iam.gserviceaccount.com", password="{}")
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
@@ -249,7 +250,7 @@ def test_chave_do_bigquery_so_no_sidecar_e_agente_so_com_o_mcp(editor, tmp_path,
     proxy de saída."""
     from appaiforge.provisioning import dbgate_sidecar_name
 
-    system = create_system(editor, "Sys", "prov-bq-chave", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-bq-chave", provider="openrouter")
     active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
                       username="sa@proj.iam.gserviceaccount.com",
                       password='{"type": "service_account", "private_key": "-----BEGIN segredo-bq"}')
@@ -276,7 +277,7 @@ def test_chave_do_bigquery_so_no_sidecar_e_agente_so_com_o_mcp(editor, tmp_path,
 def test_sidecar_recebe_o_emulador_do_bigquery_so_quando_o_portal_tem(editor, tmp_path, monkeypatch, active_connection):
     from appaiforge.provisioning import dbgate_sidecar_name
 
-    system = create_system(editor, "Sys", "prov-bq-emu", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-bq-emu", provider="openrouter")
     active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
                       username="sa@proj.iam.gserviceaccount.com", password="{}")
     monkeypatch.delenv("BIGQUERY_EMULATOR_HOST", raising=False)
@@ -293,7 +294,7 @@ def test_sidecar_recebe_o_emulador_do_bigquery_so_quando_o_portal_tem(editor, tm
 def test_provision_system_sem_conexao_nao_sobe_sidecar_de_banco(editor, tmp_path, monkeypatch):
     from appaiforge.provisioning import dbgate_sidecar_name
 
-    system = create_system(editor, "Sys", "prov-dbgate-vazio", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-dbgate-vazio", provider="openrouter")
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
     assert not [c for c in calls if c.get("name") == dbgate_sidecar_name(system.slug)]
 
@@ -301,7 +302,7 @@ def test_provision_system_sem_conexao_nao_sobe_sidecar_de_banco(editor, tmp_path
 def test_kubernetes_dbgate_container_leva_manifesto_com_bigquery(editor):
     from appaiforge.drivers.kubernetes_driver import _dbgate_container
 
-    system = create_system(editor, "Sys", "k8s-dbgate-bq", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "k8s-dbgate-bq", provider="openrouter")
     manifest = [{"name": "dados", "kind": "bigquery", "dsn": "bigquery://p/d", "mcp_port": 15450}]
     container = _dbgate_container(system, manifest, get_settings())
     env = {e.name: e.value for e in container.env}
@@ -316,7 +317,7 @@ def test_kubernetes_chave_do_bigquery_so_no_container_dbgate(editor, active_conn
     from appaiforge.drivers.kubernetes_driver import _agent_container, _dbgate_container
     from appaiforge.provisioning import _connection_env, db_connections_manifest
 
-    system = create_system(editor, "Sys", "k8s-bq-chave", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "k8s-bq-chave", provider="openrouter")
     active_connection(system, "dados", kind="bigquery", host="proj", port=0, database="ds",
                       username="sa@proj.iam.gserviceaccount.com", password='{"private_key": "segredo-bq"}')
     manifest = db_connections_manifest(system.id)
@@ -334,7 +335,7 @@ def test_kubernetes_chave_do_bigquery_so_no_container_dbgate(editor, active_conn
 def test_com_conexao_de_banco_o_loopback_fica_fora_do_proxy_de_saida(editor, tmp_path, monkeypatch, active_connection):
     """O MCP de banco é HTTP em 127.0.0.1 (change agent-db-access-via-mcp-only): pelo proxy de
     saída a chamada voltava 403 e o agente ficava sem a ferramenta."""
-    system = create_system(editor, "Sys", "prov-noproxy-db", provider="openrouter")
+    system = create_system(admin_user(), "Sys", "prov-noproxy-db", provider="openrouter")
     active_connection(system, "logistica")
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
     main_call = next(c for c in calls if "volumes" in c)

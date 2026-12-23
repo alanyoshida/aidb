@@ -14,6 +14,7 @@ import json
 import time
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = pytest.mark.integration
 
@@ -154,7 +155,7 @@ def test_internet_desabilitada_recusa_tudo_e_modo_restrito_so_libera_a_lista(sys
     _wait_proxy_ready(container)
     assert _curl_via_proxy(container, "pypi.org") == 200
 
-    network_policy.set_internet_enabled(system.id, False)
+    network_policy.set_internet_enabled(system.id, False, admin_user())
     # a atualização do sidecar é assíncrona (thread, mesmo padrão do refresh
     # de conexões) — espera o container do sidecar devolver code != 200
     deadline = time.time() + 15
@@ -164,9 +165,9 @@ def test_internet_desabilitada_recusa_tudo_e_modo_restrito_so_libera_a_lista(sys
         code = _curl_via_proxy(container, "pypi.org")
     assert code != 200, "internet desabilitada deveria recusar até os registros de pacote"
 
-    network_policy.set_internet_enabled(system.id, True)
-    network_policy.set_restricted_network(system.id, True)
-    network_policy.add_allowed_domain(system.id, "example.org")
+    network_policy.set_internet_enabled(system.id, True, admin_user())
+    network_policy.set_restricted_network(system.id, True, admin_user())
+    network_policy.add_allowed_domain(system.id, "example.org", admin_user())
 
     deadline = time.time() + 15
     code = _curl_via_proxy(container, "example.org")

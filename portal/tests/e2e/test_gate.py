@@ -8,6 +8,7 @@ histórico do gate aparece na página do sistema.
 import uuid
 
 import pytest
+from catalog_flow import open_admin, open_as_admin, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -22,6 +23,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -38,13 +40,14 @@ def _create_system(page, suffix: str) -> str:
     editor_email = f"gate-editor-{suffix}@e2e.local"
     # admin cria o editor
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(editor_email)
     page.locator('[data-testid=new-user-password]').fill("pw-gate")
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(editor_email).first.wait_for(timeout=30_000)
     _logout(page)
 
@@ -52,13 +55,12 @@ def _create_system(page, suffix: str) -> str:
     _login(page, editor_email, "pw-gate")
     page.get_by_role("button", name="Novo sistema").click()
     slug = f"gate-{suffix}"
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Gate")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
-    # a aba "Chat" fica sempre visível ao carregar a página, independente de
-    # estar selecionada — melhor sinal de "página do sistema renderizou" do
-    # que um texto que agora vive dentro de uma aba inativa por padrão
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
     import time
 
     start = time.time()
@@ -91,7 +93,7 @@ def test_gate_truncate_bloqueado_e_delete_aprovado(page, suffix):
     page.get_by_text("agente livre").wait_for(timeout=60_000)
 
     # 3) histórico do gate mostra bloqueada e aprovada (painel atualiza a cada 2s)
-    page.get_by_role("tab", name="Auditoria").click()
+    open_as_admin(page, "audit")
     page.get_by_text("Gate de destrutivas").wait_for(timeout=30_000)
     page.get_by_text("Ações de gestão").wait_for(timeout=30_000)
     page.get_by_text("[bloqueada]").first.wait_for(timeout=30_000)
@@ -109,6 +111,6 @@ def test_gate_recusa_do_editor(page, suffix):
 
     body = page.inner_text("body")
     assert "recusada pelo gate" in body or "recusada: execução interrompida" in body or "[recusada]" in body
-    page.get_by_role("tab", name="Auditoria").click()
+    open_as_admin(page, "audit")
     page.get_by_text("Gate de destrutivas").wait_for(timeout=30_000)
     page.get_by_text("[recusada]").first.wait_for(timeout=30_000)

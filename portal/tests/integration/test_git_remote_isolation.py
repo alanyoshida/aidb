@@ -7,6 +7,7 @@ import os
 import subprocess
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -47,13 +48,13 @@ def _link_and_push(system, owner, git_ssh_server, write) -> None:
 
     write("app.txt", "v1\n")
     checkpoints.record_checkpoint(system, None, "v1", owner)
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     git_ssh_server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
-    git_sync.activate(system, owner)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_sync.activate(system, admin_user())
     write("app.txt", "v2\n")
     checkpoints.record_checkpoint(system, None, "v2", owner)
-    git_sync.push_now(system, owner)
+    git_sync.push_now(system, admin_user())
     assert git_ssh_server.git("rev-parse", "homolog") == checkpoints._git(system, "rev-parse", "HEAD")
 
 
@@ -108,7 +109,7 @@ def test_chave_privada_nunca_aparece_no_container(driver, tmp_path, monkeypatch,
             found = container.exec_run(["sh", "-c", _SEARCH, "sh", needle[:20], needle[20:]], user="root")
             assert "arquivo:/tmp/controle" in found.output.decode()
             container.exec_run(["rm", "-f", "/tmp/controle"])
-        delete_system(system)
+        delete_system(system, admin_user())
     finally:
         parity._cleanup(driver, system)
 

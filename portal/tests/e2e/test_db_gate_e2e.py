@@ -36,7 +36,19 @@ import uuid
 
 import httpx
 import pytest
-from catalog_flow import activate, create_catalog_connection, grant, open_system_connections, pick
+from catalog_flow import (
+    activate,
+    create_catalog_connection,
+    grant,
+    open_admin,
+    open_app,
+    open_as_admin,
+    open_catalog,
+    open_grants,
+    pick,
+    ready,
+    wait_app_screen,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -95,6 +107,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -110,23 +123,26 @@ def _logout(page) -> None:
 def _create_system(page, suffix: str) -> str:
     editor_email = f"dbgate-e2e-{suffix}@e2e.local"
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(editor_email)
     page.locator('[data-testid=new-user-password]').fill("pw-dbgate")
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(editor_email).first.wait_for(timeout=30_000)
     _logout(page)
 
     _login(page, editor_email, "pw-dbgate")
     page.get_by_role("button", name="Novo sistema").click()
     slug = f"dbgate-{suffix}"
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema DbGate E2E")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
 
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -136,21 +152,20 @@ def _create_system(page, suffix: str) -> str:
     raise AssertionError("provisionamento não concluiu")
 
 
-def _register_vendas_connection(page, slug: str, suffix: str, ceiling: str | None = None,
-                                mode: str | None = None) -> str:
+def _register_vendas_connection(page, slug: str, suffix: str, mode: str | None = None) -> str:
     """Catálogo (change add-db-manager-role): o admin cadastra o banco `appaiforge2` do stack e
-    autoriza para o sistema; o dono ativa com o alias `vendas`. Volta logado como o dono, na
-    aba Conexões do sistema. Devolve o nome da conexão no catálogo."""
+    autoriza para o sistema com o alias `vendas`; o dono liga. Volta logado como o dono, na
+    tela da app. Devolve o nome da conexão no catálogo."""
     editor_email = f"dbgate-e2e-{suffix}@e2e.local"
     conn_name = f"vendas-gate-{suffix}"
     _logout(page)
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     create_catalog_connection(page, conn_name, "appaiforge2")
-    grant(page, conn_name, slug, ceiling)
+    grant(page, conn_name, slug, alias="vendas", mode=mode)
     _logout(page)
     _login(page, editor_email, "pw-dbgate")
-    open_system_connections(page, slug)
-    activate(page, conn_name, "vendas", mode)
+    open_app(page, slug)
+    activate(page, conn_name)
     return conn_name
 
 
@@ -244,8 +259,6 @@ def test_confirmavel_em_enforce_e_recusada_direto_e_avisa_no_chat(enforce_portal
     _psql("CREATE TABLE clientes (id serial primary key, nome text)")
     _psql("INSERT INTO clientes (nome) VALUES ('ana'), ('bruno')")
 
-    page.get_by_role("tab", name="Chat").click()
-
     # mensagem que o harness fake reconhece como confirmável (TRUNCATE é DDL
     # e o gate antigo bloqueia automaticamente, sem card — precisa ser
     # "DELETE SEM WHERE", a mesma frase de test_gate.py): só serve pra
@@ -270,7 +283,7 @@ def test_confirmavel_em_enforce_e_recusada_direto_e_avisa_no_chat(enforce_portal
     page.locator('[data-testid=gate-deny]').click()
     page.get_by_text("agente livre").wait_for(timeout=60_000)
 
-    page.get_by_role("tab", name="Auditoria").click()
+    open_as_admin(page, "audit")
     page.get_by_text("Gate de destrutivas").wait_for(timeout=30_000)
     page.get_by_text("DELETE FROM clientes").first.wait_for(timeout=30_000)
 
@@ -279,8 +292,7 @@ def test_schema_admin_libera_ddl_so_para_o_agente(enforce_portal, page, suffix):
     """change add-db-manager-role, task 6.5: com a conexão em `schema_admin` o agente executa
     DDL e a app tem a mesma statement recusada; rebaixado o modo, o agente volta a ser recusado."""
     slug = _create_system(page, suffix)
-    _register_vendas_connection(page, slug, suffix, ceiling="Leitura, escrita e DDL",
-                                mode="Leitura, escrita e DDL")
+    _register_vendas_connection(page, slug, suffix, mode="Leitura, escrita e DDL")
     _wait_sidecar_running(slug)
     table = f"ddl_{suffix}"
     _psql(f"DROP TABLE IF EXISTS {table}")
@@ -295,15 +307,14 @@ def test_schema_admin_libera_ddl_so_para_o_agente(enforce_portal, page, suffix):
     # o selo de DDL liberada aparece para o dono, e a decisão fica no histórico do gate
     card = page.locator('[data-testid="conn-card:vendas-gate-%s"]' % suffix)
     card.locator('[data-testid=ddl-since]').wait_for(timeout=10_000)
-    page.get_by_role("tab", name="Auditoria").click()
+    open_as_admin(page, "audit")
     page.locator('[data-testid="gate-decision:liberada"]').first.wait_for(timeout=30_000)
 
-    # o dono rebaixa para leitura e escrita: o sidecar é recriado e o agente volta a ser recusado
+    # o admin rebaixa para leitura e escrita: o sidecar é recriado e o agente volta a ser recusado
     old_sidecar = _sidecar_id(slug)
-    page.get_by_role("tab", name="Conexões").click()
-    card.locator('[data-testid=conn-change-mode]').click()
-    pick(page, "change-mode", "Leitura e escrita")
-    page.locator('[data-testid=confirm-change-mode]').click()
+    open_catalog(page)
+    row = open_grants(page, f"vendas-gate-{suffix}").locator(f'[data-testid="grant-row:{slug}"]')
+    pick(page, "grant-mode", "Leitura e escrita", scope=row)
     _wait_sidecar_replaced(slug, old_sidecar)
     _psql(f"CREATE TABLE IF NOT EXISTS {table} (id int)")
     again = _sql_via_proxy(slug, 15400, f"DROP TABLE {table}")

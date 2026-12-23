@@ -91,7 +91,7 @@ A stack sobe a homologação com o agente simulado. Para usar o agente real (`op
 docker compose -f deploy/docker-compose.e2e-gitlab.yml -f deploy/pilot-k8s/homolog-llm.yml up -d --no-deps portal
 ```
 
-Depois, como admin, cadastre a chave de um provedor em **Administração** e crie sistemas novos com
+Depois, como admin, cadastre a chave de um provedor em **Administração → Provedores de LLM** e crie sistemas novos com
 esse provedor. Os sistemas criados pela jornada de teste têm uma conexão com senha falsa e não
 servem para o agente real.
 
@@ -104,8 +104,8 @@ cd portal && AIDB_PILOT_K8S=1 uv run pytest tests/e2e_gitlab/test_pilot_kubernet
 O teste repete a jornada de `test_deploy_only.py` com a produção no cluster:
 
 1. A homologação envia o código, promove pelo merge request, e o pipeline cria a tag v1.
-2. Na produção, o editor é criado pelo admin de emergência e cria o sistema só implantação.
-3. O sistema recebe a chave só leitura. A v1 é recusada por falta da conexão `vendas` e, depois de cadastrada a conexão, é implantada.
+2. Na produção, o admin de emergência cria o editor, que cria o sistema só implantação.
+3. O admin liga o sistema ao repositório com a chave só leitura. A v1 é recusada por falta da conexão `vendas` e, depois de cadastrada a conexão, é implantada.
 4. A v2 chega sozinha pelo webhook do GitLab.
 5. A volta manual para a v1 se mantém, mesmo com outra chamada do webhook.
 

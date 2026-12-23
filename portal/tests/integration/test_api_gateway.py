@@ -141,8 +141,8 @@ def test_app_usa_o_segredo_pelo_gateway_e_o_agente_nao_alcanca(system, api_echo,
     admin = auth.create_user("adm-it@gw.local", "pw", UserType.admin.value)
     secret_id = es.create_secret("Eco", f"https://{api_echo['name']}:8443/v1", "Authorization", VALOR,
                                  header_prefix="Bearer ", actor=admin)["id"]
-    grant_id = es.grant_secret(secret_id, system.id, 30, actor=admin)["grant_id"]
-    es.activate(system, grant_id, "eco", actor=admin)
+    grant_id = es.grant_secret(secret_id, system.id, 30, "eco", actor=admin)["grant_id"]
+    es.activate(system, grant_id, actor=admin)
     provision_system(system)
 
     container = _client().containers.get(system_container_name(system.slug))

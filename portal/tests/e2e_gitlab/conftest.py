@@ -8,8 +8,12 @@ cd portal && uv run pytest tests/e2e_gitlab
 import os
 import re
 import subprocess
+import sys
 
 import pytest
+
+# os passos de navegador da suíte local valem aqui também; no fim do caminho, para não trocar o conftest
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "e2e"))
 
 BASE_URL = os.environ.get("APPAIFORGE_E2E_GITLAB_BASE_URL", "http://localhost:8083").rstrip("/")
 PG_CONTAINER = os.environ.get("APPAIFORGE_E2E_GITLAB_PG_CONTAINER", "appaiforge-e2e-gitlab-postgres-1")
@@ -18,6 +22,9 @@ NETWORK = "appaiforge-e2e-gitlab-net"
 # Portal de produção da mesma stack (change add-deploy-only-system): banco e volumes próprios.
 PROD_BASE_URL = os.environ.get("APPAIFORGE_E2E_GITLAB_PROD_BASE_URL", "http://localhost:8084").rstrip("/")
 PROD_PG_CONTAINER = os.environ.get("APPAIFORGE_E2E_GITLAB_PROD_PG_CONTAINER", "appaiforge-e2e-gitlab-postgres-prod-1")
+# Só o que os testes criam: na mesma rede pode haver apps de verdade (a do portal de produção de quem usa o
+# stack à mão), e um banco fora do ar faria a limpeza tratá-las como órfãs.
+TEST_SLUG = re.compile(r"(sync|prod|repo|dev-dep)-[0-9a-f]{8}")
 PROD_PORTAL_CONTAINER = os.environ.get("APPAIFORGE_E2E_GITLAB_PROD_PORTAL_CONTAINER", "appaiforge-e2e-gitlab-portal-prod-1")
 
 
@@ -52,7 +59,7 @@ def _slugs(pg_container: str) -> set[str]:
 
 def _cleanup() -> bool:
     """Limpa os dados de teste dos dois portais e o que ficou sem dono. Os containers de sistema
-    dos dois estão na mesma rede: só sai o que não pertence a nenhum dos dois bancos. Devolve
+    dos dois estão na mesma rede: só sai o que os testes criaram e não está em nenhum dos dois bancos. Devolve
     False quando nenhum dos dois stacks está disponível."""
     portals = [(PG_CONTAINER, PORTAL_CONTAINER), (PROD_PG_CONTAINER, PROD_PORTAL_CONTAINER)]
     live: dict[str, set[str]] = {}
@@ -69,13 +76,13 @@ def _cleanup() -> bool:
                      "--filter", f"network={NETWORK}"]).split():
         name = _run(["docker", "inspect", "--format", "{{.Name}}", cid]).strip().lstrip("/")
         slug = name.removeprefix("appaiforge-sys-")
-        if slug and slug not in restantes:
+        if TEST_SLUG.fullmatch(slug) and slug not in restantes:
             for suffix in ("", "-dbgate", "-httpsproxy"):
                 subprocess.run(["docker", "rm", "-f", f"appaiforge-sys-{slug}{suffix}"], capture_output=True, timeout=60)
     for portal, slugs in live.items():
         for directory in ("/gitdirs", "/git-relays"):
             for entry in _run(["docker", "exec", portal, "ls", "-1", directory]).split():
-                if entry not in slugs and re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry):
+                if entry not in slugs and TEST_SLUG.fullmatch(entry):
                     _run(["docker", "exec", portal, "rm", "-rf", f"{directory}/{entry}"])
     return True
 
@@ -89,6 +96,31 @@ def clean_stack():
         return
     yield
     _cleanup()
+
+
+def _admin_page(browser, base_url: str):
+    from catalog_flow import ADMIN_EMAIL, ADMIN_PASSWORD, login
+
+    context = browser.new_context(base_url=base_url)
+    page = context.new_page()
+    login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+    return context, page
+
+
+@pytest.fixture
+def admin(browser):
+    """O administrador da homologação, em outro navegador: é ele quem liga a app ao GitLab
+    (change permissoes-e-conversa-em-foco)."""
+    context, page = _admin_page(browser, BASE_URL)
+    yield page
+    context.close()
+
+
+@pytest.fixture
+def prod_admin(browser):
+    context, page = _admin_page(browser, PROD_BASE_URL)
+    yield page
+    context.close()
 
 
 @pytest.fixture(scope="session")

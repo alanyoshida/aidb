@@ -21,9 +21,12 @@ import threading
 
 from .git_backend import BUNDLE_FETCH_OPTIONS, SAFE_OPTIONS, GitError, get_backend, git_env
 from .models import System, User
+from .rbac import require_configurator, require_manager
 from .services.git_remote import RemoteAddress, RemoteSecrets
 
 REMOTE_TIMEOUT = 30
+# Estados do vínculo que só um admin resolve: conflito e identidade do servidor alterada.
+BLOCKED_STATES = ("diverged", "error")
 
 
 class RemoteError(GitError):
@@ -195,7 +198,7 @@ _locks_guard = threading.Lock()
 
 
 def system_lock(system_id: str) -> threading.Lock:
-    """Serializa as operações de remoto de um sistema (aba Repositório e fila do agente)."""
+    """Serializa as operações de remoto de um sistema (telas e fila do agente)."""
     with _locks_guard:
         return _locks.setdefault(system_id, threading.Lock())
 
@@ -333,6 +336,10 @@ def _update_remote(system_id: str, **fields) -> None:
         if remote is not None:
             for key, value in fields.items():
                 setattr(remote, key, value)
+    if fields.get("state", "diverged") not in BLOCKED_STATES:
+        from .services import admin_requests
+
+        admin_requests.close(system_id, admin_requests.GIT_CONFLICT)
 
 
 def _remote_row(system_id: str):
@@ -354,13 +361,23 @@ def _audit(system: System, user: User | None, action: str, details: dict) -> Non
                  system_id=system.id, details=details)
 
 
+def test_access(system: System, user: User) -> list[str]:
+    """Teste de conexão pedido na tela: devolve as branches do remoto (ver `check_access`)."""
+    from .services import git_remote
+
+    require_configurator(user, system)
+    secrets = git_remote.load_secrets(system.id)
+    if secrets is None:
+        raise git_remote.InvalidRemote("configure o endereço do repositório antes de testar")
+    return check_access(system.slug, secrets)
+
+
 def activate(system: System, user: User) -> dict:
     """Ativa o vínculo: verifica o histórico da branch de trabalho remota, ativa e faz o primeiro
     envio (que cria a branch quando ela não existe)."""
     from .services import git_remote
 
-    if not git_remote.can_manage_system(user, system):
-        raise git_remote.NotPermitted("somente o dono do sistema ou um admin gerenciam o repositório remoto")
+    require_configurator(user, system)
     secrets = git_remote.load_secrets(system.id)
     if secrets is None:
         raise git_remote.InvalidRemote("configure o endereço do repositório antes de ativar")
@@ -372,14 +389,21 @@ def activate(system: System, user: User) -> dict:
     with system_lock(system.id):
         check_link(system, secrets)
     git_remote.set_enabled(system, user, True)
-    push_now(system, user)
+    _push(system, user)
     return git_remote.get_view(system)
 
 
-def push_now(system: System, user: User | None = None) -> dict | None:
-    """Envia o que houver para enviar. Nunca levanta erro de remoto: grava o estado (`synced` ou
-    `pending` com o motivo) para a aba Repositório. Não faz nada com o vínculo desativado ou com
-    o sistema divergente (envios suspensos)."""
+def push_now(system: System, user: User) -> dict | None:
+    """Ação "Enviar agora"."""
+    require_configurator(user, system)
+    return _push(system, user)
+
+
+def _push(system: System, user: User | None = None) -> dict | None:
+    """Envia o que houver para enviar, sem conferir permissão: também roda na fila do agente e depois
+    das ações do dono. Nunca levanta erro de remoto: grava o estado (`synced` ou `pending` com o
+    motivo) para a tela. Não faz nada com o vínculo desativado ou com o sistema divergente (envios
+    suspensos)."""
     from .services import git_remote
 
     remote = _remote_row(system.id)
@@ -417,7 +441,7 @@ def after_checkpoint(system: System, user: User | None = None) -> None:
             sync(system, user)
         except (UnsavedChanges, Diverged, RemoteError, GitError):
             pass  # estado já gravado; o envio abaixo respeita divergência e pendência
-        push_now(system, user)
+        _push(system, user)
     except Exception:
         logging.getLogger(__name__).exception("envio ao remoto falhou para %s", system.slug)
 
@@ -434,7 +458,7 @@ class UnsavedChanges(RemoteError):
     def __init__(self):
         super().__init__(
             "há alterações no workspace sem checkpoint e o repositório remoto tem alterações novas; "
-            "salve ou descarte as alterações na aba Repositório antes de continuar",
+            "guarde ou descarte essas alterações antes de continuar",
             "unsaved",
         )
 
@@ -548,7 +572,7 @@ def _integrate(system: System, branch: str, remote_tip: str, user: User | None) 
             conflicted = [f for f in _git(system, "diff", "--name-only", "--diff-filter=U").splitlines() if f]
             _git(system, "merge", "--abort")
             _update_remote(system.id, state="diverged", conflict_files=conflicted, merge_in_progress=False,
-                           state_detail="conflito com alterações do repositório remoto")
+                           unsaved_blocked=False, state_detail="conflito com alterações do repositório remoto")
             raise Diverged(conflicted) from None
         message = f"integra {branch} do repositório remoto"
     head = system_tip(system)
@@ -596,19 +620,21 @@ def before_run(system: System, user: User | None = None) -> str | None:
 
 
 def save_unsaved(system: System, user: User) -> dict:
-    """Ação "Salvar como checkpoint": registra as alterações não salvas e sincroniza."""
+    """Ação "Guardar": registra as alterações não salvas numa versão e sincroniza."""
     from . import checkpoints
 
-    checkpoints.record_checkpoint(system, None, "alterações não salvas antes de sincronizar", user,
-                                  origin=checkpoints.ORIGIN_MANUAL)
+    require_manager(user, system)
+    checkpoints._record(system, None, "alterações não salvas antes de sincronizar", user,
+                        origin=checkpoints.ORIGIN_MANUAL)
     _audit(system, user, "git_remote.unsaved_saved", {})
     result = sync(system, user)
-    push_now(system, user)
+    _push(system, user)
     return result
 
 
 def discard_unsaved(system: System, user: User) -> dict:
-    """Ação "Descartar alterações não salvas": volta ao último checkpoint e sincroniza."""
+    """Ação "Descartar": volta ao último checkpoint e sincroniza."""
+    require_manager(user, system)
     with system_lock(system.id):
         get_backend().prepare_work_tree(system)
         if system_tip(system) is not None:
@@ -616,7 +642,7 @@ def discard_unsaved(system: System, user: User) -> dict:
         _git(system, "clean", "-fdq")
     _audit(system, user, "git_remote.unsaved_discarded", {})
     result = sync(system, user)
-    push_now(system, user)
+    _push(system, user)
     return result
 
 
@@ -625,6 +651,7 @@ def resolve_in_workspace(system: System, user: User) -> list[str]:
     editor resolverem; o merge conclui no checkpoint seguinte sem marcas (design D5)."""
     from .services import git_remote
 
+    require_configurator(user, system)
     remote = _remote_row(system.id)
     if remote is None or remote.state != "diverged":
         raise git_remote.InvalidRemote("o sistema não está divergente")
@@ -646,6 +673,7 @@ def resolve_in_workspace(system: System, user: User) -> list[str]:
 
 
 def cancel_resolution(system: System, user: User) -> None:
+    require_configurator(user, system)
     with system_lock(system.id):
         if merge_in_progress(system):
             _git(system, "merge", "--abort")
@@ -674,6 +702,7 @@ def adopt_remote(system: System, user: User) -> str:
     from . import checkpoints
     from .services import git_remote
 
+    require_configurator(user, system)
     remote = _remote_row(system.id)
     if remote is None or remote.state != "diverged":
         raise git_remote.InvalidRemote("o sistema não está divergente")
@@ -718,10 +747,11 @@ def _run_in_progress(system_id: str) -> bool:
 def sync_now(system: System, user: User) -> dict:
     """Ação "Sincronizar agora": recusada com execução em andamento (o workspace não muda durante
     uma execução); com alterações não salvas, levanta `UnsavedChanges` como antes de uma execução."""
+    require_configurator(user, system)
     if _run_in_progress(system.id):
         raise RunInProgress()
     result = sync(system, user)
-    push_now(system, user)
+    _push(system, user)
     return result
 
 
@@ -758,11 +788,12 @@ def _project_path(secrets: RemoteSecrets) -> str:
     return f"/projects/{project_api_path(secrets.address)}"
 
 
-def check_api_token(system: System) -> str:
+def check_api_token(system: System, user: User) -> str:
     """Teste do token: o projeto é alcançável e o acesso permite abrir merge request. Não escreve
-    nada no GitLab. Devolve uma mensagem para o editor; levanta `RemoteError` em falha."""
+    nada no GitLab. Devolve uma mensagem para a tela; levanta `RemoteError` em falha."""
     from .services import git_remote
 
+    require_configurator(user, system)
     secrets = git_remote.load_secrets(system.id)
     if secrets is None or not secrets.api_token:
         raise RemoteError("cadastre um token de API antes de testar", "access_denied")
@@ -778,32 +809,58 @@ def check_api_token(system: System) -> str:
     return f"Token válido para {project.get('path_with_namespace', secrets.address.path)}."
 
 
-def request_promotion(system: System, user: User) -> dict:
-    """Ação "Solicitar promoção": mostra o MR aberto entre as branches ou abre um. Sem token, ou
-    com o token recusado, devolve o endereço de criação preenchido sem abrir nada."""
+def _finish_pending_push(system: System, user: User) -> None:
+    """Conclui o envio pendente antes de pedir a aprovação. Com uma execução em andamento o workspace
+    não muda, então só o que já virou versão é enviado."""
     from .services import git_remote
 
-    if not git_remote.can_manage_system(user, system):
-        raise git_remote.NotPermitted("somente o dono do sistema ou um admin gerenciam o repositório remoto")
+    if not _run_in_progress(system.id):
+        try:
+            sync(system, user)
+        except UnsavedChanges:
+            raise
+        except (RemoteError, GitError):
+            pass  # divergência e falha de acesso aparecem no resultado do envio
+    result = _push(system, user)
+    if result is None:
+        raise git_remote.InvalidRemote(BLOCKED_MESSAGE)
+    if result["error"]:
+        if result["kind"] == "unreachable":
+            raise RemoteError("o GitLab não respondeu. Suas versões estão guardadas; tente de novo daqui a pouco",
+                              "unreachable")
+        raise RemoteError("o GitLab não aceitou o envio. Suas versões estão guardadas; avise um administrador",
+                          result["kind"])
+
+
+BLOCKED_MESSAGE = "um administrador precisa resolver um conflito com o repositório antes do envio"
+
+
+def request_promotion(system: System, user: User) -> dict:
+    """Ação "Enviar para aprovação": conclui o envio pendente e mostra o MR aberto entre as branches,
+    ou abre um. Sem token, ou com o token recusado, devolve o endereço de criação preenchido sem
+    abrir nada."""
+    from .services import git_remote
+
+    require_manager(user, system)
     remote = _remote_row(system.id)
     if remote is None or not remote.enabled:
-        raise git_remote.InvalidRemote("ative o vínculo com o repositório antes de solicitar promoção")
-    if remote.state == "diverged":
-        raise git_remote.InvalidRemote("resolva a divergência com o repositório remoto antes de solicitar promoção")
+        raise git_remote.InvalidRemote("um administrador precisa ligar esta app ao GitLab antes do envio")
+    if remote.state in BLOCKED_STATES:
+        raise git_remote.InvalidRemote(BLOCKED_MESSAGE)
     if remote.state == "pending" or _has_unsent(system, remote.working_branch):
-        raise git_remote.InvalidRemote("há checkpoints ainda não enviados; use \"Enviar agora\" antes de solicitar promoção")
+        _finish_pending_push(system, user)
     secrets = git_remote.load_secrets(system.id)
     fallback = git_remote.create_mr_url(remote)
     if not secrets.api_token:
         _audit(system, user, "git_remote.promotion_link", {})
         return {"url": fallback, "created": False, "existing": False, "fallback": True,
-                "message": "Sem token de API: abra o merge request pelo link."}
+                "message": "Conclua o pedido de aprovação no GitLab, pelo link."}
     base = _project_path(secrets)
     params = {"state": "opened", "source_branch": secrets.working_branch, "target_branch": secrets.target_branch}
     try:
         found = _gitlab(secrets, "GET", f"{base}/merge_requests", params=params)
         if found:
-            url, created = found[0]["web_url"], False
+            mr, created = found[0], False
         else:
             mr = _gitlab(secrets, "POST", f"{base}/merge_requests", json={
                 "source_branch": secrets.working_branch, "target_branch": secrets.target_branch,
@@ -811,19 +868,62 @@ def request_promotion(system: System, user: User) -> dict:
                 "description": _promotion_description(system),
                 "remove_source_branch": False,
             })
-            url, created = mr["web_url"], True
+            created = True
     except RemoteError as exc:
         if exc.kind != "access_denied":
             raise
         _audit(system, user, "git_remote.promotion_link", {"motivo": "token recusado"})
         return {"url": fallback, "created": False, "existing": False, "fallback": True,
-                "message": f"{exc}: abra o merge request pelo link."}
+                "message": f"{exc}: conclua o pedido de aprovação pelo link."}
     except OSError as exc:
         raise RemoteError(f"API do GitLab inacessível: {exc}", "unreachable") from None
-    _update_remote(system.id, last_mr_url=url)
+    from datetime import datetime, timezone
+
+    url, now = mr["web_url"], datetime.now(timezone.utc)
+    same = remote.mr_iid == mr["iid"] and remote.mr_sent_at is not None
+    _update_remote(
+        system.id, last_mr_url=url, mr_iid=mr["iid"], mr_state="opened", mr_checked_at=now,
+        mr_sha=system_tip(system) or remote.last_pushed_sha, mr_sent_at=remote.mr_sent_at if same else now,
+    )
     _audit(system, user, "git_remote.promotion", {"merge_request": url, "aberto_agora": created})
     return {"url": url, "created": created, "existing": not created, "fallback": False,
-            "message": "Merge request aberto." if created else "Já existe um merge request aberto."}
+            "message": "Enviado para aprovação." if created else "As versões entraram no pedido que já aguardava aprovação."}
+
+
+APPROVAL_CHECK_INTERVAL = 60
+_approval_attempts: dict[str, float] = {}
+
+
+def refresh_approval(system: System) -> bool:
+    """Consulta no GitLab o merge request do último envio, no máximo uma vez por minuto por app.
+    Devolve se consultou; com o GitLab fora do ar, o último estado e a data dele ficam como estão."""
+    import time
+    from datetime import datetime, timezone
+
+    from .services import git_remote
+
+    remote = _remote_row(system.id)
+    if remote is None or not remote.enabled or remote.mr_iid is None or remote.mr_state == "merged":
+        return False
+    if not remote.api_token_encrypted:
+        return False
+    with _locks_guard:
+        now = time.monotonic()
+        last = _approval_attempts.get(system.id)
+        if last is not None and now - last < APPROVAL_CHECK_INTERVAL:
+            return False
+        _approval_attempts[system.id] = now
+    try:
+        secrets = git_remote.load_secrets(system.id)
+        mr = _gitlab(secrets, "GET", f"{_project_path(secrets)}/merge_requests/{remote.mr_iid}")
+    except (RemoteError, OSError):
+        return False
+    fields = {"mr_state": mr.get("state") or remote.mr_state, "mr_checked_at": datetime.now(timezone.utc)}
+    # o que foi enviado com o pedido já aberto entrou nele: ao encerrar, conta até o último commit do pedido
+    if fields["mr_state"] == "merged" and mr.get("sha") and _system_has(system, mr["sha"]):
+        fields["mr_sha"] = mr["sha"]
+    _update_remote(system.id, **fields)
+    return True
 
 
 def _promotion_description(system: System) -> str:

@@ -1,6 +1,6 @@
 # 0036 — Catálogo de conexões de banco: autorização pelo DB Manager, ativação pelo dono do sistema
 
-* Status: aceito
+* Status: aceito — emendado por [0038](0038-dono-usa-admin-configura.md) (quem autoriza define alias e modo; o teto deixa de existir)
 * Data: 2026-11-24
 * Decidida em: change `add-db-manager-role`
 * Relacionada: [ADR 0007](0007-metadados-em-postgres-e-credenciais-cifradas.md) (credenciais

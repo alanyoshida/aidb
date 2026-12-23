@@ -6,6 +6,10 @@ from .db import session_scope
 from .models import Group, GroupMember, System, SystemGroup, User, UserType
 
 
+class NotPermitted(Exception):
+    """Quem pede a ação não tem permissão para ela; a mensagem pode ir para a tela."""
+
+
 def can_create_systems(user: User) -> bool:
     """Somente editores criam sistemas; admin também pode (acesso total)."""
     return user.type in (UserType.editor, UserType.admin)
@@ -58,10 +62,47 @@ def can_access_system(user: User, system_id: str) -> bool:
 
 
 def can_manage_system(user: User, system: System) -> bool:
-    """Dono ou admin — gestão de conexões, guidelines de sistema, rollback."""
+    """Dono ou admin: as ações do dia a dia da app (ADR 0038)."""
     if user.type == UserType.admin:
         return True
     return system.owner_id == user.id
+
+
+def can_configure_system(user: User, system: System) -> bool:
+    """Configuração técnica da app (git, LLM, rede, código, auditoria, arquivar e excluir): só admin,
+    mesmo quando o dono é DB Manager (ADR 0038)."""
+    return user.type == UserType.admin
+
+
+def _allowed(rule, actor: User | None, *args) -> bool:
+    from .auth import current_identity
+
+    current = current_identity(actor)
+    return current is not None and rule(current, *args)
+
+
+def manages_system(actor: User | None, system: System) -> bool:
+    """`can_manage_system` com a permissão vigente de `actor`; sem `actor`, falso."""
+    return _allowed(can_manage_system, actor, system)
+
+
+def manages_catalog(actor: User | None) -> bool:
+    return _allowed(can_manage_catalog, actor)
+
+
+def configures_system(actor: User | None, system: System) -> bool:
+    """`can_configure_system` com a permissão vigente de `actor`; sem `actor`, falso."""
+    return _allowed(can_configure_system, actor, system)
+
+
+def require_manager(actor: User | None, system: System) -> None:
+    if not manages_system(actor, system):
+        raise NotPermitted("permissão insuficiente: só o dono da app ou um administrador pode fazer isso")
+
+
+def require_configurator(actor: User | None, system: System) -> None:
+    if not configures_system(actor, system):
+        raise NotPermitted("permissão insuficiente: só um administrador pode fazer isso")
 
 
 def group_names_of(user: User) -> list[str]:

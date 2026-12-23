@@ -9,7 +9,16 @@ import time
 import uuid
 
 import pytest
-from catalog_flow import activate, create_catalog_connection, grant, open_system_connections
+from catalog_flow import (
+    activate,
+    create_catalog_connection,
+    grant,
+    open_admin,
+    open_app,
+    open_side_page,
+    ready,
+    wait_app_screen,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -24,6 +33,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -66,14 +76,12 @@ def _create_user(page, email: str, user_type: str) -> None:
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text(user_type, exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(email).first.wait_for(timeout=30_000)
 
 
 def _wait_system_active(page) -> None:
-    # a aba "Chat" fica sempre visível ao carregar a página, independente de
-    # estar selecionada — melhor sinal de "página do sistema renderizou" do
-    # que um texto que agora vive dentro de uma aba inativa por padrão
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
     import time as _time
 
     start = _time.time()
@@ -96,12 +104,11 @@ def test_jornada_completa(page, suffix):
 
     # 1. admin monta o diretório: editor, dois app_users e grupo
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
     _create_user(page, editor_email, "editor")
     _create_user(page, app_in_email, "app_user")
     _create_user(page, app_out_email, "app_user")
-    page.get_by_role("tab", name="Grupos").click()
+    open_side_page(page, "admin", "groups")
     page.get_by_role("button", name="Novo grupo").click()
     page.locator('[data-testid=new-group-name]').fill(group_name)
     page.locator('[data-testid=create-group]').click()
@@ -115,6 +122,8 @@ def test_jornada_completa(page, suffix):
     # 2. editor cria sistema
     _login(page, editor_email, "pw-jornada")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Jornada")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -127,8 +136,7 @@ def test_jornada_completa(page, suffix):
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     create_catalog_connection(page, conn_name)
     grant(page, conn_name, slug)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Grupos").click()
+    open_admin(page, "groups")
     page.get_by_role("button", name="Vincular a sistema").click()
     _select(page, "link-group", group_name)
     _select(page, "link-slug", slug)
@@ -138,8 +146,8 @@ def test_jornada_completa(page, suffix):
 
     # 3. editor ativa a conexão autorizada e o chat gera a app (harness fake)
     _login(page, editor_email, "pw-jornada")
-    open_system_connections(page, slug)
-    activate(page, conn_name, "vendas")
+    open_app(page, slug)
+    activate(page, conn_name)
     _wait_system_active(page)
     page.goto("/")
     page.get_by_text("Sistema Jornada").first.click()
@@ -175,7 +183,6 @@ def test_jornada_completa(page, suffix):
     _login(page, editor_email, "pw-jornada")
     page.goto("/")
     page.get_by_text("Sistema Jornada").first.click()
-    page.get_by_role("tab", name="Checkpoints").click()
     page.get_by_role("button", name="Restaurar").first.click()
     # só há um checkpoint, igual ao estado atual: a restauração não cria checkpoint novo
     # (change isolate-workspace-repository; restaurar um ponto anterior está em test_checkpoints.py)
@@ -193,8 +200,7 @@ def test_jornada_completa(page, suffix):
     # 7. admin desvincula o grupo do sistema
     _logout(page)
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Grupos").click()
+    open_admin(page, "groups")
     card = page.locator(f'[data-testid="group-card:{group_name}"]').first
     card.wait_for(timeout=30_000)
     card.get_by_role("button", name="Desvincular sistema").click()

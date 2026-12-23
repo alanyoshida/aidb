@@ -97,7 +97,7 @@ O sistema não tem uma identidade tipográfica própria (Roboto, a fonte padrão
 A paleta é funcional, não decorativa: cada token tem um papel (ação, estado ou origem), nunca é usado só pra preencher espaço.
 
 ### Primary
-- **Índigo** (`#4f46e5` no modo claro, `#818cf8` no escuro): cor de destaque padrão (`DEFAULT_THEME = "light-indigo"`) — marca ("AIDB" na topbar), ação primária, aba ativa, bolha de mensagem do usuário no chat, foco.
+- **Índigo** (`#4f46e5` no modo claro, `#818cf8` no escuro): cor de destaque padrão (`DEFAULT_THEME = "light-indigo"`) — marca ("AIDB" na topbar), ação primária, item de navegação ativo, bolha de mensagem do usuário no chat, foco.
 
 ### Alternate Accents (mesmo papel do Primary — escolha do usuário, não coexistem na mesma tela)
 - **Teal** (`#0f766e` claro / `#2dd4bf` escuro)
@@ -139,7 +139,7 @@ A paleta é funcional, não decorativa: cada token tem um papel (ação, estado 
 
 ## Layout
 
-Layout é 100% flexbox (NiceGUI `ui.row`/`ui.column`) com larguras utilitárias Tailwind (`w-full`, `grow`) — não há grid nem container de largura fixa. Densidade é alta e consistente: `gap-1` (4px) entre itens relacionados de perto (ex.: botões de uma lista), `gap-2` (8px) entre blocos (ex.: header). Páginas de sistema usam abas (Chat, Editor, Conexões, Domínios, Checkpoints, Configurações, Auditoria) para segmentar funcionalidade em vez de scroll longo numa única tela. O painel de chat tem altura fixa (`h-96`/24rem) com scroll interno próprio, isolado do resto da página.
+Layout é 100% flexbox (NiceGUI `ui.row`/`ui.column`) com larguras utilitárias Tailwind (`w-full`, `grow`) — não há grid nem container de largura fixa. Densidade é alta e consistente: `gap-1` (4px) entre itens relacionados de perto (ex.: botões de uma lista), `gap-2` (8px) entre blocos (ex.: header). A tela da app tem a conversa como conteúdo principal e o painel "Sua app" ao lado (Bancos de dados, Publicação, Versões); abaixo de 1024px o painel vira gaveta. A lista de conversas é sempre gaveta. O que é técnico fica em "Ajustes técnicos", só para admins, e troca a conversa pela seção escolhida. Administração e Banco de dados abrem pela engrenagem da topbar e têm barra lateral com os dois grupos em acordeão. A conversa acompanha a altura da janela (`clamp(18rem, calc(100vh - 24rem), 56rem)`), com scroll interno próprio.
 
 ## Elevation & Depth
 
@@ -166,13 +166,13 @@ Curvas discretas e consistentes, nunca cantos retos nem círculos em excesso —
 ### Buttons
 - **Shape:** 3px (padrão real do Quasar, confirmado ao vivo em 15+ botões — a entrada anterior deste documento dizia 6px por engano), nunca reto.
 - **Primary:** fundo `{colors.accent}` (a cor de destaque ativa), texto no par "on-accent" calculado por modo (nunca branco fixo). Usado em ação de confirmação (enviar mensagem, salvar).
-- **Ghost/Flat:** sem fundo, texto na cor secundária (`--ap-muted`); vira cor de destaque quando ativo (aba selecionada, ação em progresso).
+- **Ghost/Flat:** sem fundo, texto na cor secundária (`--ap-muted`); vira cor de destaque quando ativo (seção selecionada, ação em progresso).
 - **Outline semântico:** borda + texto na cor semântica (`color=negative outline`, `color=warning outline`) — ações de risco médio (arquivar, revogar) que precisam de atenção sem o peso visual de um botão sólido.
 - **Sólido semântico:** fundo semântico sólido — reservado pra confirmação final de uma ação destrutiva (excluir definitivamente, remover).
 - **Denso (`text-xs`):** ações secundárias dentro de listas (nova sessão, renomear).
 
 ### Chips / Badges
-- **Status** (`ui.badge`): pill de cor de destaque sólida — estado do sistema ("ativo"), modo de acesso de conexão ("somente-leitura"), linguagem de arquivo no Editor.
+- **Status** (`ui.badge`): pill de cor de destaque sólida — estado do sistema ("ativo"), modo de acesso de conexão ("somente-leitura"), linguagem do arquivo na seção Código.
 - **Neutro:** fundo `surface-2`, borda `border` — quando o badge é informativo, não um estado que precisa de destaque (ex.: linguagem de arquivo).
 
 ### Cards / Containers
@@ -185,8 +185,10 @@ Curvas discretas e consistentes, nunca cantos retos nem círculos em excesso —
 - **Style:** fundo `surface-2`, sem borda visível exceto o underline do Quasar na cor `border`; radius só no topo.
 - **Focus:** herda o comportamento padrão do Quasar (underline na cor de destaque); nenhuma sobrescrita própria.
 
-### Navigation (abas)
-- **Style:** inativa usa a cor secundária (`--ap-muted`), ativa usa a cor de destaque, com um indicador (`q-tab__indicator`) na cor de destaque sob a aba selecionada. Sem ícone decorativo — cada aba é só o rótulo em maiúsculas (transformação do Quasar).
+### Navigation
+- **Tela da app:** sem barra lateral nem abas. A conversa ocupa a página; o painel "Sua app" fica ao lado e vira gaveta abaixo de 1024px. "Ajustes técnicos" abre uma gaveta com as seções, só para admin.
+- **Administração e Banco de dados:** menu da engrenagem no topo e barra lateral com os dois grupos em acordeão, recolhível para só ícones.
+- **Item:** ícone e rótulo; inativo na cor secundária (`--ap-muted`), ativo com fundo suave na cor de destaque (`.af-nav-item--on`).
 
 ### Bolha de Chat (componente assinatura)
 Sent (usuário) alinhada à direita, cor de destaque sólida, radius `16px 16px 4px 16px`; received (agente) alinhada à esquerda, cor de superfície, radius espelhado `4px 16px 16px 16px`, borda 1px. Avatar circular de 34px com iniciais em SVG, cores do tema. Nome do remetente e timestamp em label (11px) acima da bolha.
