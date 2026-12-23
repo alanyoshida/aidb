@@ -1,6 +1,6 @@
 # 0014 — RBAC com tipos globais de usuário; só editor cria sistemas
 
-* Status: aceito — emendado por [0027](0027-sso-oidc-e-identidade-das-apps-por-forwardauth.md) (no modo OIDC, tipo e grupos vêm do IdP)
+* Status: aceito — emendado por [0027](0027-sso-oidc-e-identidade-das-apps-por-forwardauth.md) (no modo OIDC, tipo e grupos vêm do IdP) e por [0038](0038-dono-usa-admin-configura.md) (a configuração técnica da app é só do admin)
 * Data: 2026-11-01
 * Decidida em: exploração `appai-forge-mvp` (decisões interativas, com correção do usuário)
 

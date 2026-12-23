@@ -16,6 +16,7 @@ import os
 import subprocess
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -168,7 +169,7 @@ def _teardown(driver: str, system) -> None:
     if driver == "kubernetes":
         from appaiforge.provisioning import delete_system
 
-        delete_system(system)
+        delete_system(system, admin_user())
 
 
 @pytest.fixture()
@@ -195,12 +196,12 @@ def test_nada_plantado_no_workspace_executa_no_checkpoint(workspace):
 
     # Primeiro checkpoint: estado inicial do repositório, antes de qualquer item plantado.
     workspace.run_as_agent(f'cd "{workspace.ws}" && echo inicial > app.txt')
-    assert record_checkpoint(workspace.system, None, "inicial") is not None
+    assert record_checkpoint(workspace.system, None, "inicial", admin_user()) is not None
 
     workspace.run_as_agent(_plant_script(workspace.ws, workspace.mk))
     workspace.run_as_agent(f'cd "{workspace.ws}" && echo alterado > app.txt')
 
-    cp = record_checkpoint(workspace.system, None, "depois de plantar")
+    cp = record_checkpoint(workspace.system, None, "depois de plantar", admin_user())
     assert cp is not None, "o checkpoint precisa ser criado mesmo com conteúdo plantado no workspace"
 
     found = workspace.markers()

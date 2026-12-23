@@ -4,6 +4,7 @@ import json
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -52,10 +53,10 @@ def test_manifesto_acompanha_checkpoint_sem_credencial(owner, git_ssh_server):
     system = create_system(owner, "Homolog", f"man-{os.urandom(3).hex()}")
     _write(system, "app/main.py", "print('v1')\n")
     checkpoints.record_checkpoint(system, None, "v1", owner)
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     git_ssh_server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
-    git_sync.activate(system, owner)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_sync.activate(system, admin_user())
 
     _add_connection(system, "vendas", "postgres")
     _add_connection(system, "estoque", "mysql")

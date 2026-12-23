@@ -8,17 +8,20 @@ from catalog_flow import (
     ADMIN_EMAIL,
     ADMIN_PASSWORD,
     activate,
+    app_switch,
     catalog_card,
     create_catalog_connection,
     create_system,
     create_user,
     fill_catalog_connection,
+    flip,
     grant,
     login,
     logout,
+    open_app,
     open_catalog,
     open_grants,
-    open_system_connections,
+    open_side_page,
     pick,
 )
 
@@ -51,8 +54,9 @@ def test_db_manager_gere_o_catalogo_e_editor_nao_ve(page, suffix):
 
     login(page, dba, "pw-dba")
     # DB Manager que não é admin: botão Bancos de dados solto na barra, sem o menu de Administração
-    assert page.get_by_role("button", name="Administração").count() == 0
-    page.locator('[data-testid=nav-databases]').click()
+    page.locator('[data-testid=nav-gear]').click()
+    assert page.locator('[data-testid=nav-admin-users]').count() == 0
+    page.locator('[data-testid=nav-databases-catalog]').click()
     page.locator('[data-testid=new-catalog-connection]').wait_for(timeout=30_000)
 
     # credencial errada é recusada com o motivo, sem vazar a senha
@@ -80,14 +84,14 @@ def test_db_manager_gere_o_catalogo_e_editor_nao_ve(page, suffix):
     logout(page)
 
     login(page, editor, "pw-ed")
-    assert page.locator('[data-testid=nav-databases]').count() == 0
+    assert page.locator('[data-testid=nav-gear]').count() == 0
     page.goto("/databases")
     page.locator('[data-testid=databases-forbidden]').wait_for(timeout=30_000)
     assert page.locator('[data-testid=new-catalog-connection]').count() == 0
 
 
-def test_autorizar_elevar_teto_e_revogar(page, suffix):
-    """7.2: autorizar para dois sistemas, elevar o teto com confirmação de conexão
+def test_autorizar_mudar_modo_e_revogar(page, suffix):
+    """7.2: autorizar para dois sistemas, liberar DDL com confirmação de conexão
     compartilhada (cancelar volta o seletor), e revogar com confirmação."""
     x, y = f"cat-x-{suffix}", f"cat-y-{suffix}"
     name = f"compartilhada-{suffix}"
@@ -100,8 +104,8 @@ def test_autorizar_elevar_teto_e_revogar(page, suffix):
 
     card = open_grants(page, name)
     row_x = card.locator(f'[data-testid="grant-row:{x}"]')
-    # cancelar a confirmação não aplica o teto e o seletor volta ao valor real
-    pick(page, "grant-ceiling", "Leitura, escrita e DDL", scope=row_x)
+    # cancelar a confirmação não aplica o modo e o seletor volta ao valor real
+    pick(page, "grant-mode", "Leitura, escrita e DDL", scope=row_x)
     page.get_by_text("Liberar DDL numa conexão compartilhada").wait_for(timeout=10_000)
     page.get_by_text(f"({y})").last.wait_for(timeout=5_000)
     page.locator('[data-testid=cancel-action]').click()
@@ -109,8 +113,8 @@ def test_autorizar_elevar_teto_e_revogar(page, suffix):
     row_x = card.locator(f'[data-testid="grant-row:{x}"]')
     row_x.get_by_text("Leitura e escrita", exact=True).wait_for(timeout=10_000)
 
-    # confirmando, o teto passa a valer
-    pick(page, "grant-ceiling", "Leitura, escrita e DDL", scope=row_x)
+    # confirmando, o modo passa a valer
+    pick(page, "grant-mode", "Leitura, escrita e DDL", scope=row_x)
     page.locator('[data-testid=confirm-action]').click()
     card = open_grants(page, name)
     card.locator(f'[data-testid="grant-row:{x}"]').get_by_text("Leitura, escrita e DDL", exact=True).wait_for(
@@ -125,19 +129,22 @@ def test_autorizar_elevar_teto_e_revogar(page, suffix):
 
 
 def test_conexoes_degradadas_na_pagina_nova(page, suffix):
-    """7.3: o resumo de degradadas mora em "Bancos de dados", não mais na administração."""
+    """7.3: o resumo de degradadas mora em "Banco de dados", não mais na administração."""
     login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     open_catalog(page)
-    page.get_by_role("tab", name="Conexões degradadas").click()
+    open_side_page(page, "databases", "degraded")
     page.locator('[data-testid=degraded-connections-box]').wait_for(timeout=30_000)
-    page.goto("/admin")
-    page.get_by_role("tab", name="Usuários").wait_for(timeout=30_000)
-    assert page.get_by_role("tab", name="Conexões degradadas").count() == 0
+    assert "tab=degraded" in page.url
+    # link direto e página desconhecida
+    page.goto("/databases?tab=degraded")
+    page.locator('[data-testid=degraded-connections-box]').wait_for(timeout=30_000)
+    page.goto("/databases?tab=naoexiste")
+    page.locator('[data-testid=new-catalog-connection]').wait_for(timeout=30_000)
 
 
-def test_dono_ativa_com_alias_e_dispensa_aviso_de_revogacao(page, suffix):
-    """7.4: o dono só vê nome, descrição, tipo e saúde; ativa com alias próprio; recebe aviso
-    quando o DB Manager revoga, e o dispensa."""
+def test_dono_liga_desliga_e_dispensa_aviso_de_revogacao(page, suffix):
+    """7.4: o dono só vê nome, descrição, tipo, saúde, alias e modo; liga e desliga com aviso
+    de reinício; recebe aviso quando o DB Manager revoga, e o dispensa."""
     owner, slug, name = f"dono-{suffix}@e2e.local", f"dono-sys-{suffix}", f"vendas-dono-{suffix}"
     login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     create_user(page, owner, "pw-dono", "editor")
@@ -145,21 +152,28 @@ def test_dono_ativa_com_alias_e_dispensa_aviso_de_revogacao(page, suffix):
 
     login(page, owner, "pw-dono")
     create_system(page, "Sistema do Dono", slug)
-    page.get_by_role("tab", name="Conexões").click()
     page.locator('[data-testid=conn-empty]').wait_for(timeout=30_000)
     logout(page)
 
     login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     create_catalog_connection(page, name, description="Pedidos e clientes")
-    grant(page, name, slug)
+    grant(page, name, slug, alias="vendas", mode="Somente leitura")
     logout(page)
 
     login(page, owner, "pw-dono")
-    open_system_connections(page, slug)
-    activate(page, name, "vendas", "Somente leitura")
+    open_app(page, slug)
     card = page.locator(f'[data-testid="conn-card:{name}"]')
-    card.get_by_text("DATABASE_URL_VENDAS", exact=False).wait_for(timeout=10_000)
-    card.get_by_text("Somente leitura", exact=True).wait_for(timeout=10_000)
+    card.get_by_text("Na app: vendas · Somente leitura").wait_for(timeout=10_000)
+    # cancelar devolve a chave ao lugar e nada muda
+    switch = app_switch(page, f"conn-card:{name}")
+    switch.click()
+    page.get_by_text("reiniciam agora").wait_for(timeout=10_000)
+    page.locator('[data-testid=cancel-action]:visible').click()
+    page.wait_for_function("e => e.getAttribute('aria-checked') === 'false'", arg=switch.element_handle())
+    page.locator(".q-dialog__backdrop").wait_for(state="hidden", timeout=10_000)
+    activate(page, name)
+    flip(page, f"conn-card:{name}", False)
+    activate(page, name)
     content = page.content()
     assert "postgres:5432" not in content and "appaiforge@postgres" not in content
     logout(page)
@@ -173,9 +187,9 @@ def test_dono_ativa_com_alias_e_dispensa_aviso_de_revogacao(page, suffix):
     logout(page)
 
     login(page, owner, "pw-dono")
-    open_system_connections(page, slug)
+    open_app(page, slug)
     notice = page.locator('[data-testid="conn-notice:revoked"]')
-    notice.get_by_text("A conexão vendas foi revogada", exact=False).wait_for(timeout=30_000)
+    notice.get_by_text("vendas não está mais autorizado", exact=False).wait_for(timeout=30_000)
     notice.locator('[data-testid=conn-notice-dismiss]').click()
     notice.wait_for(state="detached", timeout=30_000)
     page.locator('[data-testid=conn-empty]').wait_for(timeout=10_000)

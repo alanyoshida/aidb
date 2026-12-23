@@ -57,8 +57,9 @@ def _secret(ctx, name="OpenAI", url="https://api.openai.com", **kw) -> str:
                             description="LLM", actor=ctx["admin"], **kw)["id"]
 
 
-def _grant(ctx, secret_id, system, rpm=60) -> str:
-    return es.grant_secret(secret_id, system.id, rpm, actor=ctx["admin"])["grant_id"]
+def _grant(ctx, secret_id, system, rpm=60, alias=None) -> str:
+    alias = es.suggest_alias_for(secret_id, system.id) if alias is None else alias
+    return es.grant_secret(secret_id, system.id, rpm, alias, actor=ctx["admin"])["grant_id"]
 
 
 def _audit_details() -> list[tuple[str, dict]]:
@@ -126,7 +127,7 @@ def test_valor_fora_da_auditoria_e_detalhes_sobrevivem_ao_saneador(ctx):
 def test_edicao_sem_valor_mantem_o_atual_e_troca_alcanca_os_sistemas(ctx):
     sid = _secret(ctx)
     gid = _grant(ctx, sid, ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     ctx["refreshes"]["gateways"].clear()
     es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
                      header_prefix="Bearer ", description="outra descrição", value="", actor=ctx["admin"])
@@ -142,7 +143,7 @@ def test_exclusao_encerra_uso_avisa_dono_e_recria_o_sistema(ctx):
     sid = _secret(ctx)
     gid = _grant(ctx, sid, ctx["x"])
     _grant(ctx, sid, ctx["y"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     assert [u["slug"] for u in es.systems_using(sid)] == ["seg-x", "seg-y"]
     ctx["refreshes"]["systems"].clear()
     es.delete_secret(sid, actor=ctx["admin"])
@@ -224,7 +225,7 @@ def test_autorizacao_nasce_inativa_e_duplicada_e_recusada(ctx):
     gid = _grant(ctx, sid, ctx["x"], rpm=30)
     view = es.list_system_secrets(ctx["x"].id)
     assert view == [{"grant_id": gid, "name": "OpenAI", "description": "LLM", "base_url": "https://api.openai.com",
-                     "max_rpm": 30, "active": False, "alias": None, "env": None}]
+                     "max_rpm": 30, "active": False, "alias": "openai", "env": "EXTERNAL_API_OPENAI"}]
     with pytest.raises(es.GrantExists):
         _grant(ctx, sid, ctx["x"])
 
@@ -241,13 +242,13 @@ def test_mesmo_segredo_em_dois_sistemas_independentes(ctx):
 def test_limite_fora_da_faixa(ctx, rpm):
     sid = _secret(ctx)
     with pytest.raises(es.InvalidLimit):
-        es.grant_secret(sid, ctx["x"].id, rpm, actor=ctx["admin"])
+        es.grant_secret(sid, ctx["x"].id, rpm, "openai", actor=ctx["admin"])
 
 
 def test_so_admin_autoriza(ctx):
     sid = _secret(ctx)
     with pytest.raises(NotPermitted):
-        es.grant_secret(sid, ctx["x"].id, 10, actor=ctx["owner"])
+        es.grant_secret(sid, ctx["x"].id, 10, "openai", actor=ctx["owner"])
 
 
 # --- 3.2 ativação --------------------------------------------------------------------------------
@@ -255,40 +256,78 @@ def test_so_admin_autoriza(ctx):
 def test_dono_ativa_e_app_recebe_so_o_endereco_local(ctx):
     sid = _secret(ctx)
     gid = _grant(ctx, sid, ctx["x"])
-    result = es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    result = es.activate(ctx["x"], gid, actor=ctx["owner"])
     assert result == {"alias": "openai", "env": "EXTERNAL_API_OPENAI"}
     assert es.app_env(ctx["x"].id) == {"EXTERNAL_API_OPENAI": "http://127.0.0.1:15600/openai"}
     assert VALOR not in json.dumps(es.app_env(ctx["x"].id))
     assert ctx["refreshes"]["systems"] == [[ctx["x"].id]]
 
 
-def test_alias_que_gera_a_mesma_variavel_e_recusado(ctx):
+def test_alias_que_gera_a_mesma_variavel_e_recusado_mesmo_desligada(ctx):
     a, b = _secret(ctx, "A"), _secret(ctx, "B")
-    ga, gb = _grant(ctx, a, ctx["x"]), _grant(ctx, b, ctx["x"])
-    es.activate(ctx["x"], ga, "minha-api", actor=ctx["owner"])
+    _grant(ctx, a, ctx["x"], alias="minha-api")
     with pytest.raises(es.AliasTaken):
-        es.activate(ctx["x"], gb, "minha_api", actor=ctx["owner"])
+        _grant(ctx, b, ctx["x"], alias="minha_api")
+    gb = _grant(ctx, b, ctx["x"], alias="outra")
+    with pytest.raises(es.AliasTaken):
+        es.set_alias(gb, "MINHA-API", actor=ctx["admin"])
 
 
 @pytest.mark.parametrize("alias", ["", "com espaço", "-comeca-com-hifen", "x" * 121])
 def test_alias_invalido(ctx, alias):
-    gid = _grant(ctx, _secret(ctx), ctx["x"])
     with pytest.raises(es.InvalidAlias):
-        es.activate(ctx["x"], gid, alias, actor=ctx["owner"])
+        _grant(ctx, _secret(ctx), ctx["x"], alias=alias)
 
 
-def test_desativar_tira_a_variavel_da_app(ctx):
+def test_alias_muda_so_por_admin_e_com_a_api_desligada(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    with pytest.raises(NotPermitted):
+        es.set_alias(gid, "llm", actor=ctx["owner"])
+    assert es.set_alias(gid, "llm", actor=ctx["admin"]) == "llm"
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
+    with pytest.raises(es.InvalidAlias):
+        es.set_alias(gid, "outro", actor=ctx["admin"])
+    assert es.list_system_secrets(ctx["x"].id)[0]["alias"] == "llm"
+
+
+def test_desligar_e_ligar_entrega_a_mesma_variavel(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
+    before = es.app_env(ctx["x"].id)
     es.deactivate(ctx["x"], gid, actor=ctx["owner"])
     assert es.app_env(ctx["x"].id) == {}
-    assert es.list_system_secrets(ctx["x"].id)[0]["active"] is False
+    view = es.list_system_secrets(ctx["x"].id)[0]
+    assert view["active"] is False and view["alias"] == "openai"
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
+    assert es.app_env(ctx["x"].id) == before
+
+
+def test_alias_repetido_herdado_e_apontado_e_nao_liga_duas_vezes(ctx):
+    ga, gb = _grant(ctx, _secret(ctx, "A"), ctx["x"]), _grant(ctx, _secret(ctx, "B"), ctx["x"])
+    with session_scope() as s:
+        row = s.get(ExternalSecretGrant, gb)
+        row.alias, row.alias_key = "a", "A"
+    assert all(sec["grants"][0]["repeated_alias"] for sec in es.list_secrets(ctx["admin"]))
+    es.activate(ctx["x"], ga, actor=ctx["owner"])
+    with pytest.raises(es.AliasTaken, match="administrador"):
+        es.activate(ctx["x"], gb, actor=ctx["owner"])
+
+
+def test_sem_autor_nada_muda(ctx):
+    sid = _secret(ctx)
+    with pytest.raises(NotPermitted):
+        es.grant_secret(sid, ctx["x"].id, 10, "openai")
+    gid = _grant(ctx, sid, ctx["x"])
+    for action in (lambda: es.activate(ctx["x"], gid), lambda: es.set_limit(gid, 5),
+                   lambda: es.set_alias(gid, "y"), lambda: es.revoke_grant(gid)):
+        with pytest.raises(NotPermitted):
+            action()
 
 
 def test_usuario_so_de_grupo_nao_ativa(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"])
     with pytest.raises(NotPermitted):
-        es.activate(ctx["x"], gid, "openai", actor=ctx["other"])
+        es.activate(ctx["x"], gid, actor=ctx["other"])
 
 
 @pytest.mark.parametrize("mode", [ExecutionMode.reduced, ExecutionMode.legacy])
@@ -296,7 +335,7 @@ def test_sistema_sem_confinamento_de_rede_nao_ativa(ctx, mode):
     _set_mode(ctx["x"], mode)
     gid = _grant(ctx, _secret(ctx), ctx["x"])
     with pytest.raises(es.NotIsolated):
-        es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+        es.activate(ctx["x"], gid, actor=ctx["owner"])
 
 
 def test_sistema_so_implantacao_ativa_mesmo_sem_sandboxed(ctx):
@@ -305,7 +344,7 @@ def test_sistema_so_implantacao_ativa_mesmo_sem_sandboxed(ctx):
         row.kind, row.execution_mode = "deploy_only", ExecutionMode.reduced
     ctx["x"].kind, ctx["x"].execution_mode = "deploy_only", ExecutionMode.reduced
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    assert es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])["env"] == "EXTERNAL_API_OPENAI"
+    assert es.activate(ctx["x"], gid, actor=ctx["owner"])["env"] == "EXTERNAL_API_OPENAI"
 
 
 def test_driver_sem_suporte_recusa(ctx, monkeypatch):
@@ -315,7 +354,7 @@ def test_driver_sem_suporte_recusa(ctx, monkeypatch):
     monkeypatch.setattr("appaiforge.drivers.get_driver", lambda: SemGateway())
     gid = _grant(ctx, _secret(ctx), ctx["x"])
     with pytest.raises(es.GatewayUnsupported):
-        es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+        es.activate(ctx["x"], gid, actor=ctx["owner"])
 
 
 def test_driver_kubernetes_declara_sem_suporte():
@@ -330,7 +369,7 @@ def test_driver_kubernetes_declara_sem_suporte():
 
 def test_revogacao_reaplica_so_o_gateway_e_avisa(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     es.revoke_grant(gid, actor=ctx["admin"])
     assert es.gateway_routes(ctx["x"].id) == []
     assert es.list_system_secrets(ctx["x"].id) == []
@@ -349,7 +388,7 @@ def test_revogar_inativa_nao_avisa(ctx):
 
 def test_reducao_de_limite_vale_na_hora_e_avisa(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=60)
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     es.set_limit(gid, 10, actor=ctx["admin"])
     assert es.gateway_routes(ctx["x"].id)[0]["max_rpm"] == 10
     assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
@@ -360,7 +399,7 @@ def test_reducao_de_limite_vale_na_hora_e_avisa(ctx):
 
 def test_outro_dono_nao_dispensa_aviso(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     es.revoke_grant(gid, actor=ctx["admin"])
     nid = es.list_notices(ctx["x"].id)[0]["id"]
     with pytest.raises(NotPermitted):
@@ -370,8 +409,8 @@ def test_outro_dono_nao_dispensa_aviso(ctx):
 # --- o que o provisionamento lê (gateway e agente) -------------------------------------------------
 
 def test_rotas_do_gateway_trazem_cabecalho_montado_e_contexto_do_agente_nao(ctx):
-    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42)
-    es.activate(ctx["x"], gid, "OpenAI", actor=ctx["owner"])
+    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42, alias="OpenAI")
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     assert es.gateway_routes(ctx["x"].id) == [{
         "alias": "openai", "secret_name": "OpenAI", "base_url": "https://api.openai.com",
         "header_name": "Authorization", "header_value": "Bearer " + VALOR, "max_rpm": 42,
@@ -388,7 +427,7 @@ def test_guidelines_materializadas_trazem_a_secao(ctx, tmp_path, monkeypatch):
     from appaiforge import guidelines
 
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     monkeypatch.setenv("APPAIFORGE_WORKSPACES_DIR", str(tmp_path))
     get_settings.cache_clear()
     try:
@@ -459,7 +498,7 @@ def test_com_api_ativa_sobe_gateway_com_o_segredo_e_o_sistema_sem_ele(ctx, tmp_p
     from appaiforge.provisioning import apigateway_sidecar_name
 
     gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42)
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
 
     system_call = next(c for c in calls if c.get("name") == "appaiforge-sys-seg-x")
@@ -492,7 +531,7 @@ def test_internet_desligada_chega_ao_gateway(ctx, tmp_path, monkeypatch):
         s.get(System, ctx["x"].id).internet_enabled = False
     ctx["x"].internet_enabled = False
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
     gw = next(c for c in calls if c.get("name") == apigateway_sidecar_name("seg-x"))
     assert gw["environment"]["INTERNET_ENABLED"] == "false"
@@ -502,11 +541,11 @@ def test_toggle_de_internet_reaplica_o_gateway(ctx, monkeypatch):
     from appaiforge.services import network_policy
 
     monkeypatch.setattr(network_policy, "_refresh_sidecar_async", lambda sid: None)
-    network_policy.set_internet_enabled(ctx["x"].id, False)
+    network_policy.set_internet_enabled(ctx["x"].id, False, ctx["admin"])
     assert ctx["refreshes"]["gateways"] == []  # sem API ativa, nada a fazer
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
-    network_policy.set_internet_enabled(ctx["x"].id, True)
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
+    network_policy.set_internet_enabled(ctx["x"].id, True, ctx["admin"])
     assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
 
 
@@ -516,7 +555,7 @@ def test_ca_adicional_vai_para_o_gateway(ctx, tmp_path, monkeypatch):
     ca = tmp_path / "ca.pem"
     ca.write_text("-----BEGIN CERTIFICATE-----\nteste\n-----END CERTIFICATE-----\n")
     gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, "openai", actor=ctx["owner"])
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
     monkeypatch.setenv("APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE", str(ca))
     get_settings.cache_clear()
     try:

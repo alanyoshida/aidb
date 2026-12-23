@@ -12,10 +12,11 @@ from ..services import external_secrets as es
 from ..services.systems import NotPermitted
 from .audit_log import format_time
 from .common import notify
-from .databases import ConfirmDialog
+from .databases import REPEATED_ALIAS, ConfirmDialog
 from .status import render_dot
 
-_ERRORS = (es.InvalidSecret, es.SecretExists, es.SecretNotFound, es.GrantExists, es.InvalidLimit, NotPermitted)
+_ERRORS = (es.InvalidSecret, es.SecretExists, es.SecretNotFound, es.GrantExists, es.InvalidLimit,
+           es.InvalidAlias, es.AliasTaken, NotPermitted)
 
 
 def _system_options() -> dict[str, str]:
@@ -117,23 +118,33 @@ def render_external_secrets_panel(user) -> None:
     # --- autorização ----------------------------------------------------------------------------
     with ui.dialog() as grant_dialog, ui.card().classes("w-[28rem]"):
         grant_title = ui.label("").classes("font-semibold text-lg")
-        g_system = ui.select({}, label="Sistema", with_input=True).classes("w-full").props("data-testid=secret-grant-system")
+        g_system = ui.select({}, label="Sistema", with_input=True, on_change=lambda e: suggest(e.value)).classes(
+            "w-full"
+        ).props("data-testid=secret-grant-system")
+        g_alias = ui.input("Alias", on_change=lambda e: g_env.set_text(
+            f"Na app: {es.env_name(es.env_key(e.value))}" if e.value else ""
+        )).classes("w-full").props("data-testid=secret-grant-alias")
+        g_env = ui.label("").classes("text-xs text-gray-600 font-mono")
         g_rpm = ui.number("Limite de chamadas por minuto", value=60, min=1, precision=0).classes("w-full").props(
             "data-testid=secret-grant-rpm"
         )
         grant_feedback = ui.label("").classes("text-sm text-red-600")
+
+        def suggest(system_id: str | None) -> None:
+            g_alias.set_value(es.suggest_alias_for(granting["secret"]["id"], system_id) if system_id else "")
 
         def do_grant() -> None:
             if not g_system.value:
                 grant_feedback.set_text("escolha o sistema")
                 return
             try:
-                es.grant_secret(granting["secret"]["id"], g_system.value, int(g_rpm.value or 0), actor=user)
+                es.grant_secret(granting["secret"]["id"], g_system.value, int(g_rpm.value or 0),
+                                g_alias.value or "", actor=user)
             except _ERRORS as exc:
                 grant_feedback.set_text(str(exc))
                 return
             grant_dialog.close()
-            notify("Segredo autorizado; o dono do sistema precisa ativá-lo.", kind="positive")
+            notify("Segredo autorizado; o dono do sistema já pode ligá-lo.", kind="positive")
             refresh()
 
         with ui.row().classes("w-full justify-end gap-2"):
@@ -144,6 +155,7 @@ def render_external_secrets_panel(user) -> None:
         granting["secret"] = secret
         grant_title.set_text(f"Autorizar {secret['name']} para um sistema")
         g_system.set_options(_system_options(), value=None)
+        g_alias.set_value("")
         g_rpm.set_value(60)
         grant_feedback.set_text("")
         grant_dialog.open()
@@ -176,13 +188,43 @@ def render_external_secrets_panel(user) -> None:
         limit_feedback.set_text("")
         limit_dialog.open()
 
+    alias_target: dict = {"grant": None}
+    with ui.dialog() as alias_dialog, ui.card().classes("w-96"):
+        alias_title = ui.label("").classes("font-semibold text-lg")
+        a_alias = ui.input("Alias").classes("w-full").props("data-testid=secret-alias-edit")
+        ui.label("O alias vira o nome da variável de ambiente da app. Não muda enquanto a API estiver ligada.").classes(
+            "text-xs text-gray-600"
+        )
+        alias_feedback = ui.label("").classes("text-sm text-red-600")
+
+        def do_alias() -> None:
+            try:
+                es.set_alias(alias_target["grant"]["grant_id"], a_alias.value or "", actor=user)
+            except _ERRORS as exc:
+                alias_feedback.set_text(str(exc))
+                return
+            alias_dialog.close()
+            notify("Alias alterado.", kind="positive")
+            refresh()
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancelar", on_click=alias_dialog.close).props("flat")
+            ui.button("Salvar", icon="save", on_click=do_alias).props("data-testid=secret-alias-save")
+
+    def open_alias(grant: dict) -> None:
+        alias_target["grant"] = grant
+        alias_title.set_text(f"Alias em {grant['system_name']}")
+        a_alias.set_value(grant["alias"] or "")
+        alias_feedback.set_text("")
+        alias_dialog.open()
+
     def ask_revoke(secret: dict, grant: dict) -> None:
         def go() -> None:
             es.revoke_grant(grant["grant_id"], actor=user)
             notify("Autorização revogada; a próxima chamada do sistema já é recusada.", kind="positive")
             refresh()
 
-        extra = " A API está ativa: a próxima chamada será recusada e o dono será avisado." if grant["active"] else ""
+        extra = " A API está ligada: a próxima chamada será recusada e o dono será avisado." if grant["active"] else ""
         confirm.ask(f"Revogar {secret['name']}", f"Revogar a autorização para o sistema {grant['slug']}?{extra}",
                     "Revogar", go)
 
@@ -230,10 +272,17 @@ def render_external_secrets_panel(user) -> None:
                         ):
                             ui.icon("dns").classes("text-gray-500 text-sm")
                             ui.label(f"{grant['system_name']} ({grant['slug']})").classes("text-sm")
-                            render_dot(f"ativa como {grant['alias']}" if grant["active"] else "inativa",
+                            render_dot("ligada" if grant["active"] else "desligada",
                                        "ok" if grant["active"] else "neutral")
+                            ui.label(f"alias {grant['alias']}").classes("text-xs text-gray-600")
                             ui.label(f"até {grant['max_rpm']}/min").classes("text-xs text-gray-600")
+                            if grant["repeated_alias"]:
+                                ui.label(REPEATED_ALIAS).classes("text-xs text-amber-700")
                             ui.space()
+                            if not grant["active"]:
+                                ui.button("Alias", icon="label", on_click=lambda g=grant: open_alias(g)).props(
+                                    "flat dense data-testid=secret-alias"
+                                )
                             ui.button("Limite", icon="speed", on_click=lambda g=grant: open_limit(g)).props(
                                 "flat dense data-testid=secret-limit"
                             )

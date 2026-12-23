@@ -19,20 +19,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ..db import session_scope
 from ..models import System, SystemGitRemote, User
-from ..rbac import can_manage_system
+from ..rbac import NotPermitted, require_configurator
 from ..security import decrypt_secret, encrypt_secret
-from . import audit
+from . import admin_requests, audit
 
 DEFAULT_WORKING_BRANCH = "homolog"
 DEFAULT_TARGET_BRANCH = "main"
 
 
-class NotPermitted(Exception):
-    pass
-
-
 class InvalidRemote(ValueError):
-    """Endereço, branch ou endereço de API recusado; a mensagem é exibível ao editor."""
+    """Endereço, branch ou endereço de API recusado; a mensagem é exibível na tela."""
 
 
 @dataclass(frozen=True)
@@ -154,11 +150,6 @@ def fingerprint(public_key: str) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
-def _require_manager(user: User, system: System) -> None:
-    if not can_manage_system(user, system):
-        raise NotPermitted("somente o dono do sistema ou um admin gerenciam o repositório remoto")
-
-
 def _audit(user: User | None, system: System, action: str, details: dict) -> None:
     audit.record(
         actor_id=user.id if user else None, actor_email=user.email if user else None,
@@ -168,9 +159,9 @@ def _audit(user: User | None, system: System, action: str, details: dict) -> Non
 
 
 def ensure_remote(system: System, user: User) -> dict:
-    """Devolve a configuração do sistema, gerando o par de chaves na primeira vez (o editor vê a
-    chave pública ao abrir a aba, antes mesmo de informar o endereço)."""
-    _require_manager(user, system)
+    """Devolve a configuração do sistema, gerando o par de chaves na primeira vez (o admin vê a
+    chave pública ao abrir a seção, antes mesmo de informar o endereço)."""
+    require_configurator(user, system)
     with session_scope() as s:
         remote = s.get(SystemGitRemote, system.id)
         if remote is None:
@@ -211,6 +202,10 @@ def _view(remote: SystemGitRemote) -> dict:
         "merge_in_progress": remote.merge_in_progress,
         "unsaved_blocked": remote.unsaved_blocked,
         "last_mr_url": remote.last_mr_url,
+        "mr_state": remote.mr_state,
+        "mr_sha": remote.mr_sha,
+        "mr_sent_at": remote.mr_sent_at.isoformat() if remote.mr_sent_at else None,
+        "mr_checked_at": remote.mr_checked_at.isoformat() if remote.mr_checked_at else None,
     }
 
 
@@ -226,7 +221,7 @@ def configure(
 ) -> dict:
     """Grava endereço, branches e endereço da API. Mudar o endereço desfaz a confirmação da
     identidade do servidor e desativa o vínculo até um novo teste de conexão."""
-    _require_manager(user, system)
+    require_configurator(user, system)
     address = parse_remote_url(url)
     working = validate_branch(working_branch or DEFAULT_WORKING_BRANCH, "branch de trabalho")
     target = validate_branch(target_branch or DEFAULT_TARGET_BRANCH, "branch de destino")
@@ -239,6 +234,8 @@ def configure(
         if remote.url != address.ssh_url():
             remote.host_key = None
             remote.enabled = False
+            remote.last_mr_url = remote.mr_iid = remote.mr_state = remote.mr_sha = None
+            remote.mr_sent_at = remote.mr_checked_at = None
         remote.url = address.ssh_url()
         remote.working_branch = working
         remote.target_branch = target
@@ -252,7 +249,7 @@ def configure(
 
 def rotate_key(system: System, user: User) -> dict:
     """Gera um par novo; o anterior deixa de ser usado imediatamente."""
-    _require_manager(user, system)
+    require_configurator(user, system)
     ensure_remote(system, user)
     private_pem, public = _generate_keypair(system.slug)
     with session_scope() as s:
@@ -266,7 +263,7 @@ def rotate_key(system: System, user: User) -> dict:
 
 
 def set_api_token(system: System, user: User, token: str) -> dict:
-    _require_manager(user, system)
+    require_configurator(user, system)
     token = (token or "").strip()
     if not token or any(ch.isspace() for ch in token):
         raise InvalidRemote("token de API vazio ou com espaços")
@@ -281,7 +278,7 @@ def set_api_token(system: System, user: User, token: str) -> dict:
 
 
 def remove_api_token(system: System, user: User) -> dict:
-    _require_manager(user, system)
+    require_configurator(user, system)
     with session_scope() as s:
         remote = s.get(SystemGitRemote, system.id)
         if remote is None:
@@ -294,8 +291,8 @@ def remove_api_token(system: System, user: User) -> dict:
 
 
 def confirm_host_key(system: System, user: User, host_key: str) -> dict:
-    """Grava a chave do servidor que o editor confirmou ter visto (linhas "tipo base64")."""
-    _require_manager(user, system)
+    """Grava a chave do servidor que o admin confirmou ter visto (linhas "tipo base64")."""
+    require_configurator(user, system)
     lines = [line.strip() for line in (host_key or "").splitlines() if line.strip()]
     if not lines or any(len(line.split()) != 2 for line in lines):
         raise InvalidRemote("chave do servidor em formato inesperado")
@@ -307,13 +304,15 @@ def confirm_host_key(system: System, user: User, host_key: str) -> dict:
         s.flush()
         view = _view(remote)
     _audit(user, system, "git_remote.host_confirm", {"servidor": [fingerprint(line) for line in lines]})
+    if system.kind == "deploy_only":
+        admin_requests.close(system.id, admin_requests.GIT_SETUP, user)
     return view
 
 
 def set_enabled(system: System, user: User, enabled: bool) -> dict:
     """Ativa ou desativa o vínculo. Ativar exige endereço configurado e identidade do servidor
     confirmada; desativar não toca no workspace, no histórico nem no remoto."""
-    _require_manager(user, system)
+    require_configurator(user, system)
     with session_scope() as s:
         remote = s.get(SystemGitRemote, system.id)
         if remote is None or not remote.url:
@@ -324,6 +323,7 @@ def set_enabled(system: System, user: User, enabled: bool) -> dict:
         s.flush()
         view = _view(remote)
     _audit(user, system, "git_remote.enable" if enabled else "git_remote.disable", {})
+    admin_requests.close(system.id, admin_requests.GIT_SETUP if enabled else admin_requests.GIT_CONFLICT, user)
     return view
 
 

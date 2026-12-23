@@ -15,7 +15,7 @@ Portal que cria **sistemas de a partir de seus bancos de dados usando LLM**: voc
 
 ## Destaques
 
-- **Gera apps administrativas reais a partir de um chat em PT-BR**, sobre o schema de verdade do seu banco (via MCP) — não um template estático. Checkpoints permitem voltar o código a qualquer ponto.
+- **Gera apps administrativas reais a partir de um chat em PT-BR**, sobre o schema de verdade do seu banco (via MCP) — não um template estático. Cada pedido vira uma versão, e dá para voltar a qualquer uma.
 - **Isolamento de verdade por sistema**: cada container roda confinado por seccomp + Landlock, aplicado pelo kernel — não depende de aprovar um pedido de permissão no chat (ver [Segurança](#segurança)).
 - **Gate de SQL no data plane**: um `DROP` ou `DELETE` sem `WHERE` nunca chega ao banco — recusado por um sidecar classificador, sem pedir aprovação a ninguém.
 - **Segredos nunca tocam o container do sistema**: credenciais de banco e chaves de LLM ficam cifradas no portal; com o broker de inferência (opcional), o sistema nem recebe a chave real — só um token opaco revogável.
@@ -23,7 +23,7 @@ Portal que cria **sistemas de a partir de seus bancos de dados usando LLM**: voc
 - **Mudanças planejadas pelo chat com OpenSpec**: o agente de cada sistema já vem com o OpenSpec
   1.15.0 (versão pinada na imagem base, sem depender de rede) e os comandos `/opsx-propose`,
   `/opsx-explore`, `/opsx-apply` e `/opsx-archive`. Ao digitar `/` no chat, o campo sugere os
-  comandos disponíveis no agente daquele sistema (ver [guia de uso](docs/guia-de-uso.md#chat)).
+  comandos disponíveis no agente daquele sistema (ver [guia de uso](docs/guia-de-uso.md#conversa)).
 - **Observabilidade OpenTelemetry sem amarrar backend**: traços, métricas e logs saem por OTLP
   para um Collector, e quem decide o destino é a configuração dele. Há exemplos prontos para
   **Elastic** (APM + Kibana) e **Grafana** (Tempo, Loki e Prometheus), e cada app gerada aparece
@@ -80,9 +80,9 @@ flowchart TB
   portal.
 - **Saída**: a internet do agente passa só pelo proxy de saída, com allow-list. Com o broker
   ligado, a inferência vai direto ao broker, numa porta liberada pelo Landlock.
-- Decisões de arquitetura: [`docs/adr/`](docs/adr/README.md) (36 ADRs, formato MADR).
+- Decisões de arquitetura: [`docs/adr/`](docs/adr/README.md) (38 ADRs, formato MADR).
 - Observabilidade (traços, métricas e logs): diagrama em [Observabilidade](#observabilidade).
-- Especificações formais: `openspec/specs/` (30 capacidades); histórico de mudanças em `openspec/changes/archive/`.
+- Especificações formais: `openspec/specs/` (41 capacidades); histórico de mudanças em `openspec/changes/archive/`.
 
 ## Dependências
 
@@ -162,8 +162,8 @@ Cada sistema roda isolado, com várias camadas independentes — uma falha numa 
   ficam cifradas no Postgres do portal, nunca em texto puro
   ([ADR 0007](docs/adr/0007-metadados-em-postgres-e-credenciais-cifradas.md)).
 - **Catálogo de bancos com DB Manager**: as credenciais de banco ficam com quem tem a capacidade
-  de DB Manager, que autoriza cada conexão por sistema com um teto de modo de acesso; o dono do
-  sistema só ativa o que foi autorizado, com alias próprio, sem ver host nem usuário. A liberação
+  de DB Manager, que autoriza cada conexão por sistema com um alias e um modo de acesso; o dono do
+  sistema só liga e desliga o que foi autorizado, sem ver host nem usuário. A liberação
   de DDL (`schema_admin`) vale só para o agente
   ([ADR 0036](docs/adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
 - **O agente só alcança o banco pelo MCP**: o sidecar de banco serve as ferramentas MCP de leitura
@@ -195,12 +195,12 @@ Cada usuário tem **um tipo global**, que vale para o portal inteiro. Não há p
 | Tipo | O que pode fazer |
 |---|---|
 | `admin` | Tudo: usuários, grupos, chaves de LLM, catálogo de bancos e todos os sistemas, inclusive arquivar e excluir. |
-| `editor` | Cria sistemas e vira dono deles. No próprio sistema, conversa com o agente, ativa bancos autorizados, implanta e configura. Também abre as apps dos sistemas a que tem acesso. |
+| `editor` | Cria sistemas e vira dono deles. No próprio sistema, conversa com o agente, liga bancos autorizados, guarda versões, envia para aprovação e implanta; a parte técnica é do admin ([ADR 0038](docs/adr/0038-dono-usa-admin-configura.md)). Também abre as apps dos sistemas a que tem acesso. |
 | `app_user` | Só usa as apps dos sistemas liberados para ele. Não vê chat, código nem configuração. |
 
 - **DB Manager** é uma capacidade que se soma ao tipo (um editor pode ser também DB Manager). Quem a
-  tem gere o catálogo de conexões de banco e autoriza cada conexão para um sistema, com um teto de
-  modo de acesso. O dono do sistema só ativa o que foi autorizado, sem ver host nem usuário
+  tem gere o catálogo de conexões de banco e autoriza cada conexão para um sistema, com um alias e um
+  modo de acesso. O dono do sistema só liga e desliga o que foi autorizado, sem ver host nem usuário
   ([ADR 0036](docs/adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
 - **Acesso a um sistema**: o dono, os admins e os membros de um **grupo** vinculado ao sistema. Um
   usuário pode estar em vários grupos, e um grupo pode dar acesso a vários sistemas.

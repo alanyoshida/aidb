@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from catalog_flow import open_admin, ready
 
 pytestmark = pytest.mark.e2e
 
@@ -17,6 +18,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -29,8 +31,7 @@ def _card(page, text: str):
 
 def test_admin_cadastra_e_remove_chave(page):
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Provedores de LLM").click()
+    open_admin(page, "keys")
 
     card = _card(page, "glm")
     card.wait_for(timeout=30_000)
@@ -46,8 +47,7 @@ def test_admin_cadastra_e_remove_chave(page):
 
 def test_testar_provedor_sem_chave(page):
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Provedores de LLM").click()
+    open_admin(page, "keys")
 
     card = _card(page, "anthropic")
     card.wait_for(timeout=30_000)
@@ -58,8 +58,7 @@ def test_testar_provedor_sem_chave(page):
 def test_admin_gerencia_provedor_custom(page, suffix):
     provider = f"custom-{suffix}"
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Provedores de LLM").click()
+    open_admin(page, "keys")
 
     page.locator('[data-testid=provider-new]').click()
     page.locator('[data-testid=provider-id]').fill(provider)

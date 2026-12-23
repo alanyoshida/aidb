@@ -14,6 +14,7 @@ from appaiforge.harness.base import RunEvent
 from appaiforge.harness.fake import FakeHarness
 from appaiforge.models import RunStatus, SystemStatus, UserType
 from appaiforge.services.systems import create_system
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -137,7 +138,7 @@ def test_checkpoints_commit_e_rollback(fake_workspace, clean_db):
     sha2 = commit_all(system, "segunda versão", author=None)
     assert sha2 != sha1
 
-    rollback(system, sha1)
+    rollback(system, sha1, admin_user())
     assert (ws / "app" / "main.py").read_text() == "v1\n"
     assert not (ws / "extra.txt").exists()
 

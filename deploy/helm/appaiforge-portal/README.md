@@ -78,7 +78,7 @@ admin semeado em dev.
 | `rbac.clusterScoped` | `true` | concede o `ClusterRole` de `namespaces` (get/create) usado por `ensure_ready()`; desligue para criar o namespace dos sistemas manualmente e não conceder isso ao `ServiceAccount` do portal |
 | `secrets.existingSecret` | `""` | nome de um `Secret` já criado fora do Helm (chaves `secretKey`, `dbGateProxyServiceToken`, `postgresPassword`) — use em produção em vez dos defaults de dev em `secrets.*` |
 | `portal.installationRole` | `development` | `production` só aceita sistemas só implantação; exige `portal.seedDemoAdmin=false` e `secrets.existingSecret` (o chart recusa renderizar sem eles) |
-| `portal.webhookBaseUrl` | `""` | endereço do portal como o GitLab o vê, mostrado na aba Implantação para o webhook (vazio = `auth.publicBaseUrl`) |
+| `portal.webhookBaseUrl` | `""` | endereço do portal como o GitLab o vê, mostrado em Ajustes técnicos → Repositório e implantação automática para o webhook (vazio = `auth.publicBaseUrl`) |
 | `portal.deploy.pollInterval` / `.healthTimeout` / `.healthInterval` | `60` / `90` / `2` | consulta de tags novas e checagens de saúde da implantação (só com papel `production`) |
 | `portal.migrateOnStart` | `false` | initContainer com `alembic upgrade head` antes de cada subida do portal; ligue numa instalação nova (não num banco criado antes sem Alembic) |
 | `routing.mode` | `ingressroute` | modo de roteamento de `/apps/<slug>` e da rota do portal: `ingressroute` (IngressRoute + Middleware do Traefik, como antes) ou `gateway` (HTTPRoute da Gateway API). Transitório: ver [Roteamento](#roteamento) |

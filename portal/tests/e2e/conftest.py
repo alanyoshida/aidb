@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import warnings
 
 import pytest
 
@@ -36,10 +37,14 @@ DELETE FROM agent_telemetry_spans WHERE run_id IN (SELECT id FROM agent_runs WHE
 DELETE FROM system_git_remotes WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM deployments WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM deploy_settings WHERE system_id IN (SELECT id FROM _e2e_systems);
+DELETE FROM admin_requests WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM checkpoints WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM token_usage WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM agent_runs WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM chat_sessions WHERE system_id IN (SELECT id FROM _e2e_systems);
+DELETE FROM system_covers WHERE system_id IN (SELECT id FROM _e2e_systems);
+DELETE FROM external_secret_notices WHERE system_id IN (SELECT id FROM _e2e_systems);
+DELETE FROM external_secret_grants WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM system_connection_notices WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM db_connection_grants WHERE system_id IN (SELECT id FROM _e2e_systems);
 DELETE FROM allowed_domains WHERE system_id IN (SELECT id FROM _e2e_systems);
@@ -129,7 +134,9 @@ def _cleanup() -> bool:
             "docker", "exec", PG_CONTAINER, "psql", "-U", "appaiforge", "-t", "-A", "-c",
             "SELECT slug FROM systems",
         ]).split())
-    except (RuntimeError, FileNotFoundError):
+    except (RuntimeError, FileNotFoundError) as exc:
+        # sem aviso, uma tabela nova fora do _RESET_SQL deixava os sistemas acumularem até o teto do portal
+        warnings.warn(f"limpeza do stack E2E não rodou: {exc}", stacklevel=2)
         return False
 
     # containers de sistema cujo slug não existe mais no banco — SOMENTE na rede do

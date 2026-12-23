@@ -9,6 +9,7 @@ from appaiforge import auth, checkpoints
 from appaiforge.git_backend import DockerGitBackend, git_env
 from appaiforge.models import ExecutionMode, UserType
 from appaiforge.services.systems import create_system
+from tests.conftest import admin_user
 
 
 def test_git_env_nao_herda_do_processo(monkeypatch):
@@ -64,7 +65,7 @@ def test_repositorio_fica_fora_do_workspace(system):
     os.makedirs(ws)
     with open(os.path.join(ws, "a.txt"), "w") as f:
         f.write("a\n")
-    assert checkpoints.record_checkpoint(system, None, "primeiro") is not None
+    assert checkpoints.record_checkpoint(system, None, "primeiro", admin_user()) is not None
     assert not os.path.exists(os.path.join(ws, ".git")), "nenhum .git é criado no workspace"
     assert os.path.isfile(os.path.join(DockerGitBackend().git_dir(system), "HEAD"))
 

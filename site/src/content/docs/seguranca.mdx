@@ -94,8 +94,8 @@ antes de confiar nele.
 ### Modos de acesso e liberação de DDL
 
 As conexões ficam num catálogo gerido pelo **DB Manager**, que autoriza cada uma para um sistema com
-um teto de modo de acesso. O dono do sistema ativa a conexão num modo igual ou abaixo do teto, sem
-ver host, usuário nem senha.
+um alias e um modo de acesso. O dono do sistema só liga e desliga o que foi autorizado, sem ver host,
+usuário nem senha.
 
 - `read_only` e `read_write`: o MCP do agente é sempre só leitura; o gate vale para tudo o mais.
 - `schema_admin`: libera DDL e operações em massa **só para o agente**, para ele criar e
@@ -106,8 +106,9 @@ ver host, usuário nem senha.
 
 A única saída HTTP(S) do agente é um proxy por sistema. Ele só abre o túnel para destinos de uma
 allow-list: o provedor de LLM (ou o broker, nunca os dois) e os registros de pacote (PyPI e npm). O
-proxy não decifra TLS. Por sistema, o editor pode desligar a internet ou ligar o **modo restrito**,
-em que a allow-list passa a ser só a lista de domínios cadastrada na seção Domínios do sistema.
+proxy não decifra TLS. Por sistema, um admin pode desligar a internet ou ligar o **modo restrito**,
+em que a allow-list passa a ser só a lista de domínios cadastrada em Ajustes técnicos → Rede e
+domínios.
 
 ## Segredos
 
@@ -122,7 +123,9 @@ em que a allow-list passa a ser só a lista de domínios cadastrada na seção D
 
 ## Identidade, acesso e auditoria
 
-- **Tipos de usuário** globais (`admin`, `editor`, `app_user`) e a capacidade de DB Manager. Ver
+- **Tipos de usuário** globais (`admin`, `editor`, `app_user`) e a capacidade de DB Manager. O dono usa
+  e publica a app; só admins mudam repositório, rede e provedor de LLM. A regra é conferida no
+  serviço, não só na tela. Ver
   [Usuários e papéis](/aidb/identidade/usuarios-e-papeis/).
 - **Login local ou SSO por OIDC**, com admin de emergência definido só por variável de ambiente.
   Ver [Login e SSO](/aidb/identidade/login-e-sso/).

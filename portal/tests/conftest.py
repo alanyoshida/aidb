@@ -208,18 +208,41 @@ def active_connection():
     return add_active_connection
 
 
+def admin_user():
+    """Um admin para as ações que só ele pode fazer; criado na primeira vez que o teste precisa."""
+    from sqlalchemy import select
+
+    from appaiforge import auth
+    from appaiforge.db import session_scope
+    from appaiforge.models import User, UserType
+
+    email = "admin-de-teste@t.local"
+    with session_scope() as s:
+        user = s.execute(select(User).where(User.email == email)).scalar_one_or_none()
+        if user is not None:
+            s.expunge(user)
+            return user
+    return auth.create_user(email, "pw", UserType.admin.value)
+
+
+@pytest.fixture()
+def admin(database_url):
+    return admin_user()
+
+
 def register_active(system, alias: str, host: str, port: int, database: str, username: str, password: str,
                     kind: str = "postgres", description: str | None = None, mode: str = "read_write") -> dict:
     """Caminho real do catálogo (change add-db-manager-role): testa e cadastra a conexão, autoriza
-    para o sistema com teto igual ao modo e ativa com o alias — o que dispara o reprovisionamento,
-    como o antigo cadastro por sistema fazia. Devolve a conexão do catálogo."""
+    para o sistema com o alias e o modo e a liga — o que dispara o reprovisionamento, como o antigo
+    cadastro por sistema fazia. Devolve a conexão do catálogo."""
     from appaiforge.services import connections
 
     conn = connections.create_connection(
         f"{alias} ({system.slug})", host, port, database, username, password, kind=kind, description=description,
     )
-    grant = connections.grant_connection(conn["id"], system.id, mode, confirmed=True)
-    connections.activate(system, grant["grant_id"], alias, mode)
+    actor = admin_user()
+    grant = connections.grant_connection(conn["id"], system.id, alias, mode, actor=actor, confirmed=True)
+    connections.activate(system, grant["grant_id"], actor=actor)
     return conn
 
 

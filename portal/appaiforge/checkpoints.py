@@ -15,6 +15,7 @@ from .config import get_settings
 from .db import session_scope
 from .git_backend import REPO_CONFIG, GitError, get_backend
 from .models import Checkpoint, System, User
+from .rbac import require_configurator, require_manager
 from .services import audit
 
 log = logging.getLogger(__name__)
@@ -141,8 +142,17 @@ ORIGIN_REMOTE = "remote"
 
 
 def record_checkpoint(
+    system: System, run_id: str | None, message: str, author: User, origin: str = ORIGIN_RUN,
+) -> Checkpoint | None:
+    """Checkpoint pedido por uma pessoa: só o dono ou um admin."""
+    require_manager(author, system)
+    return _record(system, run_id, message, author, origin)
+
+
+def _record(
     system: System, run_id: str | None, message: str, author: User | None = None, origin: str = ORIGIN_RUN,
 ) -> Checkpoint | None:
+    """Registra sem conferir permissão: o caminho da fila do agente, que roda sem uma pessoa na tela."""
     sha = commit_all(system, message, author)
     if sha is None:
         return None
@@ -164,15 +174,16 @@ def record_checkpoint(
     return cp
 
 
-def delete_checkpoint(system: System, checkpoint_id: str, actor: User | None = None) -> None:
-    """Remove um checkpoint do histórico (não mexe no workspace atual)."""
+def delete_checkpoint(system: System, checkpoint_id: str, actor: User) -> None:
+    """Remove um checkpoint do histórico (não mexe no workspace atual). Só admin."""
+    require_configurator(actor, system)
     with session_scope() as s:
         cp = s.get(Checkpoint, checkpoint_id)
         if cp is None or cp.system_id != system.id:
             return
         s.delete(cp)
     audit.record(
-        actor_id=actor.id if actor else None, actor_email=actor.email if actor else None,
+        actor_id=actor.id, actor_email=actor.email,
         action="checkpoint.delete", resource_type="checkpoint",
         resource_id=checkpoint_id, system_id=system.id, details={},
     )
@@ -189,7 +200,7 @@ def list_checkpoints(system: System) -> list[dict]:
         ]
 
 
-def rollback(system: System, git_sha: str, author: User | None = None) -> Checkpoint | None:
+def rollback(system: System, git_sha: str, author: User) -> Checkpoint | None:
     """Restaura o workspace ao estado do checkpoint `git_sha` SEM reescrever o histórico
     (change isolate-workspace-repository, design D5; spec agent-harness).
 
@@ -199,6 +210,7 @@ def rollback(system: System, git_sha: str, author: User | None = None) -> Checkp
 
     Devolve o checkpoint de restauração, ou `None` quando não havia nada a restaurar — o
     workspace já correspondia àquele checkpoint."""
+    require_manager(author, system)
     ensure_repo(system)
     target_tree = _git(system, "rev-parse", f"{git_sha}^{{tree}}")
     head = _git(system, "rev-parse", "HEAD")
@@ -223,6 +235,6 @@ def rollback(system: System, git_sha: str, author: User | None = None) -> Checkp
         raise
     _git(system, "reset", "-q", "--soft", head)
     log.info("rollback do sistema %s para %s", system.slug, git_sha)
-    return record_checkpoint(
+    return _record(
         system, None, f"restaura checkpoint {git_sha[:8]}", author, origin=ORIGIN_RESTORE,
     )

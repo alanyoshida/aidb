@@ -51,7 +51,7 @@ Como funciona:
 
 - **Chaves**: o portal continua sendo a fonte única (cifradas no Postgres, ADR 0007). Ao cadastrar/remover uma chave na UI — e no boot do portal — os deployments são empurrados para a API administrativa do LiteLLM. Nada de chave de provedor em arquivo ou env do compose.
 - **Containers**: com a flag ligada, sistemas novos (e existentes, recriados pela reconciliação) recebem o token opaco na env de credencial e o `opencode.json` aponta o provedor para o broker. `docker exec <sys> env` mostra só o token.
-- **Revogação**: dono/admin pode revogar o acesso de um sistema (aba Configurações → "Revogar acesso de inferência": a versão do token sobe e o container é recriado) ou de uma sessão (botão na lista de sessões do chat — só aquela sessão é bloqueada).
+- **Revogação**: um admin pode revogar o acesso de um sistema (Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência": a versão do token sobe e o container é recriado) ou de uma sessão (botão na lista de conversas — só aquela sessão é bloqueada).
 - **Uso/custo**: o LiteLLM envia tokens e custo por execução para o portal (callback idempotente); a contagem caseira por provedor fica desligada.
 - **Rollback**: desligar a flag e recriar os sistemas volta a injetar a chave do catálogo.
 

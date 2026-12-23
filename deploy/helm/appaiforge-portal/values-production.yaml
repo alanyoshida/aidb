@@ -42,7 +42,7 @@ portal:
   # `helm install` e não compartilhado com outro portal: dois portais no mesmo namespace de
   # sistemas disputariam os mesmos Pods.
   systemsNamespace: ""
-  # endereço do portal como o GitLab o vê (aba Implantação → webhook)
+  # endereço do portal como o GitLab o vê (ajustes técnicos da app → webhook)
   webhookBaseUrl: "https://aidb-prod.exemplo.com"
   deploy:
     pollInterval: 60

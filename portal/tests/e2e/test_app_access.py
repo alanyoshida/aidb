@@ -13,6 +13,7 @@ import os
 
 import httpx
 import pytest
+from catalog_flow import open_admin, ready, wait_app_screen
 
 BASE_URL = os.environ.get("APPAIFORGE_E2E_BASE_URL", "http://localhost:8081").rstrip("/")
 
@@ -30,6 +31,7 @@ def suffix() -> str:
 
 
 def _fill_login(page, email: str, password: str) -> None:
+    ready(page)
     page.locator("[data-testid=login-email]").fill(email)
     page.locator("[data-testid=login-password]").fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -47,19 +49,19 @@ def _logout(page) -> None:
 
 
 def _create_user(page, email: str, user_type: str, password: str) -> None:
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator("[data-testid=new-user-email]").fill(email)
     page.locator("[data-testid=new-user-password]").fill(password)
     page.locator("[data-testid=new-user-type]").click()
     page.locator(".q-menu:visible").get_by_text(user_type, exact=True).click()
     page.locator("[data-testid=create-user]").click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(email).first.wait_for(timeout=30_000)
 
 
 def _wait_system_active(page) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page, 60_000)
     for _ in range(60):
         badges = page.locator(".q-badge").all_inner_texts()
         if "ativo" in badges:
@@ -91,6 +93,8 @@ def system(page, suffix):
     _logout(page)
     _login(page, editor, "pw-acc")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator("[data-testid=system-name]").fill("Sistema Acesso")
     page.locator("[data-testid=system-slug]").fill(slug)
     page.locator("[data-testid=create-system]").click()
@@ -142,7 +146,7 @@ def test_break_glass_entra_e_ve_aviso_de_emergencia(page):
     page.goto("/login/local")
     _fill_login(page, BREAKGLASS_EMAIL, BREAKGLASS_PASSWORD)
     page.locator("[data-testid=breakglass-banner]").wait_for(timeout=30_000)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.locator("[data-testid=breakglass-banner]").wait_for(timeout=30_000)
     card = page.locator(f'[data-testid="user-card:{BREAKGLASS_EMAIL}"]')
     card.locator("[data-testid=user-breakglass]").wait_for(timeout=30_000)

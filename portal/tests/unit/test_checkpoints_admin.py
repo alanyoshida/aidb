@@ -5,6 +5,7 @@ from appaiforge.db import session_scope
 from appaiforge.models import Checkpoint, UserType
 from appaiforge.services import audit
 from appaiforge.services.systems import create_system
+from tests.conftest import admin_user
 
 
 def test_delete_checkpoint_remove_e_audita(clean_db):
@@ -17,7 +18,7 @@ def test_delete_checkpoint_remove_e_audita(clean_db):
         s.flush()
         checkpoint_id = cp.id
 
-    checkpoints.delete_checkpoint(system, checkpoint_id, actor=editor)
+    checkpoints.delete_checkpoint(system, checkpoint_id, actor=admin_user())
 
     with session_scope() as s:
         assert s.get(Checkpoint, checkpoint_id) is None

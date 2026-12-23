@@ -8,7 +8,19 @@ serve, então a rota /apps/<slug> responde ao fim do chat.
 import uuid
 
 import pytest
-from catalog_flow import activate, create_catalog_connection, grant, open_system_connections
+from catalog_flow import (
+    activate,
+    archive_app,
+    back_to_app,
+    create_catalog_connection,
+    grant,
+    open_admin,
+    open_app,
+    open_as_admin,
+    open_conversations,
+    ready,
+    wait_app_screen,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -23,6 +35,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -37,22 +50,20 @@ def _logout(page) -> None:
 
 def _create_editor(page, email: str) -> None:
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(email)
     page.locator('[data-testid=new-user-password]').fill("pw-editor")
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(email).first.wait_for(timeout=30_000)
     _logout(page)
 
 
 def _wait_system_active(page, timeout_ms: int = 60_000) -> None:
-    # a aba "Chat" fica sempre visível ao carregar a página, independente de
-    # estar selecionada — melhor sinal de "página do sistema renderizou" do
-    # que um texto que agora vive dentro de uma aba inativa por padrão
-    page.get_by_role("tab", name="Chat").wait_for(timeout=timeout_ms)
+    wait_app_screen(page, timeout_ms)
     deadline = timeout_ms / 1000
     import time
 
@@ -74,6 +85,8 @@ def test_chat_gera_app_e_registra_uso_e_checkpoint(page, suffix):
     _login(page, editor_email, "pw-editor")
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Chat")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -88,18 +101,19 @@ def test_chat_gera_app_e_registra_uso_e_checkpoint(page, suffix):
     page.get_by_text("app/main.py").first.wait_for(timeout=30_000)
     page.get_by_text("agente livre").wait_for(timeout=30_000)
 
-    # uso de tokens visível no painel (fake: 120/80); painel atualiza a cada 2s
-    page.get_by_role("tab", name="Auditoria").click()
+    # versão criada ao fim da execução bem-sucedida; excluir é só do admin
+    page.locator('[data-testid=version-restore]').first.wait_for(timeout=30_000)
+    assert page.locator('[data-testid=checkpoint-delete]').count() == 0
+
+    # uso de tokens visível na auditoria, só para o admin (fake: 120/80)
+    open_as_admin(page, "audit")
     page.get_by_text("total: 120 entrada / 80 saída").wait_for(timeout=30_000)
 
-    # checkpoint criado ao fim da execução bem-sucedida
-    page.get_by_role("tab", name="Checkpoints").click()
-    page.get_by_role("button", name="Restaurar").first.wait_for(timeout=30_000)
-
-    # excluir o checkpoint (com confirmação) esvazia a timeline
+    # excluir a versão (com confirmação) esvazia a lista
+    back_to_app(page)
     page.locator('[data-testid=checkpoint-delete]').first.click()
     page.locator('[data-testid=confirm-checkpoint-delete]').click()
-    page.get_by_text("Nenhum checkpoint ainda.").wait_for(timeout=30_000)
+    page.get_by_text("Nenhuma versão ainda.").wait_for(timeout=30_000)
 
     # a app gerada (fake) está no ar em /apps/<slug> (acesso verificado pelo edge)
     import time
@@ -122,6 +136,8 @@ def test_editor_interrompe_execucao(page, suffix):
     _login(page, editor_email, "pw-editor")
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Interrupção")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -148,6 +164,8 @@ def test_rota_publicada_ao_criar_e_removida_ao_arquivar(page, suffix):
     _login(page, editor_email, "pw-editor")
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Rota")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -163,10 +181,8 @@ def test_rota_publicada_ao_criar_e_removida_ao_arquivar(page, suffix):
         raise AssertionError("rota da app não publicada após provisionamento")
 
     # arquivada: rota removida (acesso direto sem sessão vira 404 no edge do stack de teste)
-    page.get_by_role("tab", name="Configurações").click()
-    page.get_by_role("button", name="Arquivar sistema").wait_for(timeout=10_000)
-    page.get_by_role("button", name="Arquivar sistema").click()
-    page.wait_for_timeout(2000)
+    open_as_admin(page, "lifecycle")
+    archive_app(page, page.url.split("/systems/")[1].split("?")[0])
     last_error = None
     for _ in range(15):
         resp = page.request.get(f"/apps/{slug}/")
@@ -183,6 +199,8 @@ def test_chat_debug_mostra_comandos(page, suffix):
     _create_editor(page, editor_email)
     _login(page, editor_email, "pw-editor")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Debug")
     page.locator('[data-testid=system-slug]').fill(f"dbg-{suffix}")
     page.locator('[data-testid=create-system]').click()
@@ -209,6 +227,8 @@ def test_conversa_reaberta_mostra_resposta_e_arvore_so_no_debug(page, suffix):
     _create_editor(page, editor_email)
     _login(page, editor_email, "pw-editor")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Historico")
     page.locator('[data-testid=system-slug]').fill(f"hist-{suffix}")
     page.locator('[data-testid=create-system]').click()
@@ -221,6 +241,7 @@ def test_conversa_reaberta_mostra_resposta_e_arvore_so_no_debug(page, suffix):
     span_row = page.get_by_text("agent.run")
     for _ in range(30):
         page.reload()
+        open_conversations(page)
         page.locator(".af-session-btn").first.click()
         page.locator(".q-message").filter(has_text="crie o painel de clientes").first.wait_for(timeout=30_000)
         if span_row.count() > 0:
@@ -245,7 +266,7 @@ def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     envio de mensagem em vez de deixar o campo aberto com um contexto que
     na verdade já foi descartado (achado real do operador: a sessão
     parecia "continuar" mas o agente começava do zero). O botão "Nova
-    sessão" continua disponível e reabre o chat normalmente."""
+    conversa" continua disponível e reabre o chat normalmente."""
     import time
 
     editor_email = f"ctxreset-editor-{suffix}@e2e.local"
@@ -253,6 +274,8 @@ def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     _create_editor(page, editor_email)
     _login(page, editor_email, "pw-editor")
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Reset de Contexto")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
@@ -276,8 +299,8 @@ def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     grant(page, conn_name, slug)
     _logout(page)
     _login(page, editor_email, "pw-editor")
-    open_system_connections(page, slug)
-    activate(page, conn_name, "vendas")
+    open_app(page, slug)
+    activate(page, conn_name)
 
     # recarrega a página e reabre a sessão: a recriação do container roda
     # numa thread em segundo plano (recria o container principal e os dois
@@ -286,10 +309,9 @@ def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     blocked_visible = False
     while time.time() < deadline:
         page.reload()
-        page.get_by_role("tab", name="Chat").click()
-        page.get_by_text("Sessões").click()
-        # o botão da sessão na barra lateral ("título · data"); o mesmo texto também está no
-        # título da sessão aberta e no balão do pedido, que agora fica na tela
+        open_conversations(page)
+        # o botão na lista ("título · data"); o mesmo texto também está no título da conversa
+        # aberta e no balão do pedido
         page.get_by_role("button", name=session_title).click()
         if page.get_by_text("Contexto do agente foi reiniciado").is_visible():
             blocked_visible = True
@@ -299,7 +321,8 @@ def test_sessao_com_contexto_reiniciado_fica_bloqueada(page, suffix):
     assert page.locator('[data-testid=chat-input]').is_disabled()
     assert page.locator('[data-testid=chat-send]').is_disabled()
 
-    # "Nova sessão" sempre disponível, independente do bloqueio — reabre o chat
+    # "Nova conversa" sempre disponível, independente do bloqueio — reabre o chat
+    open_conversations(page)
     page.locator('[data-testid=chat-new-session]').click()
     page.get_by_text("Contexto do agente foi reiniciado").wait_for(state="hidden", timeout=10_000)
     assert not page.locator('[data-testid=chat-input]').is_disabled()

@@ -1,20 +1,20 @@
 # db-connection-access Specification
 
 ## Purpose
-Define quem pode usar cada conexão do catálogo de bancos: a autorização por sistema dada por quem gere o catálogo, o teto de modo de acesso, a ativação pelo dono do sistema com alias próprio, a revogação imediata e os avisos ao dono.
+Define quem pode usar cada conexão do catálogo de bancos: a autorização por sistema dada por quem gere o catálogo, com o modo de acesso e o alias, a ativação pelo dono do sistema, a revogação imediata e os avisos ao dono.
 
 ## Requirements
 
 ### Requirement: Autorização de conexão por sistema
-O portal SHALL permitir que quem gere o catálogo (DB Manager ou admin) autorize uma conexão do catálogo para um sistema, e SHALL manter no máximo uma autorização por par conexão e sistema. Um sistema SHALL NOT usar uma conexão sem autorização vigente.
+O portal SHALL permitir que quem gere o catálogo (DB Manager ou admin) autorize uma conexão do catálogo para um sistema, definindo o alias e o modo de acesso, e SHALL manter no máximo uma autorização por par conexão e sistema. Um sistema SHALL NOT usar uma conexão sem autorização vigente.
 
 #### Scenario: DB Manager autoriza conexão para um sistema
-- **WHEN** um DB Manager autoriza a conexão `Vendas prod` para o sistema X
-- **THEN** a conexão passa a aparecer como disponível na aba de conexões do sistema X, ainda inativa
+- **WHEN** um DB Manager autoriza a conexão `Vendas prod` para o sistema X com o alias `vendas` em `read_only`
+- **THEN** a conexão passa a aparecer como disponível na tela do sistema X, ainda desligada
 
 #### Scenario: Mesma conexão autorizada para dois sistemas
 - **WHEN** um DB Manager autoriza a mesma conexão para os sistemas X e Y
-- **THEN** cada sistema tem a própria autorização, com teto e estado independentes
+- **THEN** cada sistema tem a própria autorização, com alias, modo e estado independentes
 
 #### Scenario: Autorização duplicada é recusada
 - **WHEN** um DB Manager tenta autorizar para o sistema X uma conexão que já está autorizada para X
@@ -39,88 +39,35 @@ Ao autorizar, o portal SHALL oferecer a quem gere o catálogo a lista de todos o
 - **WHEN** um DB Manager que não é dono, admin nem membro de grupo vinculado tenta abrir a página do sistema X
 - **THEN** o portal recusa o acesso, mesmo havendo conexões autorizadas por ele para X
 
-### Requirement: Teto de modo de acesso por autorização
-Cada autorização SHALL ter um teto de modo de acesso definido por quem gere o catálogo, entre `read_only`, `read_write` e `schema_admin`, nessa ordem crescente, com `read_write` como padrão. Quem gere o catálogo SHALL poder alterar o teto de uma autorização existente.
-
-#### Scenario: Teto padrão
-- **WHEN** um DB Manager autoriza uma conexão sem escolher o teto
-- **THEN** a autorização fica com teto `read_write`
-
-#### Scenario: Tetos diferentes para a mesma conexão
-- **WHEN** um DB Manager autoriza a mesma conexão com teto `read_only` para o sistema X e `read_write` para o sistema Y
-- **THEN** cada sistema fica limitado ao próprio teto
-
-#### Scenario: DB Manager eleva o teto
-- **WHEN** um DB Manager muda o teto do sistema X de `read_write` para `schema_admin`
-- **THEN** o dono de X passa a poder ativar ou mudar a conexão para `schema_admin`, e o modo vigente não muda sozinho
-
 ### Requirement: Ativação pelo dono do sistema
-O portal SHALL permitir que quem gerencia o sistema (dono ou admin) ative e desative cada conexão autorizada para ele. Somente conexões ativas SHALL ser entregues ao agente e à app gerada do sistema.
+O portal SHALL permitir que quem gerencia o sistema (dono ou admin) ligue e desligue cada conexão autorizada para ele por uma chave, sem informar alias nem modo. Antes de aplicar, o portal SHALL avisar que a app e o agente reiniciam. Somente conexões ligadas SHALL ser entregues ao agente e à app gerada do sistema.
 
 #### Scenario: Conexão autorizada e inativa não chega ao agente
-- **WHEN** uma conexão está autorizada para o sistema X mas o dono não a ativou
+- **WHEN** uma conexão está autorizada para o sistema X mas o dono não a ligou
 - **THEN** o agente de X não tem ferramenta para esse banco e a app de X não recebe variável de ambiente para ele
 
 #### Scenario: Dono ativa a conexão
-- **WHEN** o dono do sistema X ativa uma conexão autorizada informando alias e modo
-- **THEN** o agente e a app de X passam a receber essa conexão
+- **WHEN** o dono do sistema X liga uma conexão autorizada e confirma o aviso
+- **THEN** o agente e a app de X passam a receber essa conexão com o alias e o modo da autorização
+
+#### Scenario: Dono desiste
+- **WHEN** o dono aciona a chave e cancela o aviso
+- **THEN** a chave volta à posição anterior e nada muda no sistema
 
 #### Scenario: Dono desativa a conexão
-- **WHEN** o dono do sistema X desativa uma conexão ativa
-- **THEN** o agente e a app de X deixam de recebê-la, e a autorização continua disponível para reativação
+- **WHEN** o dono do sistema X desliga uma conexão ativa e confirma o aviso
+- **THEN** o agente e a app de X deixam de recebê-la, e a autorização continua disponível para ser ligada de novo
 
 #### Scenario: Quem não gerencia o sistema não ativa
-- **WHEN** um membro de grupo vinculado ao sistema X, que não é dono nem admin, tenta ativar uma conexão
+- **WHEN** um membro de grupo vinculado ao sistema X, que não é dono nem admin, tenta ligar uma conexão
 - **THEN** o portal recusa com mensagem de permissão insuficiente
 
-### Requirement: Alias definido na ativação
-Ao ativar uma conexão, quem gerencia o sistema SHALL informar um alias, que identifica a conexão para o agente e para a app daquele sistema. O alias SHALL ser único entre as conexões ativas do sistema e SHALL NOT mudar enquanto a conexão estiver ativa.
-
-#### Scenario: Alias pré-preenchido na primeira ativação
-- **WHEN** o dono abre a ativação de uma conexão nunca ativada no sistema
-- **THEN** o campo de alias vem preenchido a partir do nome da conexão no catálogo, já no formato aceito (por exemplo, `Estoque legado` vira `estoque-legado`), e pode ser alterado
-
-#### Scenario: Alias em uso é recusado
-- **WHEN** o dono tenta ativar uma conexão com um alias que outra conexão ativa do mesmo sistema já usa, ou que geraria a mesma variável de ambiente
-- **THEN** o portal recusa a ativação informando o conflito
-
-#### Scenario: Alias inválido é recusado
-- **WHEN** o dono informa um alias vazio ou com caracteres além de letras, dígitos, hífen e sublinhado
-- **THEN** o portal recusa a ativação informando o formato aceito
-
-#### Scenario: Alias não muda com a conexão ativa
-- **WHEN** o dono tenta alterar o alias de uma conexão ativa
-- **THEN** o portal não oferece nem aceita a alteração
-
-#### Scenario: Reativação pode trocar o alias
-- **WHEN** o dono reativa uma conexão que já esteve ativa no sistema
-- **THEN** o campo de alias vem preenchido com o alias anterior e aceita um novo valor
-
-#### Scenario: Renomear no catálogo não afeta o alias
-- **WHEN** um DB Manager renomeia no catálogo uma conexão ativa no sistema X
-- **THEN** o alias em X permanece o mesmo e a app de X continua recebendo a mesma variável de ambiente
-
-### Requirement: Modo de acesso ativo limitado ao teto
-Ao ativar uma conexão, e a qualquer momento enquanto ela estiver ativa, quem gerencia o sistema SHALL escolher o modo de acesso vigente, igual ou inferior ao teto da autorização. O portal SHALL recusar um modo acima do teto.
-
-#### Scenario: Dono ativa abaixo do teto
-- **WHEN** o teto é `read_write` e o dono ativa a conexão em `read_only`
-- **THEN** a conexão fica ativa em `read_only`
-
-#### Scenario: Modo acima do teto é recusado
-- **WHEN** o teto é `read_write` e o dono tenta ativar ou mudar a conexão para `schema_admin`
-- **THEN** o portal recusa informando o teto da autorização
-
-#### Scenario: Dono rebaixa o modo
-- **WHEN** o dono muda uma conexão ativa de `schema_admin` para `read_write`
-- **THEN** o novo modo passa a valer para o agente e para a app do sistema
-
 ### Requirement: Indicação de DDL liberada
-O portal SHALL destacar toda conexão ativa em modo `schema_admin` com a data desde a qual esse modo está em vigor, na aba de conexões do sistema e na lista de autorizações vista por quem gere o catálogo.
+O portal SHALL destacar toda conexão ativa em modo `schema_admin` com a data desde a qual esse modo está em vigor, no painel de bancos do sistema e na lista de autorizações vista por quem gere o catálogo.
 
 #### Scenario: Selo na página do sistema
 - **WHEN** uma conexão do sistema X está ativa em `schema_admin` desde o dia 24
-- **THEN** a aba de conexões de X mostra que a DDL está liberada desde o dia 24
+- **THEN** o painel de bancos de X mostra que a DDL está liberada desde o dia 24
 
 #### Scenario: Selo para o DB Manager
 - **WHEN** um DB Manager abre as autorizações de uma conexão ativa em `schema_admin` no sistema X
@@ -131,15 +78,15 @@ O portal SHALL destacar toda conexão ativa em modo `schema_admin` com a data de
 - **THEN** o destaque deixa de aparecer nos dois lugares
 
 ### Requirement: Confirmação ao conceder schema_admin em conexão compartilhada
-Quando quem gere o catálogo define o teto `schema_admin` para um sistema numa conexão que também está autorizada para outros sistemas, o portal SHALL listar esses outros sistemas e exigir confirmação antes de aplicar.
+Quando quem gere o catálogo define o modo `schema_admin` para um sistema numa conexão que também está autorizada para outros sistemas, o portal SHALL listar esses outros sistemas e exigir confirmação antes de aplicar.
 
 #### Scenario: Conexão compartilhada pede confirmação
-- **WHEN** um DB Manager define o teto `schema_admin` para o sistema X numa conexão também autorizada para Y e Z
+- **WHEN** um DB Manager define o modo `schema_admin` para o sistema X numa conexão também autorizada para Y e Z
 - **THEN** o portal mostra Y e Z como sistemas que usam o mesmo banco e só aplica após confirmação
 
 #### Scenario: Conexão de um único sistema não pede confirmação
-- **WHEN** um DB Manager define o teto `schema_admin` numa conexão autorizada apenas para o sistema X
-- **THEN** o portal aplica o teto sem a confirmação de compartilhamento
+- **WHEN** um DB Manager define o modo `schema_admin` numa conexão autorizada apenas para o sistema X
+- **THEN** o portal aplica o modo sem a confirmação de compartilhamento
 
 ### Requirement: Revogação imediata
 O portal SHALL permitir que quem gere o catálogo revogue a autorização de um sistema a qualquer momento, e a revogação SHALL cessar na hora a entrega da conexão ao agente e à app daquele sistema, sem depender de ação do dono.
@@ -156,32 +103,90 @@ O portal SHALL permitir que quem gere o catálogo revogue a autorização de um 
 - **WHEN** um DB Manager revoga uma autorização que o dono nunca ativou
 - **THEN** a conexão deixa de aparecer como disponível no sistema
 
-### Requirement: Rebaixamento de teto com efeito imediato
-Quando quem gere o catálogo rebaixa o teto de uma autorização para abaixo do modo vigente, o portal SHALL reduzir o modo vigente ao novo teto na hora.
-
-#### Scenario: Teto rebaixado derruba o modo
-- **WHEN** uma conexão está ativa em `schema_admin` no sistema X e um DB Manager rebaixa o teto para `read_write`
-- **THEN** a conexão passa imediatamente a valer em `read_write` para o agente de X
-
-#### Scenario: Teto rebaixado sem atingir o modo vigente
-- **WHEN** o teto é `schema_admin`, a conexão está ativa em `read_only` e um DB Manager rebaixa o teto para `read_write`
-- **THEN** o modo vigente continua `read_only`
-
 ### Requirement: Aviso ao dono sobre revogação e rebaixamento
-Quando a revogação, o rebaixamento de teto ou a exclusão da conexão do catálogo alterar o que um sistema recebe, o portal SHALL exibir na aba de conexões desse sistema um aviso com o que mudou, a data e o autor, até que quem gerencia o sistema o dispense.
+Quando a revogação, a redução do modo ou a exclusão da conexão do catálogo alterar o que um sistema recebe, o portal SHALL exibir no painel de bancos desse sistema um aviso com o que mudou, a data e o autor, até que quem gerencia o sistema o dispense.
 
 #### Scenario: Aviso de revogação
 - **WHEN** um DB Manager revoga uma conexão que estava ativa no sistema X com o alias `vendas`
-- **THEN** a aba de conexões de X mostra que a conexão `vendas` foi revogada, com data e autor
+- **THEN** o painel de bancos de X mostra que a conexão `vendas` foi revogada, com data e autor
 
 #### Scenario: Aviso de rebaixamento
-- **WHEN** um DB Manager rebaixa o teto e o modo vigente no sistema X cai de `schema_admin` para `read_write`
-- **THEN** a aba de conexões de X mostra o rebaixamento, com data e autor
+- **WHEN** um DB Manager muda de `schema_admin` para `read_write` o modo de uma conexão ativa no sistema X
+- **THEN** o painel de bancos de X mostra a redução, com data e autor
 
 #### Scenario: Dono dispensa o aviso
 - **WHEN** quem gerencia o sistema dispensa um aviso
-- **THEN** o aviso deixa de aparecer na aba de conexões
+- **THEN** o aviso deixa de aparecer
 
 #### Scenario: Mudança sem efeito não gera aviso
-- **WHEN** um DB Manager revoga uma autorização nunca ativada, ou rebaixa um teto sem reduzir o modo vigente
+- **WHEN** um DB Manager revoga ou reduz o modo de uma autorização desligada
 - **THEN** nenhum aviso é exibido ao dono
+
+### Requirement: Modo de acesso por autorização
+Cada autorização SHALL ter um único modo de acesso, definido por quem gere o catálogo, entre `read_only`, `read_write` e `schema_admin`, com `read_write` como padrão. Quem gere o catálogo SHALL poder alterar o modo a qualquer momento. O dono do sistema SHALL ver o modo e SHALL NOT alterá-lo.
+
+#### Scenario: Modo padrão
+- **WHEN** um DB Manager autoriza uma conexão sem escolher o modo
+- **THEN** a autorização fica em `read_write`
+
+#### Scenario: Modos diferentes para a mesma conexão
+- **WHEN** um DB Manager autoriza a mesma conexão em `read_only` para o sistema X e em `read_write` para o sistema Y
+- **THEN** cada sistema fica limitado ao próprio modo
+
+#### Scenario: Dono não altera o modo
+- **WHEN** um pedido para mudar o modo chega em nome do dono, que não gere o catálogo
+- **THEN** o portal recusa com mensagem de permissão insuficiente
+
+#### Scenario: Modo em vigor preservado na atualização
+- **WHEN** uma conexão ativa em `read_only` com teto `read_write` passa a esta versão do portal
+- **THEN** a autorização fica em `read_only`, e o agente e a app continuam com o mesmo acesso
+
+### Requirement: Alias definido na autorização
+Ao autorizar uma conexão, quem gere o catálogo SHALL informar um alias, que identifica a conexão para o agente e para a app daquele sistema. O alias SHALL ser único entre as autorizações do sistema, ativas ou não, SHALL poder ser alterado por quem gere o catálogo enquanto a conexão estiver desligada e SHALL NOT mudar enquanto ela estiver ligada.
+
+#### Scenario: Alias pré-preenchido
+- **WHEN** um DB Manager escolhe o sistema ao autorizar a conexão `Estoque legado`
+- **THEN** o campo de alias vem preenchido com `estoque-legado` e pode ser alterado
+
+#### Scenario: Alias em uso é recusado
+- **WHEN** um DB Manager informa um alias que outra autorização do mesmo sistema já usa, ou que geraria a mesma variável de ambiente
+- **THEN** o portal recusa informando o conflito
+
+#### Scenario: Alias inválido é recusado
+- **WHEN** um DB Manager informa um alias vazio ou com caracteres além de letras, dígitos, hífen e sublinhado
+- **THEN** o portal recusa informando o formato aceito
+
+#### Scenario: Alias não muda com a conexão ativa
+- **WHEN** um DB Manager tenta alterar o alias de uma conexão ligada
+- **THEN** o portal não oferece nem aceita a alteração
+
+#### Scenario: Alias preservado ao desligar
+- **WHEN** o dono desliga e volta a ligar uma conexão
+- **THEN** o alias e a variável de ambiente são os mesmos
+
+#### Scenario: Autorização antiga sem alias
+- **WHEN** uma conexão autorizada e nunca ativada passa a esta versão do portal
+- **THEN** recebe um alias sugerido pelo nome no catálogo, sem repetir outro do sistema, e o dono pode ligá-la
+
+#### Scenario: Alias repetido herdado
+- **WHEN** duas autorizações antigas do mesmo sistema têm o mesmo alias e o dono tenta ligar a segunda com a primeira ligada
+- **THEN** o portal recusa e orienta a falar com quem gere os bancos, e o catálogo aponta a repetição
+
+#### Scenario: Renomear no catálogo não afeta o alias
+- **WHEN** um DB Manager renomeia no catálogo uma conexão ativa no sistema X
+- **THEN** o alias em X permanece o mesmo e a app de X continua recebendo a mesma variável de ambiente
+
+### Requirement: Mudança de modo com efeito imediato
+Quando quem gere o catálogo muda o modo de uma autorização ativa, o portal SHALL aplicar o novo modo na hora ao agente e à app do sistema, sem depender do dono.
+
+#### Scenario: Modo reduzido
+- **WHEN** uma conexão está ativa em `schema_admin` no sistema X e um DB Manager muda o modo para `read_write`
+- **THEN** a conexão passa imediatamente a valer em `read_write` para o agente de X
+
+#### Scenario: Modo elevado
+- **WHEN** uma conexão está ativa em `read_only` no sistema X e um DB Manager muda o modo para `read_write`
+- **THEN** o agente e a app de X passam a poder escrever, sem ação do dono
+
+#### Scenario: Conexão desligada
+- **WHEN** um DB Manager muda o modo de uma conexão desligada no sistema X
+- **THEN** nada reinicia, e o novo modo vale quando o dono a ligar

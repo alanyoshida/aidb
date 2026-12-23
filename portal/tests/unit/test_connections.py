@@ -188,10 +188,10 @@ def test_troca_de_senha_alcanca_todos_os_sistemas_ativos(people, target, refresh
     c = create_system(people["editor"], "C", "cat-c")
     conn = _create(target, actor=people["dba"])
     for sys_ in (a, b, c):
-        connections.grant_connection(conn["id"], sys_.id, actor=people["dba"])
+        connections.grant_connection(conn["id"], sys_.id, "vendas", actor=people["dba"])
     for sys_ in (a, b):
         grant = connections.list_system_connections(sys_.id)[0]
-        connections.activate(sys_, grant["grant_id"], "vendas", "read_write", actor=people["editor"])
+        connections.activate(sys_, grant["grant_id"], actor=people["editor"])
     refreshes.clear()
     connections.update_connection(conn["id"], "vendas", target["host"], target["port"], target["database"],
                                   target["username"], password=target["password"], actor=people["dba"])
@@ -201,16 +201,16 @@ def test_troca_de_senha_alcanca_todos_os_sistemas_ativos(people, target, refresh
 def test_edicao_lista_sistemas_afetados(people, target):
     a = create_system(people["editor"], "A", "cat-la")
     conn = _create(target, actor=people["dba"])
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "vendas", actor=people["dba"])
     assert [x["slug"] for x in connections.connection_systems(conn["id"])] == ["cat-la"]
 
 
 def test_renomear_no_catalogo_nao_reprovisiona(people, target, refreshes):
     a = create_system(people["editor"], "A", "cat-rn")
     conn = _create(target, actor=people["dba"])
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "vendas", actor=people["dba"])
     grant = connections.list_system_connections(a.id)[0]
-    connections.activate(a, grant["grant_id"], "vendas", "read_write", actor=people["editor"])
+    connections.activate(a, grant["grant_id"], actor=people["editor"])
     refreshes.clear()
     connections.update_connection(conn["id"], "vendas-novo-nome", target["host"], target["port"],
                                   target["database"], target["username"], actor=people["dba"])
@@ -223,7 +223,7 @@ def test_renomear_no_catalogo_nao_reprovisiona(people, target, refreshes):
 def test_descricao_visivel_ao_dono(people, target):
     a = create_system(people["editor"], "A", "cat-desc")
     conn = _create(target, actor=people["dba"], description="Banco de produção")
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "vendas", actor=people["dba"])
     assert connections.list_system_connections(a.id)[0]["description"] == "Banco de produção"
 
 
@@ -249,7 +249,7 @@ def test_projecao_do_dono_sem_endereco(people, kind, host, port, database, usern
     with patch.object(connections, "test_connection", lambda *a: None):
         conn = connections.create_connection(f"c-{kind}", host, port, database, username, password, kind=kind,
                                              actor=people["dba"])
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "principal", actor=people["dba"])
     owner = connections.list_system_connections(a.id)[0]
     for field in _HIDDEN:
         assert field not in owner
@@ -275,7 +275,7 @@ def test_exclusao_em_uso_pede_confirmacao(people, target, refreshes):
     b = create_system(people["editor"], "B", "cat-del-b")
     conn = _create(target, actor=people["dba"])
     for sys_ in (a, b):
-        connections.grant_connection(conn["id"], sys_.id, actor=people["dba"])
+        connections.grant_connection(conn["id"], sys_.id, "vendas", actor=people["dba"])
     with pytest.raises(connections.NeedsConfirmation) as exc:
         connections.delete_connection(conn["id"], actor=people["dba"])
     assert [s["slug"] for s in exc.value.systems] == ["cat-del-a", "cat-del-b"]
@@ -285,9 +285,9 @@ def test_exclusao_em_uso_pede_confirmacao(people, target, refreshes):
 def test_exclusao_revoga_acesso_e_avisa_o_dono(people, target, refreshes):
     a = create_system(people["editor"], "A", "cat-del-r")
     conn = _create(target, actor=people["dba"])
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "vendas", actor=people["dba"])
     grant = connections.list_system_connections(a.id)[0]
-    connections.activate(a, grant["grant_id"], "vendas", "read_write", actor=people["editor"])
+    connections.activate(a, grant["grant_id"], actor=people["editor"])
     refreshes.clear()
     connections.delete_connection(conn["id"], actor=people["dba"], confirmed=True)
     assert connections.list_system_connections(a.id) == []
@@ -342,7 +342,7 @@ def test_nunca_verificada_fica_desconhecida(people, target):
 def test_degradadas_listam_os_sistemas_autorizados(people, target):
     a = create_system(people["editor"], "A", "cat-deg")
     conn = _create(target, actor=people["dba"])
-    connections.grant_connection(conn["id"], a.id, actor=people["dba"])
+    connections.grant_connection(conn["id"], a.id, "vendas", actor=people["dba"])
     with patch("appaiforge.services.connections.psycopg.connect", side_effect=Exception("timeout")):
         connections.check_connection_health(conn["id"])
     [degraded] = connections.list_degraded_connections()
@@ -356,7 +356,7 @@ def test_saude_uma_vez_por_conexao_inclusive_sem_autorizacao(people, target):
     shared = _create(target, "compartilhada", actor=people["dba"])
     loose = _create(target, "sem-autorizacao", actor=people["dba"])
     for sys_ in (a, b):
-        connections.grant_connection(shared["id"], sys_.id, actor=people["dba"])
+        connections.grant_connection(shared["id"], sys_.id, "vendas", actor=people["dba"])
     checked: list[str] = []
     with patch.object(connections, "check_connection_health", side_effect=checked.append):
         connections.check_all_connections_health()

@@ -14,6 +14,7 @@ from appaiforge.services.systems import (
     revoke_inference_access,
     set_provider,
 )
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -47,7 +48,7 @@ def test_rename_sem_permissao(owner_system):
 
 def test_set_provider_audita(owner_system):
     editor, system = owner_system
-    set_provider(system.id, "anthropic", "claude-3-5-sonnet-latest", actor=editor)
+    set_provider(system.id, "anthropic", "claude-3-5-sonnet-latest", actor=admin_user())
     fresh = get_system(system.id)
     assert fresh.provider == "anthropic" and fresh.model == "claude-3-5-sonnet-latest"
     entries = [e for e in audit.list_by_system(system.id) if e["action"] == "system.provider"]
@@ -57,9 +58,9 @@ def test_set_provider_audita(owner_system):
 def test_set_provider_exige_modelo(owner_system):
     _, system = owner_system
     with pytest.raises(ValueError):
-        set_provider(system.id, "glm", "")
+        set_provider(system.id, "glm", "", actor=admin_user())
     with pytest.raises(ValueError):
-        set_provider(system.id, "", "glm-4.6")
+        set_provider(system.id, "", "glm-4.6", actor=admin_user())
 
 
 def test_mapa_de_modelos_por_provedor():
@@ -70,11 +71,12 @@ def test_mapa_de_modelos_por_provedor():
 def test_revoke_inference_access_incrementa_versao_e_audita(owner_system):
     from appaiforge import inference_token
 
-    editor, system = owner_system
+    _, system = owner_system
+    admin = admin_user()
     old_version = system.inference_token_version
     old_token = inference_token.emit(system.id, old_version)
 
-    revoke_inference_access(system.id, actor=editor)
+    revoke_inference_access(system.id, actor=admin)
 
     fresh = get_system(system.id)
     assert fresh.inference_token_version == old_version + 1
@@ -87,7 +89,7 @@ def test_revoke_inference_access_incrementa_versao_e_audita(owner_system):
     entries = [e for e in audit.list_by_system(system.id) if e["action"] == "system.revoke_inference"]
     assert entries
     assert entries[0]["details"] == {"inference_version": old_version + 1}
-    assert entries[0]["actor_id"] == editor.id
+    assert entries[0]["actor_id"] == admin.id
 
 
 def test_revoke_inference_sem_permissao(owner_system):
@@ -105,10 +107,11 @@ def test_modelo_padrao_segue_o_provedor_escolhido(clean_db):
 
     catalog.ensure_presets()
     editor = auth.create_user("modelo@sys.local", "pw", UserType.editor.value)
+    admin = admin_user()
     assert create_system(editor, "GLM", "modelo-glm").model == "glm-4.6"
     anthropic = catalog.get_provider("anthropic")["models"][0]
-    assert create_system(editor, "Anthropic", "modelo-anthropic", "anthropic").model == anthropic
-    assert create_system(editor, "Escolhido", "modelo-escolhido", "anthropic", "outro").model == "outro"
+    assert create_system(admin, "Anthropic", "modelo-anthropic", "anthropic").model == anthropic
+    assert create_system(admin, "Escolhido", "modelo-escolhido", "anthropic", "outro").model == "outro"
 
 
 def test_falha_ao_aplicar_provedor_deixa_o_sistema_em_erro(owner_system, monkeypatch):
@@ -123,7 +126,7 @@ def test_falha_ao_aplicar_provedor_deixa_o_sistema_em_erro(owner_system, monkeyp
         raise RuntimeError("segredo ilegível")
 
     monkeypatch.setattr("appaiforge.provisioning.provision_system", boom)
-    set_provider(system.id, "anthropic", "claude-3-5-sonnet-latest", actor=editor)
+    set_provider(system.id, "anthropic", "claude-3-5-sonnet-latest", actor=admin_user())
     deadline = time.time() + 10
     while time.time() < deadline and get_system(system.id).status != SystemStatus.error:
         time.sleep(0.1)

@@ -2,12 +2,12 @@
 
 ← [README](../README.md)
 
-- **Rollback**: página do sistema → Checkpoints → Restaurar. Em sistema só implantação: aba Implantação → **Implantar** na tag anterior.
+- **Rollback**: tela da app → Sua app → Versões → Restaurar. Em sistema só implantação: **Implantar** na tag anterior.
 - **Portal de produção**: instalação própria (banco, volumes e Traefik) com `APPAIFORGE_INSTALLATION_ROLE=production`; recusa criar e provisionar sistema com agente, e um sistema com agente encontrado na reconciliação fica em erro com o motivo. Sob o driver Docker, recusa subir num host com containers de outra instalação. Passo a passo em [Instalar um portal de produção](#instalar-um-portal-de-produção).
 - **Implantação interrompida**: se o portal reinicia no meio de uma implantação, ela fica como falha ("interrompida") na subida seguinte e o workspace volta ao commit da última implantação com sucesso.
-- **Arquivar** (dono): para o container, preserva o workspace, remove a rota. **Excluir** (admin, só para arquivados): remove container + workspace.
+- **Arquivar** (admin, em Ajustes técnicos → Arquivar e excluir): para o container, preserva o workspace, remove a rota. **Excluir** (admin, só para arquivados): remove container + workspace.
 - **Logs**: `docker compose logs -f portal` / `docker logs appaiforge-sys-<slug>`.
-- **Saúde das conexões**: cada conexão é sondada periodicamente e exibe seu estado na página do sistema.
+- **Saúde das conexões**: cada conexão é sondada periodicamente e exibe seu estado na tela da app.
 - **Auditoria**: toda ação de escrita da gestão (sistemas, conexões, usuários, provedores) fica numa trilha sem segredos, global para o admin e por sistema.
 - **Estado da app**: o monitor marca `erro — app fora do ar` após 3 sondas falhas e recupera sozinho quando a app volta.
 - **Reconciliação**: logo depois da subida (em segundo plano) e a cada `APPAIFORGE_RECONCILE_INTERVAL` segundos (padrão 300) o portal recria containers ou Pods ausentes ou divergentes (workspace persiste no bind ou na PVC), republica as rotas e checa a saúde das conexões. Um sistema recriado com sucesso volta a ativo; uma falha ao recriar deixa o sistema em erro com o motivo e é tentada de novo na passada seguinte.
@@ -94,13 +94,13 @@ Entre com o admin de emergência (ou pelo OIDC, se configurado) e crie os usuár
 ### 4. Primeiro sistema
 
 1. Crie o sistema: em produção, o tipo é sempre "só implantação".
-2. Na aba **Implantação**:
+2. Como admin, em **Ajustes técnicos → Repositório e implantação automática**:
    - cadastre no GitLab a chave pública mostrada, como chave de implantação só leitura;
    - informe o repositório;
    - confirme a identidade do servidor.
-3. A lista de versões mostra as tags do padrão (`v*` por padrão). **Implantar** coloca a versão no ar.
+3. A lista de versões mostra as tags do padrão (`v*` por padrão). **Implantar** coloca a versão no ar. O dono da app também implanta e volta versões; a configuração é só do admin.
 
-Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o segredo mostrados na aba, com o evento de tags ([GitLab, seção 7](gitlab.md#7-portal-de-produção-sistema-só-implantação)).
+Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o segredo mostrados ali, com o evento de tags ([GitLab, seção 7](gitlab.md#7-portal-de-produção-sistema-só-implantação)).
 
 ### 5. Atualizar o portal
 
@@ -141,6 +141,24 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    - ou mantenha o Traefik antigo com `traefik.enabled=false`. No modo `ingressroute` (padrão) não é preciso mais nada. No modo `gateway`, ligue antes o provider `kubernetesGateway` nesse Traefik, instale os CRDs da Gateway API, crie um `Gateway` nele e informe-o em `gateway.existing.name` e `gateway.existing.namespace`.
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
+
+#### O que muda para editores com o ADR 0038
+
+A partir da versão com o [ADR 0038](adr/0038-dono-usa-admin-configura.md), o editor dono de uma app usa e publica, e
+o admin configura. Avise os editores antes de atualizar:
+
+- **Deixam de fazer:** configurar o repositório e o token do GitLab, sincronizar e resolver divergências,
+  liberar domínios e acesso à internet, trocar o provedor de LLM, ver o código e a auditoria, excluir versões,
+  arquivar a app, e configurar a implantação automática. Tudo passa a **Ajustes técnicos**, só para admins.
+- **Bancos e APIs externas:** quem autoriza define o alias e o modo. O dono só liga e desliga.
+- **Continuam fazendo:** conversar com o agente, guardar e restaurar versões, mudar nome e capa, enviar para
+  aprovação e implantar versões, inclusive em produção.
+- **Quando dependem de um admin,** pedem pela tela da app. O pedido aparece na engrenagem dos admins; o
+  portal não envia e-mail.
+
+A migração não recria containers, não desfaz vínculos com o GitLab e não muda o alias nem o modo de nenhuma
+conexão ligada. Autorizações que nunca foram ligadas ganham um alias a partir do nome no catálogo. Se duas
+autorizações da mesma app tiverem o mesmo alias, o catálogo aponta a repetição para o DB Manager corrigir.
 
 #### Atualizar o compose pelo script
 

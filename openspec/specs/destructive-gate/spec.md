@@ -87,10 +87,10 @@ Toda app gerada SHALL acessar o banco por meio da camada de acesso a dados do te
 - **THEN** a operação é recusada com mensagem clara e nada é enviado ao banco
 
 ### Requirement: Auditoria das decisões do gate
-O portal SHALL registrar toda decisão do gate — aprovada, recusada pelo editor, bloqueada automaticamente ou liberada por a conexão estar em modo `schema_admin` — com autor (quando houver), SQL, conexão, classificação e timestamp, e SHALL exibir esse histórico na página do sistema para editores e admins.
+O portal SHALL registrar toda decisão do gate — aprovada, recusada pelo editor, bloqueada automaticamente ou liberada por a conexão estar em modo `schema_admin` — com autor (quando houver), SQL, conexão, classificação e timestamp, e SHALL exibir esse histórico na auditoria do sistema para admins.
 
 #### Scenario: Histórico visível na página do sistema
-- **WHEN** um editor abre a página do sistema após uma aprovação e um bloqueio
+- **WHEN** um admin abre a auditoria do sistema após uma aprovação e um bloqueio
 - **THEN** o histórico do gate lista ambos os eventos com SQL, decisão, autor e data
 
 #### Scenario: DDL liberada fica no histórico
@@ -110,6 +110,7 @@ Quando houver uma run ativa do agente, a recusa de `bloqueada` ou `confirmável`
 #### Scenario: Recusa de TRUNCATE aparece no chat
 - **WHEN** o agente emite `TRUNCATE TABLE clientes` durante uma run ativa e o proxy recusa a statement
 - **THEN** o chat mostra a recusa com a statement e o motivo
+
 ### Requirement: Comando não modelado pelo parser
 O classificador SHALL tratar uma statement que o parser não modela (recaída em comando genérico) conforme a palavra inicial: DDL (`ALTER`, `CREATE`, `DROP`, `TRUNCATE`, `RENAME`, `GRANT`, `REVOKE`, `COMMENT`) SHALL ser `bloqueada` como DDL; `SET`, `SHOW`, `RESET`, `DESCRIBE`, `USE` e `EXPLAIN` sem `ANALYZE` SHALL ser `normal`; `EXPLAIN ANALYZE` SHALL receber a classe da statement que executa; qualquer outro comando SHALL ser `bloqueada`. Vale para o agente e para a app gerada.
 

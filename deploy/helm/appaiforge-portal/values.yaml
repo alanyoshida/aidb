@@ -111,7 +111,7 @@ portal:
   # criado antes sem Alembic: as migrações tentariam recriar as tabelas e o initContainer falharia.
   migrateOnStart: false
 
-  # Endereço do portal como o GitLab o vê, mostrado na aba Implantação para o webhook
+  # Endereço do portal como o GitLab o vê, mostrado nos ajustes técnicos da app para o webhook
   # (vazio = auth.publicBaseUrl).
   webhookBaseUrl: ""
 

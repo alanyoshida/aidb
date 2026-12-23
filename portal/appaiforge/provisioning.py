@@ -24,7 +24,8 @@ from . import telemetry
 from .config import get_settings
 from .db import session_scope
 from .edge import publish_app, system_container_name, unpublish_app
-from .models import ChatSession, ExecutionMode, ProviderKey, System, SystemStatus
+from .models import ChatSession, ExecutionMode, ProviderKey, System, SystemStatus, User
+from .rbac import require_configurator
 from .security import decrypt_secret
 from .services.connections import connection_string, get_connection_secret
 
@@ -904,8 +905,9 @@ def publish_app_by_slug(slug: str) -> None:
 
 
 @_holding_system_lock
-def archive_system(system: System, actor_id: str | None = None, actor_email: str | None = None) -> None:
-    """Arquiva: para o container, preserva workspace, remove rota (spec container-lifecycle)."""
+def archive_system(system: System, actor: User) -> None:
+    """Arquiva (só admin): para o container, preserva workspace, remove rota (spec container-lifecycle)."""
+    require_configurator(actor, system)
     stop_and_remove(system)
     unpublish_app(system.slug)
     from .services.systems import set_status
@@ -913,16 +915,17 @@ def archive_system(system: System, actor_id: str | None = None, actor_email: str
     set_status(system.id, SystemStatus.archived, "")
     _telemetry_log.info(
         "sistema arquivado",
-        extra={"system_id": system.id, "slug": system.slug, "actor_id": actor_id, "actor_email": actor_email},
+        extra={"system_id": system.id, "slug": system.slug, "actor_id": actor.id, "actor_email": actor.email},
     )
 
 
 @_holding_system_lock
-def delete_system(system: System, actor_id: str | None = None, actor_email: str | None = None) -> None:
+def delete_system(system: System, actor: User) -> None:
     """Exclusão definitiva (somente admin): container + workspace + config do sistema (spec)."""
+    require_configurator(actor, system)
     _telemetry_log.info(
         "sistema excluído definitivamente",
-        extra={"system_id": system.id, "slug": system.slug, "actor_id": actor_id, "actor_email": actor_email},
+        extra={"system_id": system.id, "slug": system.slug, "actor_id": actor.id, "actor_email": actor.email},
     )
     stop_and_remove(system)
     unpublish_app(system.slug)
@@ -949,6 +952,9 @@ def delete_system(system: System, actor_id: str | None = None, actor_email: str 
     from .services import git_remote
 
     git_remote.delete_for_system(system.id)
+    from .services import admin_requests
+
+    admin_requests.delete_for_system(system.id)
     shutil.rmtree(os.path.join(get_settings().git_relays_dir, system.slug), ignore_errors=True)
     # Config gerada pelo portal (config do agente + perfil de runtime). Nos dois drivers ela fica
     # no diretório local do portal — no Kubernetes o ConfigMap já sai com `stop_and_remove`, a

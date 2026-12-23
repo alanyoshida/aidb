@@ -17,6 +17,7 @@ import uuid
 import pytest
 
 import gitlab
+from catalog_flow import create_user, login
 from conftest import portal_python
 from test_deploy_only import (
     _ADD_CONNECTION,
@@ -29,9 +30,9 @@ from test_deploy_only import (
     _homolog_release,
     _link_prod_repository,
     _remote_refs,
-    _wait_deploy_tab,
+    _wait_deploy_screen,
+    _webhook_mode,
 )
-from test_repository_link import _create_user, _login, _logout
 from test_repository_sync import _linked_system
 
 pytestmark = [
@@ -102,36 +103,26 @@ def _wait_app(page, slug: str, marker: str, timeout_s: int = 120) -> None:
     raise AssertionError(f"produção respondeu {text!r} com notas {notes!r}, esperado {marker!r}")
 
 
-def _create_prod_user(page, email: str) -> None:
-    env = _pilot_env()
-    _login(page, env["PILOT_BREAKGLASS_EMAIL"], env["PILOT_BREAKGLASS_PASSWORD"])
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("button", name="Novo usuário").click()
-    page.locator('[data-testid=new-user-email]').fill(email)
-    page.locator('[data-testid=new-user-password]').fill("pw-e2e")
-    page.locator('[data-testid=new-user-type]').click()
-    page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
-    page.locator('[data-testid=create-user]').click()
-    page.get_by_text(email).first.wait_for(timeout=30_000)
-    _logout(page)
-
-
-def test_piloto_homologacao_para_producao_no_kubernetes(page, browser):
+def test_piloto_homologacao_para_producao_no_kubernetes(page, admin, browser):
     suffix = uuid.uuid4().hex[:8]
-    slug, project = _linked_system(page, suffix)
+    slug, project = _linked_system(page, admin, suffix)
     pid = project["id"]
     prod_slug = f"prod-{suffix}"
     prod_ctx = browser.new_context(base_url=PROD_URL)
     prod = prod_ctx.new_page()
+    prod_admin_ctx = browser.new_context(base_url=PROD_URL)
+    prod_admin = prod_admin_ctx.new_page()
     try:
         portal_python(_ADD_CONNECTION.format(slug=slug, where="homolog"))
-        v1 = _homolog_release(page, slug, pid, "PILOTO-V1")
+        v1 = _homolog_release(page, admin, slug, pid, "PILOTO-V1")
 
         prod_editor = f"prod-editor-{suffix}@pilot.test"
-        _create_prod_user(prod, prod_editor)
-        _login(prod, prod_editor, "pw-e2e")
+        env = _pilot_env()
+        login(prod_admin, env["PILOT_BREAKGLASS_EMAIL"], env["PILOT_BREAKGLASS_PASSWORD"])
+        create_user(prod_admin, prod_editor, "pw-e2e", "editor")
+        login(prod, prod_editor, "pw-e2e")
         _create_prod_system(prod, prod_slug)
-        _link_prod_repository(prod, pid, project)
+        _link_prod_repository(prod, prod_admin, pid, project)
         refs_before = _remote_refs(pid)
 
         refused = _click_deploy(prod, v1)
@@ -144,28 +135,22 @@ def test_piloto_homologacao_para_producao_no_kubernetes(page, browser):
 
         system_id = _system_id(prod_slug)
         prod.goto(f"/systems/{system_id}")
-        _wait_deploy_tab(prod)
-        prod.locator('[data-testid=deploy-auto]').click()
-        prod.locator('[data-testid=deploy-detection]').click()
-        prod.locator('.q-menu:visible').get_by_text("Webhook do GitLab", exact=True).click()
-        prod.locator('[data-testid=deploy-auto-save]').click()
-        _expect_notification(prod, "Implantação automática salva")
-        hook_url = prod.locator('[data-testid=deploy-webhook-url]').input_value()
-        secret = prod.locator('[data-testid=deploy-webhook-secret]').input_value()
+        _wait_deploy_screen(prod)
+        hook_url, secret = _webhook_mode(prod_admin, system_id)
         assert hook_url == f"http://{HOST}/hooks/gitlab/{system_id}"
         gitlab.api("POST", f"/projects/{pid}/hooks", {
             "url": hook_url, "token": secret, "tag_push_events": True, "push_events": False,
             "enable_ssl_verification": False,
         })
 
-        v2 = _homolog_release(page, slug, pid, "PILOTO-V2")
+        v2 = _homolog_release(page, admin, slug, pid, "PILOTO-V2")
         assert v2 != v1
         current = _wait_current(prod_slug, v2)
         assert current["trigger"] == "webhook"
         _wait_app(prod, prod_slug, "PILOTO-V2")
 
         prod.goto(f"/systems/{system_id}")
-        _wait_deploy_tab(prod)
+        _wait_deploy_screen(prod)
         assert _deployed(_click_deploy(prod, v1), v1)
         _wait_app(prod, prod_slug, "PILOTO-V1")
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/hooks/gitlab/{system_id}", data=b"{}",
@@ -177,6 +162,7 @@ def test_piloto_homologacao_para_producao_no_kubernetes(page, browser):
         _wait_app(prod, prod_slug, "PILOTO-V1")
     finally:
         prod_ctx.close()
+        prod_admin_ctx.close()
         gitlab.delete_project(pid)
 
 

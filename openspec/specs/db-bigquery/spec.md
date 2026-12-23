@@ -15,7 +15,7 @@ O portal SHALL armazenar o Service Account JSON cifrado em repouso e nunca retor
 - **THEN** o campo de Service Account JSON não retorna o conteúdo salvo
 
 #### Scenario: Dono não vê o service account email
-- **WHEN** o dono de um sistema abre a aba de conexões com uma conexão BigQuery autorizada
+- **WHEN** o dono de um sistema abre a tela do sistema com uma conexão BigQuery autorizada
 - **THEN** a conexão não exibe o service account email, o project ID nem o dataset
 
 ### Requirement: Provisão ao agente como ferramenta MCP de leitura
@@ -47,14 +47,14 @@ O portal SHALL disponibilizar uma conexão BigQuery ao agente como ferramenta MC
 - **THEN** ela contém só o endereço HTTP do MCP no sidecar, sem a chave da service account
 
 ### Requirement: Modos de acesso disponíveis para BigQuery
-O portal SHALL limitar o teto de modo de acesso das autorizações de conexões BigQuery a `read_only` e `read_write`, e SHALL NOT oferecer `schema_admin` para elas.
+O portal SHALL limitar o modo de acesso das autorizações de conexões BigQuery a `read_only` e `read_write`, e SHALL NOT oferecer `schema_admin` para elas.
 
 #### Scenario: schema_admin indisponível
-- **WHEN** um DB Manager define o teto da autorização de uma conexão BigQuery
+- **WHEN** um DB Manager define o modo da autorização de uma conexão BigQuery
 - **THEN** as opções são `read_only` e `read_write`, sem `schema_admin`
 
 #### Scenario: Tentativa direta é recusada
-- **WHEN** alguém tenta gravar o teto `schema_admin` numa autorização de conexão BigQuery
+- **WHEN** alguém tenta gravar o modo `schema_admin` numa autorização de conexão BigQuery
 - **THEN** o portal recusa informando que o modo não se aplica a BigQuery
 
 ### Requirement: Aviso de rotação de chave ao revogar BigQuery

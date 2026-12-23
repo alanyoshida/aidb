@@ -1,4 +1,4 @@
-"""E2E browser: aba Editor somente-leitura sobre os arquivos do workspace
+"""E2E browser: seção Código somente-leitura sobre os arquivos do workspace
 (tasks 2.5/3.1, capability workspace-viewer).
 
 Stack roda com APPAIFORGE_HARNESS_MODE=fake — o FakeHarness escreve
@@ -10,6 +10,7 @@ import subprocess
 import uuid
 
 import pytest
+from catalog_flow import back_to_app, open_technical, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -24,6 +25,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -31,7 +33,7 @@ def _login(page, email: str, password: str) -> None:
 
 
 def _wait_system_active(page, timeout_ms: int = 60_000) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=timeout_ms)
+    wait_app_screen(page, timeout_ms)
     import time
 
     deadline = timeout_ms / 1000
@@ -54,24 +56,25 @@ def test_editor_reflete_workspace_somente_leitura(page, suffix):
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Editor")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
     _wait_system_active(page)
 
-    # antes de qualquer geração: aba Editor informa que não há arquivos ainda
-    page.get_by_role("tab", name="Editor").click()
+    # antes de qualquer geração: seção Código informa que não há arquivos ainda
+    open_technical(page, "editor")
     page.locator('[data-testid=editor-empty]').wait_for(timeout=30_000)
 
     # pede uma geração pelo chat (FakeHarness grava app/main.py)
-    page.get_by_role("tab", name="Chat").click()
+    back_to_app(page)
     page.locator('[data-testid=chat-input]').fill("crie o painel de clientes")
     page.locator('[data-testid=chat-send]').click()
     page.get_by_text("agente livre").wait_for(timeout=30_000)
 
-    # volta para o Editor (já estava montado antes da geração) — a árvore
-    # se atualiza por polling, sem precisar recarregar a página
-    page.get_by_role("tab", name="Editor").click()
+    # volta para o Editor e a árvore traz o arquivo gerado
+    open_technical(page, "editor")
     page.locator('[data-testid=editor-tree]').get_by_text("main.py").wait_for(timeout=30_000)
     page.locator('[data-testid=editor-tree]').get_by_text("main.py").click()
 
@@ -86,7 +89,7 @@ def test_editor_reflete_workspace_somente_leitura(page, suffix):
 
 
 def test_editor_arvore_atualiza_sem_recarregar_apos_nova_escrita(page, suffix):
-    """Task 3.1: depois de um pedido no chat que já deixou a aba Editor
+    """Task 3.1: depois de um pedido no chat que já deixou a seção Código
     aberta, um arquivo novo escrito no workspace aparece na árvore sem
     recarregar a página — o FakeHarness é determinístico e sempre escreve o
     mesmo `app/main.py`, então o arquivo novo é escrito direto no workspace
@@ -100,26 +103,28 @@ def test_editor_arvore_atualiza_sem_recarregar_apos_nova_escrita(page, suffix):
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Editor 2")
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
     _wait_system_active(page)
 
-    page.get_by_role("tab", name="Editor").click()
+    open_technical(page, "editor")
     page.locator('[data-testid=editor-empty]').wait_for(timeout=30_000)
 
-    page.get_by_role("tab", name="Chat").click()
+    back_to_app(page)
     page.locator('[data-testid=chat-input]').fill("crie o painel de clientes")
     page.locator('[data-testid=chat-send]').click()
     page.get_by_text("agente livre").wait_for(timeout=30_000)
 
-    # volta para o Editor, já aberto antes da geração, e confirma main.py
-    page.get_by_role("tab", name="Editor").click()
+    # volta para o Editor e confirma main.py
+    open_technical(page, "editor")
     page.locator('[data-testid=editor-tree]').get_by_text("main.py").wait_for(timeout=30_000)
 
     # escreve um segundo arquivo direto no container do portal (fora do
     # chat, mesmo padrão docker exec que conftest.py já usa) — sem sair da
-    # aba Editor nem recarregar a página
+    # seção Código nem recarregar a página
     portal_container = os.environ.get("APPAIFORGE_E2E_PORTAL_CONTAINER", "appaiforge-e2e-portal-1")
     subprocess.run(
         ["docker", "exec", portal_container, "sh", "-c",

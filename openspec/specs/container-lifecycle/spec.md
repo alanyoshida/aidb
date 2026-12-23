@@ -121,22 +121,6 @@ O portal SHALL manter os containers de sistemas sempre ativos com política de r
 - **WHEN** o container de um sistema está rodando e um sidecar dele existe mas está parado
 - **THEN** a reconciliação religa o sidecar, sem recriá-lo e sem mexer no container do sistema
 
-### Requirement: Arquivamento e exclusão de sistema
-O portal SHALL permitir que o dono arquive seu sistema — desativando acessos e o container, preservando o workspace — e que somente administradores executem a exclusão definitiva, removendo container, workspace e a config do sistema gerada pelo portal.
-
-#### Scenario: Dono arquiva sistema
-- **WHEN** o dono arquiva um sistema
-- **THEN** o container para, o sistema sai das listas de acesso e o workspace permanece guardado
-
-#### Scenario: Admin exclui definitivamente
-- **WHEN** um admin exclui um sistema arquivado
-- **THEN** container e workspace são removidos permanentemente
-
-#### Scenario: Exclusão não deixa config órfã
-- **WHEN** um admin exclui definitivamente um sistema
-- **THEN** a pasta de config do sistema no portal (config do agente e perfil de runtime) também é removida
-- **AND** outro sistema não é afetado
-
 ### Requirement: Reconciliação respeita o estado atual do sistema
 A reconciliação SHALL NOT agir sobre um sistema arquivado, em provisionamento, excluído ou que o portal esteja criando, recriando ou removendo naquele momento, e SHALL considerar o estado do sistema no momento em que age sobre ele, não o do início da passada.
 
@@ -151,3 +135,27 @@ Uma falha inesperada ao reconciliar um sistema SHALL NOT impedir a reconciliaç�
 - **WHEN** a reconciliação tenta recriar o container de um sistema ativo e a criação falha
 - **THEN** o sistema fica em erro com o motivo da falha
 - **AND** os demais sistemas são reconciliados na mesma passada
+
+### Requirement: Arquivamento e exclusão pelo admin
+O portal SHALL permitir que somente administradores arquivem um sistema — desativando acessos e o container, preservando o workspace — e executem a exclusão definitiva, removendo container, workspace e a config do sistema gerada pelo portal. As duas ações SHALL exigir confirmação que diga o que acontece com a app.
+
+#### Scenario: Admin arquiva sistema
+- **WHEN** um admin arquiva um sistema e confirma
+- **THEN** o container para, o sistema sai das listas de acesso e o workspace permanece guardado
+
+#### Scenario: Confirmação do arquivamento
+- **WHEN** um admin aciona "Arquivar"
+- **THEN** o portal avisa que a app sai do ar e que o portal não oferece desarquivar, e só prossegue depois da confirmação
+
+#### Scenario: Dono não arquiva
+- **WHEN** um pedido de arquivamento chega em nome do dono, que não é admin
+- **THEN** o portal recusa e o sistema continua ativo
+
+#### Scenario: Admin exclui definitivamente
+- **WHEN** um admin exclui um sistema arquivado e confirma
+- **THEN** container e workspace são removidos permanentemente
+
+#### Scenario: Exclusão não deixa config órfã
+- **WHEN** um admin exclui definitivamente um sistema
+- **THEN** a pasta de config do sistema no portal (config do agente e perfil de runtime) também é removida
+- **AND** outro sistema não é afetado

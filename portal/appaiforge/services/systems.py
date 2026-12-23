@@ -11,7 +11,12 @@ from ..db import session_scope
 from ..edge import publish_app, unpublish_app
 from ..models import AgentRun, ChatSession, DeploySettings, RunStatus, System, SystemCover, SystemStatus, User, utcnow
 from ..provisioning import decide_execution_mode
-from ..rbac import can_create_systems, can_manage_system
+from ..rbac import (
+    NotPermitted,
+    can_create_systems,
+    configures_system,
+    manages_system,
+)
 from ..security import generate_secret
 from ..config import get_settings
 from . import audit, images, network_policy
@@ -55,10 +60,6 @@ def resolve_kind(kind: str | None) -> str:
     return kind
 
 
-class NotPermitted(Exception):
-    pass
-
-
 def _default_model(provider: str) -> str:
     """Modelo de um sistema criado sem escolher modelo: o padrão da plataforma se o provedor o
     oferece (ou não tem lista), senão o primeiro do catálogo do provedor. Antes, um sistema
@@ -86,9 +87,13 @@ def create_system(
     (spec agent-runtime - "Perfil de runtime por sistema"); perfil
     desconhecido levanta `UnknownProfile` antes de qualquer gravação, em
     vez de persistir um perfil que `get_profile` não consegue resolver
-    depois."""
+    depois.
+
+    Provedor e modelo de LLM são escolha de admin; sem eles vale o padrão do portal."""
     if not can_create_systems(user):
         raise NotPermitted("somente editores podem criar sistemas")
+    if (provider or model) and not user.is_admin:
+        raise NotPermitted("somente um administrador pode escolher o provedor de LLM")
     slug = slug.strip().lower()
     if not _SLUG_RE.match(slug):
         raise InvalidSlug("slug deve ser kebab-case: letras minúsculas, dígitos e hífen")
@@ -136,7 +141,7 @@ def create_system(
 
 def rename_system(system: System, name: str, actor: User) -> None:
     """Renomeia o sistema (nome de exibição); o slug permanece imutável."""
-    if not can_manage_system(actor, system):
+    if not manages_system(actor, system):
         raise NotPermitted("somente o dono ou um admin podem renomear o sistema")
     old = system.name
     new_name = name.strip()
@@ -157,7 +162,7 @@ def set_system_cover(system: System, data: bytes, actor: User) -> None:
     """Grava (ou substitui) a capa do sistema; só dono ou admin (change capa-e-acoes-no-card-de-sistema).
 
     Levanta `images.ImageTooLarge`/`images.InvalidImage` para arquivo fora do limite/formato."""
-    if not can_manage_system(actor, system):
+    if not manages_system(actor, system):
         raise NotPermitted("somente o dono ou um admin podem alterar a capa do sistema")
     content_type = images.validate_image(data, COVER_MAX_BYTES)
     with session_scope() as s:
@@ -175,7 +180,7 @@ def set_system_cover(system: System, data: bytes, actor: User) -> None:
 
 
 def remove_system_cover(system: System, actor: User) -> None:
-    if not can_manage_system(actor, system):
+    if not manages_system(actor, system):
         raise NotPermitted("somente o dono ou um admin podem alterar a capa do sistema")
     with session_scope() as s:
         row = s.get(SystemCover, system.id)
@@ -268,8 +273,8 @@ def revoke_session_inference(chat_session_id: str, actor: User) -> None:
         system = s.get(System, session.system_id)
         if system is None:
             raise ValueError("sistema da sessão não encontrado")
-        if not can_manage_system(actor, system):
-            raise NotPermitted("somente o dono ou um admin podem revogar a inferência da sessão")
+        if not configures_system(actor, system):
+            raise NotPermitted("somente um administrador pode revogar a inferência da sessão")
         session.inference_revoked = True
     audit.record(
         actor_id=actor.id, actor_email=actor.email, action="chat_session.revoke_inference",
@@ -289,23 +294,22 @@ def set_status(system_id: str, status: SystemStatus, message: str = "") -> None:
     )
 
 
-def set_provider(system_id: str, provider: str, model: str, actor: User | None = None) -> None:
+def set_provider(system_id: str, provider: str, model: str, actor: User) -> None:
     if not provider or not (model or "").strip():
         raise ValueError("provedor e modelo são obrigatórios")
     with session_scope() as s:
         system = s.get(System, system_id)
         assert system is not None
-        if actor is not None and not can_manage_system(actor, system):
-            raise NotPermitted("somente o dono ou um admin podem alterar o provedor do sistema")
+        if not configures_system(actor, system):
+            raise NotPermitted("somente um administrador pode alterar o provedor do sistema")
         system.provider = provider
         system.model = model.strip()
     audit.record(
-        actor_id=actor.id if actor else None, actor_email=actor.email if actor else None,
+        actor_id=actor.id, actor_email=actor.email,
         action="system.provider", resource_type="system",
         resource_id=system_id, system_id=system_id, details={"provider": provider, "model": model.strip()},
     )
-    if actor is not None:
-        _reprovision_async(system_id)
+    _reprovision_async(system_id)
 
 
 def _reprovision_async(system_id: str) -> None:
@@ -333,15 +337,15 @@ def _reprovision_async(system_id: str) -> None:
 def revoke_inference_access(system_id: str, actor: User) -> str:
     """Revoga o token opaco de inferência do sistema (incrementa a versão).
 
-    Apenas dono ou admin. A recriação do container aplica o novo token
+    Apenas admin. A recriação do container aplica o novo token
     (a env de credencial é fixada na criação).
     """
     with session_scope() as s:
         system = s.get(System, system_id)
         if system is None:
             raise ValueError(f"sistema {system_id} não encontrado")
-        if not can_manage_system(actor, system):
-            raise NotPermitted("somente o dono ou um admin podem revogar o acesso de inferência")
+        if not configures_system(actor, system):
+            raise NotPermitted("somente um administrador pode revogar o acesso de inferência")
     new_version, token = inference_token.rotate(system_id)
     audit.record(
         actor_id=actor.id, actor_email=actor.email, action="system.revoke_inference",

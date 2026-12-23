@@ -4,7 +4,7 @@
   cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo, exceto `gateway_routes`, que
   só o provisionamento do sidecar chama.
 - Autorização por sistema (spec external-secret-access): o admin autoriza com um limite de
-  chamadas por minuto; o dono ativa com um alias, que vira `EXTERNAL_API_<ALIAS>` na app.
+  chamadas por minuto e um alias, que vira `EXTERNAL_API_<ALIAS>` na app; o dono liga e desliga.
 - Ativação só em sistema que isola o agente do gateway (D3) e num driver que oferece o gateway (D13).
 - Registro das chamadas (D9) e contexto para o agente (D12).
 """
@@ -16,12 +16,15 @@ import logging
 import re
 import threading
 import time
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select
 
+from ..auth import current_identity
 from ..config import get_settings
 from ..db import session_scope
 from ..models import (
@@ -34,7 +37,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..rbac import can_manage_system
+from ..rbac import manages_system
 from ..security import decrypt_secret, encrypt_secret
 from . import audit
 from .systems import NotPermitted
@@ -195,8 +198,15 @@ def _require_admin(actor: User | None) -> None:
         raise NotPermitted("operação restrita a administradores")
 
 
+def _require_granter(actor: User | None) -> None:
+    """Autorizar mexe no que um sistema alcança: sem saber quem pede, é recusado."""
+    current = current_identity(actor)
+    if current is None or not current.is_admin:
+        raise NotPermitted("operação restrita a administradores")
+
+
 def _require_system_manager(actor: User | None, system: System) -> None:
-    if actor is not None and not can_manage_system(actor, system):
+    if not manages_system(actor, system):
         raise NotPermitted("permissão insuficiente para gerenciar as APIs externas deste sistema")
 
 
@@ -220,7 +230,8 @@ def _notice(s, system_id: str, kind: str, secret_name: str, alias: str | None, d
 
 # --- catálogo (admin) --------------------------------------------------------------------------
 
-def _admin_view(secret: ExternalSecret, grants: list[tuple[ExternalSecretGrant, System]]) -> dict:
+def _admin_view(secret: ExternalSecret, grants: list[tuple[ExternalSecretGrant, System]],
+                repeated: set[str]) -> dict:
     return {
         "id": secret.id,
         "name": secret.name,
@@ -231,7 +242,7 @@ def _admin_view(secret: ExternalSecret, grants: list[tuple[ExternalSecretGrant, 
         "value_updated_at": secret.value_updated_at.isoformat(),
         "grants": [
             {"grant_id": g.id, "system_id": sys_.id, "slug": sys_.slug, "system_name": sys_.name,
-             "max_rpm": g.max_rpm, "active": g.active, "alias": g.alias}
+             "max_rpm": g.max_rpm, "active": g.active, "alias": g.alias, "repeated_alias": g.id in repeated}
             for g, sys_ in grants
         ],
     }
@@ -249,7 +260,9 @@ def list_secrets(actor: User | None = None) -> list[dict]:
         by_secret: dict[str, list] = {}
         for g, sys_ in rows:
             by_secret.setdefault(g.secret_id, []).append((g, sys_))
-        return [_admin_view(sec, by_secret.get(sec.id, [])) for sec in secrets]
+        counts = Counter((g.system_id, g.alias_key) for g, _ in rows)
+        repeated = {g.id for g, _ in rows if g.alias_key and counts[(g.system_id, g.alias_key)] > 1}
+        return [_admin_view(sec, by_secret.get(sec.id, []), repeated) for sec in secrets]
 
 
 def create_secret(
@@ -368,8 +381,49 @@ def _check_limit(max_rpm: int) -> int:
     return value
 
 
-def grant_secret(secret_id: str, system_id: str, max_rpm: int, actor: User | None = None) -> dict:
-    _require_admin(actor)
+def suggest_alias(name: str) -> str:
+    """Alias sugerido pelo nome no catálogo, no formato aceito (`Open AI` -> `open-ai`)."""
+    ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9_-]+", "-", ascii_name.lower()).strip("-_")[:120] or "api"
+
+
+def _alias_in_use(s, system_id: str, key: str, *, exclude: str | None = None, only_active: bool = False) -> bool:
+    q = select(ExternalSecretGrant.id).where(
+        ExternalSecretGrant.system_id == system_id, ExternalSecretGrant.alias_key == key,
+    )
+    if exclude is not None:
+        q = q.where(ExternalSecretGrant.id != exclude)
+    if only_active:
+        q = q.where(ExternalSecretGrant.active.is_(True))
+    return s.execute(q.limit(1)).first() is not None
+
+
+def _free_alias(s, system_id: str, alias: str, exclude: str | None = None) -> str:
+    """Alias validado e livre no sistema; levanta `InvalidAlias` ou `AliasTaken`."""
+    clean = (alias or "").strip()
+    if not _ALIAS_RE.match(clean):
+        raise InvalidAlias("o alias aceita só letras, dígitos, hífen e sublinhado (até 120)")
+    if _alias_in_use(s, system_id, env_key(clean), exclude=exclude):
+        raise AliasTaken(f"outra API deste sistema já usa o alias '{clean}' (ou gera a mesma variável)")
+    return clean
+
+
+def suggest_alias_for(secret_id: str, system_id: str) -> str:
+    """Alias sugerido ao autorizar o segredo para o sistema, com sufixo se já estiver em uso."""
+    with session_scope() as s:
+        secret = s.get(ExternalSecret, secret_id)
+        if secret is None:
+            raise SecretNotFound("segredo não encontrado")
+        base = alias = suggest_alias(secret.name)
+        n = 2
+        while _alias_in_use(s, system_id, env_key(alias)):
+            alias = f"{base[:115]}-{n}"
+            n += 1
+        return alias
+
+
+def grant_secret(secret_id: str, system_id: str, max_rpm: int, alias: str, actor: User | None = None) -> dict:
+    _require_granter(actor)
     limit = _check_limit(max_rpm)
     with session_scope() as s:
         secret = s.get(ExternalSecret, secret_id)
@@ -383,19 +437,40 @@ def grant_secret(secret_id: str, system_id: str, max_rpm: int, actor: User | Non
         ).first()
         if exists:
             raise GrantExists(f"o segredo já está autorizado para o sistema {system.slug}")
+        clean = _free_alias(s, system_id, alias)
         grant = ExternalSecretGrant(
-            secret_id=secret_id, system_id=system_id, max_rpm=limit, active=False,
-            granted_by_email=actor.email if actor else None,
+            secret_id=secret_id, system_id=system_id, max_rpm=limit, active=False, alias=clean,
+            alias_key=env_key(clean), granted_by_email=actor.email,
         )
         s.add(grant)
         s.flush()
         grant_id, name = grant.id, secret.name
-    _audit(actor, "external_secret.grant", secret_id, {"nome": name, "limite": limit}, system_id=system_id)
-    return {"grant_id": grant_id}
+    _audit(actor, "external_secret.grant", secret_id, {"nome": name, "alias": clean, "limite": limit},
+           system_id=system_id)
+    return {"grant_id": grant_id, "alias": clean}
+
+
+def set_alias(grant_id: str, alias: str, actor: User | None = None) -> str:
+    """Muda o alias de uma autorização desligada: ligada, a app já usa a variável com esse nome."""
+    _require_granter(actor)
+    with session_scope() as s:
+        grant = s.get(ExternalSecretGrant, grant_id)
+        if grant is None:
+            raise SecretNotFound("autorização não encontrada")
+        if grant.active:
+            raise InvalidAlias("o alias não muda enquanto a API estiver ligada no sistema")
+        clean, old = _free_alias(s, grant.system_id, alias, exclude=grant_id), grant.alias
+        if clean == old:
+            return clean
+        grant.alias, grant.alias_key = clean, env_key(clean)
+        system_id, secret_id = grant.system_id, grant.secret_id
+        name = s.get(ExternalSecret, secret_id).name
+    _audit(actor, "external_secret.alias", secret_id, {"nome": name, "de": old, "para": clean}, system_id=system_id)
+    return clean
 
 
 def revoke_grant(grant_id: str, actor: User | None = None) -> None:
-    _require_admin(actor)
+    _require_granter(actor)
     with session_scope() as s:
         grant = s.get(ExternalSecretGrant, grant_id)
         if grant is None:
@@ -414,7 +489,7 @@ def revoke_grant(grant_id: str, actor: User | None = None) -> None:
 
 
 def set_limit(grant_id: str, max_rpm: int, actor: User | None = None) -> None:
-    _require_admin(actor)
+    _require_granter(actor)
     limit = _check_limit(max_rpm)
     with session_scope() as s:
         grant = s.get(ExternalSecretGrant, grant_id)
@@ -455,30 +530,22 @@ def _load_grant(s, system: System, grant_id: str) -> tuple[ExternalSecretGrant, 
     return grant, s.get(ExternalSecret, grant.secret_id)
 
 
-def activate(system: System, grant_id: str, alias: str, actor: User | None = None) -> dict:
+def activate(system: System, grant_id: str, actor: User | None = None) -> dict:
+    """Liga a API com o alias da autorização."""
     _require_system_manager(actor, system)
-    clean = (alias or "").strip()
-    if not _ALIAS_RE.match(clean):
-        raise InvalidAlias("o alias aceita só letras, dígitos, hífen e sublinhado (até 120)")
-    key = env_key(clean)
     _check_eligible(system)
     with session_scope() as s:
         grant, secret = _load_grant(s, system, grant_id)
+        alias, key = grant.alias, grant.alias_key
         if grant.active:
-            raise InvalidAlias("a API já está ativa; o alias não muda enquanto ela estiver ativa")
-        clash = s.execute(
-            select(ExternalSecretGrant.id).where(
-                ExternalSecretGrant.system_id == system.id, ExternalSecretGrant.active.is_(True),
-                ExternalSecretGrant.alias_key == key, ExternalSecretGrant.id != grant_id,
-            )
-        ).first()
-        if clash:
-            raise AliasTaken(f"outra API ativa já usa o alias '{clean}' (ou gera a mesma variável)")
-        grant.alias, grant.alias_key, grant.active = clean, key, True
+            return {"alias": alias, "env": env_name(key)}
+        if _alias_in_use(s, system.id, key, exclude=grant_id, only_active=True):
+            raise AliasTaken(f"outra API ligada nesta app já usa o alias '{alias}'; fale com um administrador")
+        grant.active = True
         secret_id, name = secret.id, secret.name
-    _audit(actor, "external_secret.activate", secret_id, {"nome": name, "alias": clean}, system_id=system.id)
+    _audit(actor, "external_secret.activate", secret_id, {"nome": name, "alias": alias}, system_id=system.id)
     _refresh_systems([system.id])
-    return {"alias": clean, "env": env_name(key)}
+    return {"alias": alias, "env": env_name(key)}
 
 
 def deactivate(system: System, grant_id: str, actor: User | None = None) -> None:
@@ -489,7 +556,6 @@ def deactivate(system: System, grant_id: str, actor: User | None = None) -> None
             return
         alias = grant.alias
         grant.active = False
-        grant.alias = grant.alias_key = None
         secret_id, name = secret.id, secret.name
     _audit(actor, "external_secret.deactivate", secret_id, {"nome": name, "alias": alias}, system_id=system.id)
     _refresh_systems([system.id])
@@ -508,7 +574,7 @@ def list_system_secrets(system_id: str) -> list[dict]:
             {
                 "grant_id": g.id, "name": sec.name, "description": sec.description or "",
                 "base_url": sec.base_url, "max_rpm": g.max_rpm, "active": g.active, "alias": g.alias,
-                "env": env_name(g.alias_key) if g.active and g.alias_key else None,
+                "env": env_name(g.alias_key) if g.alias_key else None,
             }
             for g, sec in rows
         ]

@@ -1,15 +1,15 @@
-"""E2E browser: menu de Administração com barra lateral e auditoria em formato de log
-(changes menu-de-administracao-no-topo e auditoria-em-formato-de-log).
+"""E2E browser: engrenagem, barra lateral de administração e auditoria em formato de log
+(changes permissoes-e-conversa-em-foco, D8, e auditoria-em-formato-de-log).
 
 Stack fake. O log é exercitado com 300 registros inseridos direto no banco do stack E2E (a
 limpeza da suíte apaga a auditoria dos sistemas de teste)."""
 
 import os
 import subprocess
-import time
 import uuid
 
 import pytest
+from catalog_flow import archive_app, open_side_page, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -19,6 +19,8 @@ PG_CONTAINER = os.environ.get("APPAIFORGE_E2E_PG_CONTAINER", "appaiforge-e2e-pos
 
 ADMIN_PAGES = ["Usuários", "Grupos", "Provedores de LLM", "Segredos externos", "Auditoria de gestão", "Guidelines", "Marca"]
 
+ADMIN_IDS = ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
+
 
 @pytest.fixture()
 def suffix() -> str:
@@ -27,89 +29,137 @@ def suffix() -> str:
 
 def _login(page) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(ADMIN_EMAIL)
     page.locator('[data-testid=login-password]').fill(ADMIN_PASSWORD)
     page.get_by_role("button", name="Entrar").click()
     page.locator('[data-testid=user-menu]').wait_for(timeout=30_000)
 
 
-def _open_admin_menu(page) -> None:
-    page.get_by_role("button", name="Abrir menu de páginas").click()
-    page.locator('[data-testid=nav-admin-users]').wait_for(timeout=10_000)
-
-
-def _active_tab(page) -> str:
-    return page.evaluate("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label')")
-
-
-def test_menu_de_administracao_leva_a_cada_pagina_e_a_bancos_de_dados(page):
+def test_engrenagem_leva_a_cada_pagina_dos_dois_grupos(page):
     _login(page)
     page.goto("/")
-
-    # o rótulo continua levando à Administração, na página Usuários
-    page.get_by_role("button", name="Administração").click()
-    page.wait_for_url("**/admin", timeout=15_000)
-    page.get_by_role("tab", name="Usuários").wait_for(timeout=15_000)
-    assert _active_tab(page) == "Usuários"
-
-    # a seta abre o menu com as 6 páginas e Bancos de dados; "Bancos de dados" deixou de ser botão solto
-    page.goto("/")
-    assert page.locator('[data-testid=nav-databases]').count() == 0
-    _open_admin_menu(page)
-    ids = ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
-    for page_id, label in zip(ids, ADMIN_PAGES):
+    page.locator('[data-testid=nav-gear]').click()
+    for page_id, label in zip(ADMIN_IDS, ADMIN_PAGES):
         assert page.locator(f'[data-testid=nav-admin-{page_id}]').inner_text().strip().endswith(label)
-    assert page.locator('[data-testid=nav-databases]').inner_text().strip().endswith("Bancos de dados")
-
-    # ir direto a uma página da Administração
+    for page_id, label in (("catalog", "Catálogo"), ("degraded", "Conexões degradadas")):
+        assert page.locator(f'[data-testid=nav-databases-{page_id}]').inner_text().strip().endswith(label)
     page.locator('[data-testid=nav-admin-audit]').click()
     page.wait_for_url("**/admin?tab=audit", timeout=15_000)
-    page.wait_for_function("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label') === 'Auditoria de gestão'")
+    page.locator('[data-testid=side-admin-audit][aria-current=page]').wait_for(timeout=15_000)
 
-    # ir a Bancos de dados pelo menu
-    _open_admin_menu(page)
-    page.locator('[data-testid=nav-databases]').click()
-    page.wait_for_url("**/databases", timeout=15_000)
+    page.locator('[data-testid=nav-gear]').click()
+    page.locator('[data-testid=nav-databases-catalog]').click()
+    page.wait_for_url("**/databases?tab=catalog", timeout=15_000)
     page.locator('[data-testid=new-catalog-connection]').wait_for(timeout=30_000)
 
 
-def test_administracao_em_barra_lateral_recolhe_e_guarda_a_pagina_na_url(page):
+def test_engrenagem_funciona_so_com_o_teclado(page):
+    _login(page)
+    page.goto("/")
+    gear = page.locator('[data-testid=nav-gear]')
+    gear.focus()
+    page.keyboard.press("Enter")
+    page.locator('[data-testid=nav-admin-users]').wait_for(timeout=10_000)
+    page.wait_for_function("document.activeElement.closest('.q-menu') !== null")
+    assert gear.get_attribute("aria-expanded") == "true"
+    first = page.evaluate("document.querySelector('.af-gear-menu .q-item').dataset.testid")
+    page.keyboard.press("ArrowDown")
+    assert page.evaluate("document.activeElement.dataset.testid") == first
+    page.keyboard.press("End")
+    assert page.evaluate("document.activeElement.dataset.testid") == "nav-databases-degraded"
+    page.keyboard.press("ArrowUp")
+    assert page.evaluate("document.activeElement.dataset.testid") == "nav-databases-catalog"
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/databases?tab=catalog", timeout=15_000)
+
+
+def test_barra_lateral_com_os_dois_grupos_em_acordeao(page):
+    _login(page)
+    page.goto("/admin")
+    admin, databases = page.locator('[data-testid=side-admin]'), page.locator('[data-testid=side-databases]')
+    admin.wait_for(timeout=30_000)
+    users, catalog = page.locator('[data-testid=side-admin-users]'), page.locator('[data-testid=side-databases-catalog]')
+    assert users.is_visible() and not catalog.is_visible()
+    assert admin.get_attribute("aria-expanded") == "true" and databases.get_attribute("aria-expanded") == "false"
+
+    # abrir um fecha o outro, sem trocar de página
+    databases.click()
+    catalog.wait_for(timeout=10_000)
+    users.wait_for(state="hidden", timeout=10_000)
+    assert "/admin" in page.url
+
+    # recolher o aberto deixa só os dois títulos
+    databases.click()
+    catalog.wait_for(state="hidden", timeout=10_000)
+    assert admin.is_visible() and databases.is_visible() and not users.is_visible()
+
+    # página do outro grupo navega, e lá o grupo dela começa aberto
+    databases.focus()
+    page.keyboard.press("Enter")
+    catalog.wait_for(timeout=10_000)
+    page.locator('[data-testid=side-databases-degraded]').click()
+    page.wait_for_url("**/databases?tab=degraded", timeout=15_000)
+    page.locator('[data-testid=side-databases-degraded][aria-current=page]').wait_for(timeout=15_000)
+    assert page.locator('[data-testid=side-databases]').get_attribute("aria-expanded") == "true"
+
+
+def test_administracao_recolhe_e_guarda_a_pagina_na_url(page):
     _login(page)
     try:
         page.goto("/admin")
         sidebar = page.locator("aside.q-drawer")
         sidebar.wait_for(timeout=30_000)
-        for label in ADMIN_PAGES:
-            page.get_by_role("tab", name=label).wait_for()
+        page.locator('[data-testid=side-admin-users]').wait_for()
         assert sidebar.bounding_box()["width"] > 200
 
         # trocar de página atualiza o endereço e recarregar mantém
-        page.get_by_role("tab", name="Grupos").click()
+        open_side_page(page, "admin", "groups")
         page.wait_for_function("location.search.includes('tab=groups')")
         page.reload()
-        page.wait_for_function("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label') === 'Grupos'")
+        page.locator('[data-testid=side-admin-groups][aria-current=page]').wait_for(timeout=30_000)
 
-        # recolher; o estado é lembrado e vale também na tela do sistema (chave única)
+        # recolhida: só ícones, das páginas dos dois grupos; o estado é lembrado
         page.locator('[data-testid=sidebar-toggle]').click()
         page.wait_for_function("document.querySelector('aside.q-drawer').getBoundingClientRect().width < 100")
         page.reload()
         page.wait_for_function("document.querySelector('aside.q-drawer.q-drawer--mini')")
         assert page.evaluate("localStorage.getItem('af-sidebar-mini')") == "1"
+        assert page.locator('[data-testid=side-admin-users]').is_visible()
+        assert page.locator('[data-testid=side-databases-catalog]').is_visible()
+        assert not page.locator('[data-testid=side-admin]').is_visible()
 
-        # página desconhecida cai em Usuários
+        # página desconhecida cai na primeira do grupo
         page.goto("/admin?tab=naoexiste")
-        page.wait_for_function("document.querySelector('.af-sidebar-tabs .q-tab--active')?.getAttribute('aria-label') === 'Usuários'")
+        page.locator('[data-testid=side-admin-users][aria-current=page]').wait_for(timeout=30_000)
     finally:
         page.evaluate("localStorage.removeItem('af-sidebar-mini')")
 
 
+def test_barra_lateral_em_tela_estreita_abre_e_fecha_ao_escolher(page):
+    _login(page)
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto("/admin")
+    page.wait_for_timeout(2_000)  # o Quasar mede a largura e assenta o drawer
+    item = page.locator('[data-testid=side-admin-groups]')
+    in_view = "e => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right > 0 }"
+    assert not item.evaluate(in_view)
+    page.locator('[data-testid=sidebar-toggle]').click()
+    page.wait_for_function(in_view, arg=item.element_handle())
+    item.click()
+    page.locator(".af-page-title:visible", has_text="Grupos").wait_for(timeout=10_000)
+    page.wait_for_function("e => e.getBoundingClientRect().right <= 0", arg=item.element_handle())
+
+
 def _create_system(page, name: str, slug: str) -> str:
     page.goto("/systems/new")
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill(name)
     page.locator('[data-testid=system-slug]').fill(slug)
     page.locator('[data-testid=create-system]').click()
     page.wait_for_url("**/systems/*", timeout=30_000)
-    page.get_by_role("tab", name="Chat").wait_for(timeout=60_000)
+    wait_app_screen(page)
     return page.url.split("/systems/")[1].split("?")[0]
 
 
@@ -157,20 +207,18 @@ def test_auditoria_em_log_rola_filtra_por_busca_e_nao_perde_a_posicao(page, suff
         search.fill("")
         page.wait_for_function("document.querySelectorAll('[data-testid=management-log] .af-log-row').length >= 300")
     finally:
-        page.goto(f"/systems/{system_id}?tab=cfg")
-        page.get_by_role("button", name="Arquivar sistema").click()
-        page.wait_for_url("**/", timeout=30_000)
+        archive_app(page, system_id)
 
 
 def test_cada_pagina_da_administracao_tem_cabecalho_com_titulo_e_subtitulo(page):
     """change menu-de-administracao-no-topo, task 2.3: título = rótulo da barra lateral + subtítulo."""
     _login(page)
     page.goto("/admin")
-    page.get_by_role("tab", name="Usuários").wait_for(timeout=30_000)
-    for label in ADMIN_PAGES:
-        page.get_by_role("tab", name=label).click()
+    for page_id, label in zip(ADMIN_IDS, ADMIN_PAGES):
+        open_side_page(page, "admin", page_id)
         header = page.locator(".af-page-header:visible")
-        header.wait_for(timeout=10_000)
+        page.locator(".af-page-title:visible", has_text=label).wait_for(timeout=10_000)
+        page.wait_for_function("document.querySelectorAll('.af-page-header').length === 1")
         assert header.locator(".af-page-title").inner_text() == label
         assert len(header.locator(".af-page-subtitle").inner_text()) > 20
         assert page.get_by_role("heading", name=label, level=2).count() >= 1

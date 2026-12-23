@@ -1,7 +1,6 @@
 """Controles por sistema do proxy HTTP(S) de saída (change
 `agent-https-forward-proxy`, D6/D7/D8): internet habilitada, modo restrito e
-a lista de domínios do modo restrito. RBAC igual à aba Conexões — chamador
-decide quem pode chamar, este módulo só aplica a regra de rede."""
+a lista de domínios do modo restrito. Toda escrita é só de admin (ADR 0038)."""
 
 from __future__ import annotations
 
@@ -11,8 +10,9 @@ from sqlalchemy import select
 
 from .. import telemetry
 from ..db import session_scope
-from ..models import AllowedDomain, System
+from ..models import AllowedDomain, System, User
 from ..provisioning import PACKAGE_REGISTRY_HOSTS, default_https_allowlist
+from ..rbac import require_configurator
 
 _log = telemetry.get_logger()
 
@@ -48,6 +48,13 @@ def _get_system(s, system_id: str) -> System:
     return system
 
 
+def _authorize(system_id: str, actor: User) -> None:
+    with session_scope() as s:
+        system = _get_system(s, system_id)
+        s.expunge(system)
+    require_configurator(actor, system)
+
+
 def list_allowed_domains(system_id: str) -> list[dict]:
     with session_scope() as s:
         rows = s.execute(
@@ -56,9 +63,10 @@ def list_allowed_domains(system_id: str) -> list[dict]:
         return [{"id": r.id, "domain": r.domain, "author_id": r.author_id, "created_at": r.created_at.isoformat()} for r in rows]
 
 
-def add_allowed_domain(system_id: str, domain: str, author_id: str | None = None) -> dict | None:
+def add_allowed_domain(system_id: str, domain: str, actor: User) -> dict | None:
     """Cadastra um domínio; devolve `None` (idempotente) se já existir —
     mesma postura de "sem duplicar" da pré-população (task 4.2)."""
+    _authorize(system_id, actor)
     domain = domain.strip().lower()
     if not domain:
         return None
@@ -68,20 +76,21 @@ def add_allowed_domain(system_id: str, domain: str, author_id: str | None = None
         ).scalar_one_or_none()
         if exists is not None:
             return None
-        row = AllowedDomain(system_id=system_id, domain=domain, author_id=author_id)
+        row = AllowedDomain(system_id=system_id, domain=domain, author_id=actor.id)
         s.add(row)
         s.flush()
         result = {"id": row.id, "domain": row.domain}
         s.expunge(row)
     _log.info(
         "domínio liberado adicionado",
-        extra={"system_id": system_id, "author_id": author_id, "domain": domain},
+        extra={"system_id": system_id, "author_id": actor.id, "domain": domain},
     )
     _refresh_sidecar_async(system_id)
     return result
 
 
-def remove_allowed_domain(system_id: str, domain_id: str, author_id: str | None = None) -> bool:
+def remove_allowed_domain(system_id: str, domain_id: str, actor: User) -> bool:
+    _authorize(system_id, actor)
     with session_scope() as s:
         row = s.get(AllowedDomain, domain_id)
         if row is None or row.system_id != system_id:
@@ -90,7 +99,7 @@ def remove_allowed_domain(system_id: str, domain_id: str, author_id: str | None 
         s.delete(row)
     _log.info(
         "domínio liberado removido",
-        extra={"system_id": system_id, "author_id": author_id, "domain": domain},
+        extra={"system_id": system_id, "author_id": actor.id, "domain": domain},
     )
     _refresh_sidecar_async(system_id)
     return True
@@ -143,13 +152,14 @@ def _refresh_sidecar_async(system_id: str) -> None:
     threading.Thread(target=work, daemon=True, name=f"refresh-httpsproxy-{system_id}").start()
 
 
-def set_internet_enabled(system_id: str, enabled: bool, author_id: str | None = None) -> None:
+def set_internet_enabled(system_id: str, enabled: bool, actor: User) -> None:
+    _authorize(system_id, actor)
     with session_scope() as s:
         system = _get_system(s, system_id)
         system.internet_enabled = enabled
     _log.info(
         "acesso à internet alterado",
-        extra={"system_id": system_id, "author_id": author_id, "enabled": enabled},
+        extra={"system_id": system_id, "author_id": actor.id, "enabled": enabled},
     )
     _refresh_sidecar_async(system_id)
     # o gateway de saída também respeita o toggle (change gateway-de-segredos-externos, D5)
@@ -159,15 +169,16 @@ def set_internet_enabled(system_id: str, enabled: bool, author_id: str | None = 
         refresh_gateways([system_id])
 
 
-def set_restricted_network(system_id: str, restricted: bool, author_id: str | None = None) -> None:
+def set_restricted_network(system_id: str, restricted: bool, actor: User) -> None:
     """Ligar o modo restrito pré-popula a lista na primeira vez (task 4.2) —
     desligar não mexe na lista, ela só fica sem efeito enquanto desligada."""
+    _authorize(system_id, actor)
     with session_scope() as s:
         system = _get_system(s, system_id)
         system.restricted_network = restricted
     _log.info(
         "modo restrito de rede alterado",
-        extra={"system_id": system_id, "author_id": author_id, "restricted": restricted},
+        extra={"system_id": system_id, "author_id": actor.id, "restricted": restricted},
     )
     if restricted:
         seed_default_domains_if_empty(system_id)

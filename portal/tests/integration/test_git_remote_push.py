@@ -4,6 +4,7 @@ contra o servidor git por SSH da fixture."""
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -33,9 +34,9 @@ def ready(docker_env, clean_db, git_ssh_server, monkeypatch):
     system = create_system(owner, "Push", f"push-{os.urandom(3).hex()}")
     _write(system, "app/main.py", "print('v1')\n")
     checkpoints.record_checkpoint(system, None, "v1", owner)
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     git_ssh_server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
     return system, owner
 
 
@@ -43,7 +44,7 @@ def test_ativar_com_remoto_vazio_cria_a_branch_de_trabalho(ready, git_ssh_server
     from appaiforge import checkpoints, git_sync
 
     system, owner = ready
-    view = git_sync.activate(system, owner)
+    view = git_sync.activate(system, admin_user())
     assert view["enabled"] and view["state"] == "synced"
     local = checkpoints._git(system, "rev-parse", "HEAD")
     assert git_ssh_server.git("rev-parse", "refs/heads/homolog") == local
@@ -54,26 +55,26 @@ def test_checkpoint_chega_ao_remoto_com_o_editor_como_autor(ready, git_ssh_serve
     from appaiforge import checkpoints, git_sync
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     _write(system, "app/main.py", "print('v2')\n")
     cp = checkpoints.record_checkpoint(system, None, "v2 pelo chat", owner)
-    result = git_sync.push_now(system, owner)
+    result = git_sync.push_now(system, admin_user())
     assert result["sent"] == cp.git_sha
     assert git_ssh_server.git("log", "-1", "--format=%ae|%s", "homolog") == f"{owner.email}|v2 pelo chat"
-    assert git_sync.push_now(system, owner)["sent"] is None, "nada novo, nada enviado"
+    assert git_sync.push_now(system, admin_user())["sent"] is None, "nada novo, nada enviado"
 
 
 def test_restauracao_tambem_e_enviada_e_nada_e_reescrito(ready, git_ssh_server):
     from appaiforge import checkpoints, git_sync
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     v1 = checkpoints._git(system, "rev-parse", "HEAD")
     _write(system, "app/main.py", "print('v2')\n")
     v2 = checkpoints.record_checkpoint(system, None, "v2", owner).git_sha
-    git_sync.push_now(system, owner)
+    git_sync.push_now(system, admin_user())
     restored = checkpoints.rollback(system, v1, owner)
-    git_sync.push_now(system, owner)
+    git_sync.push_now(system, admin_user())
     assert git_ssh_server.git("rev-parse", "homolog") == restored.git_sha
     git_ssh_server.git("merge-base", "--is-ancestor", v2, "homolog")  # v2 continua no histórico
 
@@ -83,11 +84,11 @@ def test_remoto_com_commits_novos_nao_e_sobrescrito(ready, git_ssh_server):
     from appaiforge.services import git_remote
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     human = git_ssh_server.commit_as_human("homolog", {"humano.txt": "merge humano\n"}, "merge humano")
     _write(system, "app/main.py", "print('v2')\n")
     checkpoints.record_checkpoint(system, None, "v2", owner)
-    result = git_sync.push_now(system, owner)
+    result = git_sync.push_now(system, admin_user())
     assert result["kind"] == "needs_sync"
     assert git_ssh_server.git("rev-parse", "homolog") == human, "o remoto não foi reescrito"
     view = git_remote.get_view(system)
@@ -102,7 +103,7 @@ def test_vinculo_recusado_com_historico_sem_relacao(ready, git_ssh_server):
     git_ssh_server.init_repo(with_branches=("main", "homolog"))  # histórico próprio do remoto
     before = git_ssh_server.git("rev-parse", "homolog")
     with pytest.raises(git_sync.UnrelatedHistory):
-        git_sync.activate(system, owner)
+        git_sync.activate(system, admin_user())
     assert git_remote.get_view(system)["enabled"] is False
     assert git_ssh_server.git("rev-parse", "homolog") == before
 
@@ -112,17 +113,17 @@ def test_remoto_fora_do_ar_deixa_envio_pendente(ready, git_ssh_server):
     from appaiforge.services import git_remote
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     _write(system, "app/main.py", "print('v2')\n")
     checkpoints.record_checkpoint(system, None, "v2", owner)
     git_ssh_server.stop()
     try:
-        result = git_sync.push_now(system, owner)
+        result = git_sync.push_now(system, admin_user())
     finally:
         git_ssh_server.start()
     assert result["kind"] == "unreachable"
     assert git_remote.get_view(system)["state"] == "pending"
-    assert git_sync.push_now(system, owner)["sent"] is not None, "reenvio quando o remoto volta"
+    assert git_sync.push_now(system, admin_user())["sent"] is not None, "reenvio quando o remoto volta"
     assert git_remote.get_view(system)["state"] == "synced"
 
 
@@ -165,7 +166,7 @@ def test_execucao_do_agente_envia_e_falha_de_remoto_nao_derruba_a_execucao(ready
     from appaiforge.services import git_remote
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     queue = AgentQueue(FakeHarness(str(docker_env / "workspaces"), step_delay=0))
 
     assert _run_and_wait(queue, system, owner, "crie o painel de clientes") == "succeeded"
@@ -194,10 +195,10 @@ def test_depois_de_enviar_a_promocao_nao_ve_pendencia(ready, git_ssh_server):
     from appaiforge import checkpoints, git_sync
 
     system, owner = ready
-    git_sync.activate(system, owner)
+    git_sync.activate(system, admin_user())
     _write(system, "app/main.py", "print('v2')\n")
     checkpoints.record_checkpoint(system, None, "v2", owner)
-    git_sync.push_now(system, owner)
+    git_sync.push_now(system, admin_user())
     assert git_sync.unsent_checkpoints(system) == []
     result = git_sync.request_promotion(system, owner)
     assert result["fallback"] and "/-/merge_requests/new?" in result["url"]

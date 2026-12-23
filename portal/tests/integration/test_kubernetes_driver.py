@@ -6,6 +6,7 @@ pra ele (ou ter `kind-appaiforge-dev` disponível no kubeconfig)."""
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -663,7 +664,7 @@ def test_exclusao_definitiva_remove_a_pvc_do_workspace(system):
     pvc_name = _workspace_pvc_name(system.slug)
     _k8s_api().read_namespaced_persistent_volume_claim(pvc_name, "appaiforge-test")  # existe antes
 
-    delete_system(system)
+    delete_system(system, admin_user())
 
     with pytest.raises(ApiException) as exc_info:
         _k8s_api().read_namespaced_persistent_volume_claim(pvc_name, "appaiforge-test")
@@ -680,7 +681,7 @@ def test_arquivamento_preserva_a_pvc_do_workspace(system):
     provision_system(system)
     pvc_name = _workspace_pvc_name(system.slug)
 
-    archive_system(system)
+    archive_system(system, admin_user())
 
     pvc = _k8s_api().read_namespaced_persistent_volume_claim(pvc_name, "appaiforge-test")
     assert pvc is not None
@@ -710,7 +711,7 @@ def test_checkpoint_via_exec_commita_e_sobrevive_a_recriacao(system):
     )
     assert write.returncode == 0, f"stdout={write.stdout!r} stderr={write.stderr!r}"
 
-    cp = record_checkpoint(system, None, "primeiro checkpoint via exec")
+    cp = record_checkpoint(system, None, "primeiro checkpoint via exec", admin_user())
     assert cp is not None
     assert cp.git_sha
 
@@ -832,7 +833,7 @@ def test_pod_sem_container_git_recusa_e_reconciliacao_recria(system, monkeypatch
     _exec_agent(system, "echo x > /workspace/app.txt")
 
     with pytest.raises(GitError, match="não tem o container 'git'"):
-        checkpoints.record_checkpoint(system, None, "pod antigo")
+        checkpoints.record_checkpoint(system, None, "pod antigo", admin_user())
     assert _exec_agent(system, "test -e /workspace/.git && echo sim || echo nao") == "nao", \
         "nenhuma operação git pode ter caído no container agent"
 
@@ -840,7 +841,7 @@ def test_pod_sem_container_git_recusa_e_reconciliacao_recria(system, monkeypatch
     reconcile()
     pod = _k8s_api().read_namespaced_pod(pod_name, "appaiforge-test")
     assert "git" in {c.name for c in pod.spec.containers}
-    assert checkpoints.record_checkpoint(system, None, "depois da reconciliação") is not None
+    assert checkpoints.record_checkpoint(system, None, "depois da reconciliação", admin_user()) is not None
 
 
 def test_exclusao_definitiva_remove_a_pvc_do_repositorio(system):
@@ -852,7 +853,7 @@ def test_exclusao_definitiva_remove_a_pvc_do_repositorio(system):
     provision_system(system)
     pvc_name = _gitdir_pvc_name(system.slug)
     _k8s_api().read_namespaced_persistent_volume_claim(pvc_name, "appaiforge-test")
-    delete_system(system)
+    delete_system(system, admin_user())
     with pytest.raises(ApiException) as exc_info:
         _k8s_api().read_namespaced_persistent_volume_claim(pvc_name, "appaiforge-test")
     assert exc_info.value.status == 404
@@ -863,7 +864,7 @@ def test_arquivamento_preserva_a_pvc_do_repositorio(system):
     from appaiforge.provisioning import archive_system, provision_system
 
     provision_system(system)
-    archive_system(system)
+    archive_system(system, admin_user())
     assert _k8s_api().read_namespaced_persistent_volume_claim(_gitdir_pvc_name(system.slug), "appaiforge-test")
 
 

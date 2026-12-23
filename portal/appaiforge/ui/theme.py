@@ -204,33 +204,71 @@ body, .nicegui-content, .q-layout, .q-page-container, .q-page {
   overflow: hidden; overflow-wrap: anywhere;
 }
 .af-sys-body { padding: 0.75rem 1rem 1rem; gap: 0.5rem; }
-/* Barra lateral do sistema (change sidebar-lateral-do-sistema, D1/D2/D6). Só tokens --ap-*: o
-   contraste texto/fundo acompanha o tema. No modo mini (.q-drawer--mini) ficam só os ícones. */
 .af-page { max-width: 90rem; margin: 0 auto; padding: 1.25rem 1.5rem 0; gap: 0.5rem; }
 @media (max-width: 600px) { .af-page { padding: 1rem 0.75rem 0; } }
-.af-sidebar.q-drawer__content { background: var(--ap-surface) !important; }
-.af-sidebar-tabs { padding: 0.5rem 0; }
-.af-sidebar-tabs .q-tab { justify-content: flex-start; min-height: 2.75rem; padding: 0 1rem; margin: 2px 8px; border-radius: 8px; }
-.af-sidebar-tabs .q-tab__label { font-size: 0.8125rem; }
-.af-sidebar-tabs .q-tab__indicator { display: none; }
-.af-sidebar-tabs .q-tab:hover { background: color-mix(in srgb, var(--ap-accent) 8%, transparent); }
-.af-sidebar-tabs .q-tab--active { background: color-mix(in srgb, var(--ap-accent) 14%, transparent); color: var(--ap-text) !important; }
-.af-sidebar-tabs .q-tab--active .q-icon { color: var(--ap-accent); }
-.af-sidebar-tabs .q-tab:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: -2px; }
-.q-drawer--mini .af-sidebar-tabs .q-tab { justify-content: center; padding: 0; margin: 2px 6px; }
-.q-drawer--mini .af-sidebar-tabs .q-tab__label { display: none; }
-.af-section.q-tab-panels { background: transparent; }
-/* Botão dividido "Administração" (change menu-de-administracao-no-topo, D1): o rótulo e a seta
-   parecem um controle só — sem divisória, sem folga entre as partes e com o mesmo realce ao passar o
-   mouse ou focar em qualquer uma delas. O rótulo continua navegando e a seta abre o menu. */
-.af-nav-split { border-radius: 4px; transition: background-color 0.15s; }
-.af-nav-split:hover, .af-nav-split:focus-within { background: color-mix(in srgb, var(--ap-accent) 10%, transparent); }
-.af-nav-split .q-focus-helper { display: none; }
-.af-nav-split .q-btn { background: transparent !important; }
-.af-nav-split .q-btn:first-child { padding-right: 2px; }
-.af-nav-split .q-btn-dropdown__arrow-container { border-left: none !important; padding: 0 6px 0 0 !important; min-width: 0 !important; }
-.af-nav-split .q-btn:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: -2px; border-radius: 4px; }
+/* Barra lateral de Administração e Banco de dados: grupos em acordeão (changes sidebar-lateral-do-sistema,
+   D1/D2, e permissoes-e-conversa-em-foco, D8). Só tokens --ap-*: o contraste acompanha o tema. No modo
+   mini (.q-drawer--mini) ficam só os ícones das páginas de todos os grupos, abertos ou não. */
+.af-sidebar.q-drawer__content { background: var(--ap-surface) !important; padding: 0.5rem 0; gap: 0; }
+.af-nav-pages { width: 100%; }
+.af-nav-group, .af-nav-item {
+  display: flex; align-items: center; gap: 0.75rem; width: calc(100% - 16px); min-height: 2.75rem;
+  margin: 2px 8px; padding: 0 0.75rem; border: 0; border-radius: 8px; background: transparent;
+  color: var(--ap-muted); font: inherit; font-size: 0.8125rem; font-weight: 500; text-align: left; cursor: pointer;
+}
+.af-nav-group { color: var(--ap-text); font-weight: 600; }
+.af-nav-icon { font-size: 1.375rem; flex: none; }
+.af-nav-chevron { font-size: 1.25rem; transition: transform 0.15s; }
+.af-nav-group[aria-expanded="true"] .af-nav-chevron { transform: rotate(180deg); }
+.af-nav-group:hover, .af-nav-item:hover { background: color-mix(in srgb, var(--ap-accent) 8%, transparent); }
+.af-nav-group:focus-visible, .af-nav-item:focus-visible { outline: 2px solid var(--ap-accent); outline-offset: -2px; }
+.af-nav-item--on { background: color-mix(in srgb, var(--ap-accent) 14%, transparent); color: var(--ap-text); }
+.af-nav-item--on .af-nav-icon { color: var(--ap-accent); }
+.af-nav-closed { display: none; }
+.af-nav-divider { margin: 0.5rem 0; }
+.q-drawer--mini .af-nav-group, .q-drawer--mini .af-nav-label { display: none; }
+.q-drawer--mini .af-nav-closed { display: block; }
+.q-drawer--mini .af-nav-item { justify-content: center; width: calc(100% - 12px); padding: 0; margin: 2px 6px; }
+/* Menu da engrenagem */
+.af-gear-menu { min-width: 16rem; max-width: min(26rem, calc(100vw - 1rem)) !important; max-height: calc(100vh - 5rem) !important; }
+.af-gear-menu .q-item { min-height: 2.5rem; align-items: center; }
+.af-menu-title { padding: 0.75rem 1rem 0.25rem; font-size: 0.75rem; font-weight: 600; color: var(--ap-muted); }
 
+/* Tela da app (change permissoes-e-conversa-em-foco, D3): conteúdo principal e painel "Sua app". Abaixo
+   de 1024 px o painel sai do fluxo e abre sobre a conversa; fechado, visibility o tira do teclado. */
+.af-break { overflow-wrap: anywhere; }
+.af-app-layout { display: grid; grid-template-columns: minmax(0, 1fr) 23rem; gap: 1.5rem; align-items: start; }
+.af-app-main { width: 100%; min-width: 0; }
+.af-app-panel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; padding-bottom: 1.5rem; }
+.af-app-panel-head, .af-app-panel-toggle, .af-app-backdrop { display: none; }
+@media (max-width: 600px) { .af-app-actions .q-btn { padding: 4px 10px; } }
+.af-app-row { padding: 0.625rem 0; }
+.af-app-row + .af-app-row { border-top: 1px solid var(--ap-border); }
+.af-app-notice {
+  padding: 0.75rem; border: 1px solid var(--ap-warning); border-radius: 8px;
+  background: color-mix(in srgb, var(--ap-warning) 8%, var(--ap-surface)); color: var(--ap-text);
+}
+.q-dialog__inner--right:has(> .af-drawer) { padding: 0; }
+.q-dialog__inner--right > .af-drawer {
+  width: min(22rem, 100vw); height: 100%; max-height: 100vh !important; border-radius: 0 !important; margin: 0;
+}
+.af-drawer .af-nav-item { width: 100%; margin: 0; }
+@media (max-width: 1023px) {
+  .af-app-layout { grid-template-columns: minmax(0, 1fr); }
+  .af-app-panel-toggle { display: inline-flex; }
+  .af-app-panel-head { display: flex; }
+  /* 2100/2050: acima do .q-header (2000) e abaixo dos diálogos do Quasar (6000) */
+  .af-app-panel {
+    position: fixed; top: 0; right: 0; height: 100dvh; width: min(26rem, 100vw); z-index: 2100;
+    padding: 1rem; overflow-y: auto; background: var(--ap-bg); border-left: 1px solid var(--ap-border);
+    box-shadow: var(--ap-shadow); visibility: hidden; transform: translateX(100%);
+    transition: transform .2s ease, visibility .2s;
+  }
+  .af-app-panel.af-open { visibility: visible; transform: none; }
+  .af-app-panel > * { flex: none; }
+  .af-app-backdrop.af-open { display: block; position: fixed; inset: 0; z-index: 2050; background: rgba(15, 23, 42, 0.4); }
+}
+.af-section.q-tab-panels { background: transparent; }
 /* Cabeçalho de página (change menu-de-administracao-no-topo, D6): ícone no destaque, título e subtítulo em
    --ap-muted (contraste testado nos 12 temas). */
 .af-page-header { gap: 0.75rem; margin-bottom: 1rem; }
@@ -460,10 +498,10 @@ body, .nicegui-content, .q-layout, .q-page-container, .q-page {
 CHAT_CSS: Final[str] = """
 .af-chat-scroll, .af-chat-scroll .q-scrollarea__content {
   background: var(--ch-chat-bg) !important; }
+.af-chat-scroll { height: clamp(18rem, calc(100vh - 24rem), 56rem); }
 .af-chat-scroll { border: 1px solid var(--ap-border) !important; border-radius: 14px !important; }
 
-/* Mesma causa do bug de truncamento da sidebar (ver .af-chat-sidebar abaixo):
-   o `.q-scrollarea__content` do log cresce pra caber o conteúdo (é assim que
+/* O `.q-scrollarea__content` do log cresce pra caber o conteúdo (é assim que
    a QScrollArea sabe que precisa rolar) — sem travar a largura em 100%, uma
    bolha de mensagem um pouco mais longa empurrava o conteúdo da área de
    scroll pra mais largo que a viewport, cortando a mensagem fora da tela em
@@ -531,47 +569,23 @@ CHAT_CSS: Final[str] = """
 .af-cmd-desc { color: var(--ap-muted); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .af-chat-send .q-icon { color: var(--ap-on-accent) !important; }
 
-/* Botão de sessão na sidebar: um título longo (+ " · horário" concatenado)
-   só cortava sem reticências. Duas causas empilhadas: (1) o texto real do
-   Quasar mora dentro de `.q-btn__content > .block`, não no `<button>` em
-   si, então `overflow`/`text-overflow` no botão não tinha efeito nenhum;
-   (2) o `.q-scrollarea__content` da lista de sessões cresce pra caber o
-   conteúdo (é assim que a QScrollArea sabe que precisa rolar) — sem travar
-   a largura em 100%, o botão simplesmente empurrava o conteúdo da área de
-   scroll pra mais largo que os 256px da sidebar, cortando o texto fora da
-   viewport em vez de truncar com reticências. */
-.af-chat-sidebar .q-scrollarea__content { max-width: 100%; }
+/* Título longo com reticências: o texto do Quasar mora em `.q-btn__content > .block`, não no botão. */
 .af-session-btn .q-btn__content { min-width: 0; flex-wrap: nowrap; }
 .af-session-btn .q-btn__content > .block {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-/* Sidebar de sessões do Chat: coluna fixa à esquerda no desktop. Abaixo de
-   700px ela não cabe ao lado do chat sem empurrar tudo pra baixo (achado do
-   critique) — vira um drawer deslizante, escondido por padrão, com um botão
-   de hambúrguer (só visível nessa largura) e um fundo escurecido pra fechar
-   ao tocar fora. */
-.af-chat-sidebar-toggle, .af-chat-backdrop { display: none; }
-
-@media (max-width: 700px) {
-  .af-chat-sidebar-toggle { display: inline-flex !important; }
-  .af-chat-sidebar {
-    /* 2100/2050: o header do NiceGUI (.q-header) usa z-index 2000 — abaixo
-       disso o drawer "abria" de verdade (classe e transform certos) mas
-       ficava pintado por baixo do header, invisível na prática. */
-    position: fixed; top: 0; left: 0; height: 100vh; z-index: 2100;
-    max-width: 85vw; margin: 0 !important;
-    background: var(--ap-surface); border-right: 1px solid var(--ap-border);
-    box-shadow: var(--ap-shadow);
-    padding: 16px 12px; overflow-y: auto;
-    transform: translateX(-100%);
-    transition: transform .2s ease;
-  }
-  .af-chat-sidebar.af-open { transform: translateX(0); }
-  .af-chat-backdrop.af-open {
-    display: block; position: fixed; inset: 0; z-index: 2050;
-    background: rgba(15, 23, 42, 0.4);
-  }
+/* Lista de conversas: gaveta sobre o conteúdo em qualquer largura. 2100/2050 ficam acima do .q-header
+   do NiceGUI (2000); fechada, visibility a tira da ordem do teclado. */
+.af-chat-sidebar {
+  position: fixed; top: 0; left: 0; height: 100dvh; width: min(20rem, 90vw); z-index: 2100;
+  display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem 0.75rem; overflow-y: auto;
+  background: var(--ap-surface); border-right: 1px solid var(--ap-border); box-shadow: var(--ap-shadow);
+  visibility: hidden; transform: translateX(-100%); transition: transform .2s ease, visibility .2s;
 }
+.af-chat-sidebar.af-open { visibility: visible; transform: none; }
+.af-chat-backdrop { display: none; }
+.af-chat-backdrop.af-open { display: block; position: fixed; inset: 0; z-index: 2050; background: rgba(15, 23, 42, 0.4); }
+@media (prefers-reduced-motion: reduce) { .af-chat-sidebar, .af-app-panel, .af-nav-chevron { transition: none; } }
 """
 
 

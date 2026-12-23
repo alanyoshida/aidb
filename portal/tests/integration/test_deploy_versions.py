@@ -8,6 +8,7 @@ import json
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -80,9 +81,9 @@ def prod(docker_env, clean_db, git_ssh_server, monkeypatch):
     state["system"] = system
     provision_system(system)
     set_status(system.id, SystemStatus.active, "")
-    view = git_remote.configure(system, owner, url=git_ssh_server.url)
+    view = git_remote.configure(system, admin_user(), url=git_ssh_server.url)
     git_ssh_server.authorize(view["public_key"])
-    git_remote.confirm_host_key(system, owner, git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
+    git_remote.confirm_host_key(system, admin_user(), git_sync.scan_host_key(git_remote.parse_remote_url(view["url"])).key)
     git_ssh_server.init_repo()
     try:
         yield system, owner

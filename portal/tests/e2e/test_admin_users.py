@@ -9,6 +9,7 @@ No NiceGUI 3.x, props data-testid caem no próprio <input> nativo.
 import uuid
 
 import pytest
+from catalog_flow import open_admin, open_side_page, ready
 
 pytestmark = pytest.mark.e2e
 
@@ -23,6 +24,7 @@ def suffix() -> str:
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -63,6 +65,7 @@ def _create_user(page, email: str, password: str, user_type: str) -> None:
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text(user_type, exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
 
 
 def test_admin_gerencia_usuarios_grupos_e_papéis(page, suffix):
@@ -72,8 +75,7 @@ def test_admin_gerencia_usuarios_grupos_e_papéis(page, suffix):
 
     # admin loga e abre a administração
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
 
     # cria um editor e um app_user
     _create_user(page, editor_email, "pw-editor", "editor")
@@ -82,11 +84,11 @@ def test_admin_gerencia_usuarios_grupos_e_papéis(page, suffix):
     page.get_by_text(app_email).first.wait_for(timeout=30_000)
 
     # grupo + membro
-    page.get_by_role("tab", name="Grupos").click()
+    open_side_page(page, "admin", "groups")
     page.get_by_role("button", name="Novo grupo").click()
     page.locator('[data-testid=new-group-name]').fill(group_name)
     page.locator('[data-testid=create-group]').click()
-    page.get_by_text(f"membros: —", exact=False).first.wait_for(timeout=30_000)
+    page.get_by_text("membros: —", exact=False).first.wait_for(timeout=30_000)
     page.get_by_role("button", name="Adicionar membro a um grupo").click()
     _select(page, "member-group", group_name)
     _select(page, "member-email", app_email)
@@ -108,6 +110,7 @@ def test_admin_gerencia_usuarios_grupos_e_papéis(page, suffix):
 
 def test_login_invalido_mostra_mensagem_generica(page):
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill("admin@appaiforge.local")
     page.locator('[data-testid=login-password]').fill("senha-torta")
     page.get_by_role("button", name="Entrar").click()
@@ -123,8 +126,7 @@ def _card(page, text: str):
 def test_admin_edita_desativa_e_exclui_usuario(page, suffix):
     email = f"full-{suffix}@e2e.local"
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
     _create_user(page, email, "pw-full", "app_user")
     page.get_by_text(email).first.wait_for(timeout=30_000)
 
@@ -155,12 +157,11 @@ def test_admin_gerencia_acoes_de_grupo(page, suffix):
     renamed = f"time2-{suffix}"
 
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
     _create_user(page, email, "pw-gm", "app_user")
     page.get_by_text(email).first.wait_for(timeout=30_000)
 
-    page.get_by_role("tab", name="Grupos").click()
+    open_side_page(page, "admin", "groups")
     page.get_by_role("button", name="Novo grupo").click()
     page.locator('[data-testid=new-group-name]').fill(group_name)
     page.locator('[data-testid=create-group]').click()
@@ -191,7 +192,7 @@ def test_admin_gerencia_acoes_de_grupo(page, suffix):
     page.locator(f'[data-testid="group-card:{renamed}"]').wait_for(state="detached", timeout=30_000)
 
     # a ação aparece na trilha de auditoria de gestão (task 8.1)
-    page.get_by_role("tab", name="Auditoria de gestão").click()
+    open_side_page(page, "admin", "audit")
     page.get_by_text("group.delete").first.wait_for(timeout=30_000)
     _logout(page)
 
@@ -200,8 +201,7 @@ def test_admin_concede_e_retira_db_manager(page, suffix):
     """change add-db-manager-role, task 2.4: opção DB Manager no cadastro e no cartão do usuário."""
     dba_email = f"dba-{suffix}@e2e.local"
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
-    page.get_by_role("tab", name="Usuários").click()
+    open_admin(page)
 
     # cria já como DB Manager
     page.get_by_role("button", name="Novo usuário").click()
@@ -211,6 +211,7 @@ def test_admin_concede_e_retira_db_manager(page, suffix):
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=new-user-db-manager]').click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
 
     card = page.locator(f'[data-testid="user-card:{dba_email}"]')
     card.wait_for(timeout=30_000)

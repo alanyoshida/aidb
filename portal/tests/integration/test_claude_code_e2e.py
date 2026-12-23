@@ -79,7 +79,7 @@ def claude_code_e2e_system(docker_env, clean_db, fake_anthropic_stub, monkeypatc
     get_settings.cache_clear()
 
     catalog.ensure_presets()
-    editor = auth.create_user("e2e-cc@t.local", "pw", UserType.editor.value)
+    editor = auth.create_user("e2e-cc@t.local", "pw", UserType.admin.value)
     sys = create_system(
         editor, "Sistema E2E Claude Code", f"e2e-cc-{os.urandom(3).hex()}",
         agent_profile="claude-code", provider="anthropic",

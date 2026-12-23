@@ -6,6 +6,7 @@ Requer a imagem base (appaiforge/base:<versão do portal>) presente no daemon lo
 import os
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = pytest.mark.integration
 
@@ -210,7 +211,7 @@ def test_arquivamento_para_container_e_preserva_workspace(system, docker_env):
     workspace = os.path.join(get_settings().workspaces_dir, system.slug)
     assert os.path.isdir(workspace)
 
-    archive_system(system)
+    archive_system(system, admin_user())
 
     import docker
 
@@ -232,7 +233,7 @@ def test_exclusao_remove_container_e_workspace(system, docker_env):
     from appaiforge.services.systems import get_system
 
     provision_system(system)
-    archive_system(system)
+    archive_system(system, admin_user())
     workspace = os.path.join(get_settings().workspaces_dir, system.slug)
     config_dir = os.path.join(get_settings().configs_dir, system.slug)
     assert os.path.isfile(os.path.join(config_dir, "opencode.json"))  # arquivar preserva a config
@@ -242,7 +243,7 @@ def test_exclusao_remove_container_e_workspace(system, docker_env):
     with open(os.path.join(vizinho, "opencode.json"), "w") as f:
         f.write("{}")
 
-    delete_system(system)
+    delete_system(system, admin_user())
 
     import docker
 

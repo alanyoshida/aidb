@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from appaiforge import deploy
 from appaiforge.deploy_routes import router
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -69,7 +70,7 @@ def test_corpo_com_tag_inexistente_nao_e_confiado(setup, monkeypatch):
 
 def test_trocar_o_segredo_invalida_o_anterior(setup):
     system, editor, secret, scheduled, client = setup
-    new = deploy.rotate_webhook_secret(system, editor)
+    new = deploy.rotate_webhook_secret(system, admin_user())
     assert new != secret
     assert client.post(f"/hooks/gitlab/{system.id}", headers={"X-Gitlab-Token": secret}).status_code == 401
     assert client.post(f"/hooks/gitlab/{system.id}", headers={"X-Gitlab-Token": new}).status_code == 202

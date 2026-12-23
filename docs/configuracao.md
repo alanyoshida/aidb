@@ -20,7 +20,7 @@
 | `DEPLOY_HEALTH_TIMEOUT` | 90 | prazo, em segundos, para a app de uma versão recém-implantada responder em três checagens seguidas; senão volta à anterior |
 | `DEPLOY_HEALTH_INTERVAL` | 2 | intervalo, em segundos, entre essas checagens |
 | `DEPLOY_POLL_INTERVAL` | 60 | intervalo, em segundos, da consulta periódica de tags novas dos sistemas só implantação em modo automático |
-| `WEBHOOK_BASE_URL` | — | endereço do portal visto pelo GitLab, mostrado na aba Implantação para o webhook; vazio = `PUBLIC_BASE_URL` |
+| `WEBHOOK_BASE_URL` | — | endereço do portal visto pelo GitLab, mostrado ao admin nos ajustes técnicos da app para o webhook; vazio = `PUBLIC_BASE_URL` |
 | `PORTAL_INTERNAL_URL` | `http://portal:8080` | endereço do portal na rede dos containers: rota raiz do Traefik, forwardAuth das apps e chamadas dos sidecars; mude quando o serviço do portal tiver outro nome. O chart Helm passa o nome completo do Service (`<nome>.<namespace>.svc.cluster.local`), porque o Traefik chama o forwardAuth de outro namespace |
 | `HEALTH_INTERVAL` | 15 | sonda de saúde das apps (segundos) |
 | `RECONCILE_INTERVAL` | 300 | intervalo, em segundos, da reconciliação periódica dos containers ou Pods de sistema com o estado registrado: recria a unidade ausente ou divergente, republica a rota, checa a saúde das conexões e, num portal de produção, remove sistemas com agente. Uma passada sempre roda logo depois da subida, em segundo plano; `0` desliga só a periódica. No chart, via `portal.extraEnv` |

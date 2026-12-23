@@ -7,6 +7,7 @@ import os
 import subprocess
 
 import pytest
+from tests.conftest import admin_user
 
 pytestmark = [pytest.mark.integration]
 
@@ -79,7 +80,7 @@ def test_checkpoint_antigo_restauravel_depois_da_migracao(legacy_system):
 
     system, ws, (v1, v2), _ = legacy_system
     checkpoints.ensure_repo(system)
-    checkpoints.rollback(system, v1)
+    checkpoints.rollback(system, v1, author=admin_user())
     with open(os.path.join(ws, "app.txt")) as f:
         assert f.read() == "v1\n"
 
@@ -98,7 +99,7 @@ def test_sem_checkpoint_registrado_repositorio_nasce_vazio(docker_env, clean_db)
     _legacy_git(ws, "add", "-A")
     _legacy_git(ws, "commit", "-q", "-m", "nunca registrado")
 
-    cp = checkpoints.record_checkpoint(system, None, "primeiro no repositório novo")
+    cp = checkpoints.record_checkpoint(system, None, "primeiro no repositório novo", admin_user())
     assert cp is not None
     assert checkpoints._git(system, "rev-list", "--count", "HEAD") == "1"
 
@@ -131,7 +132,7 @@ def _system_with_checkpoint(email: str):
     ws = checkpoints.workspace_dir(system)
     os.makedirs(ws)
     _write(ws, "app.txt", "x\n")
-    assert checkpoints.record_checkpoint(system, None, "primeiro") is not None
+    assert checkpoints.record_checkpoint(system, None, "primeiro", admin_user()) is not None
     return system
 
 
@@ -143,7 +144,7 @@ def test_exclusao_definitiva_remove_o_repositorio(docker_env, clean_db):
     system = _system_with_checkpoint("excl@t.local")
     git_dir = DockerGitBackend().git_dir(system)
     assert os.path.isdir(git_dir)
-    delete_system(system)
+    delete_system(system, admin_user())
     assert not os.path.exists(git_dir)
 
 
@@ -153,7 +154,7 @@ def test_arquivamento_preserva_o_repositorio(docker_env, clean_db):
     from appaiforge.provisioning import archive_system
 
     system = _system_with_checkpoint("arq@t.local")
-    archive_system(system)
+    archive_system(system, admin_user())
     assert os.path.isfile(os.path.join(DockerGitBackend().git_dir(system), "HEAD"))
     assert len(checkpoints.list_checkpoints(system)) == 1
 
@@ -172,12 +173,12 @@ def test_exclusao_definitiva_remove_vinculo_chave_token_e_retransmissao(docker_e
     with session_scope() as s:
         owner = s.get(User, system.owner_id)
         s.expunge(owner)
-    git_remote.configure(system, owner, url="git@gitlab.exemplo.com:time/app.git")
-    git_remote.set_api_token(system, owner, "tok-teste-exclusao")
+    git_remote.configure(system, admin_user(), url="git@gitlab.exemplo.com:time/app.git")
+    git_remote.set_api_token(system, admin_user(), "tok-teste-exclusao")
     relay = os.path.join(get_settings().git_relays_dir, system.slug)
     os.makedirs(os.path.join(relay, "objects"))
 
-    delete_system(system)
+    delete_system(system, admin_user())
 
     assert git_remote.get_view(system) is None
     assert git_remote.load_secrets(system.id) is None

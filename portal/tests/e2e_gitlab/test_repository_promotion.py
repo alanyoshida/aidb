@@ -1,5 +1,6 @@
 """E2E com GitLab local: promoção por merge request, pipeline e tag; promoção sem token; chave só
-leitura (change add-system-git-remote, tarefa 9.1)."""
+leitura (change add-system-git-remote, tarefa 9.1). O dono envia e acompanha pelo cartão Publicação; o
+token é do admin (change permissoes-e-conversa-em-foco)."""
 
 import subprocess
 import time
@@ -9,7 +10,7 @@ import pytest
 
 import gitlab
 from conftest import PORTAL_CONTAINER
-from test_repository_link import _send, _wait_badge
+from test_repository_link import _open_repository, _send, _system_id, _wait_badge, _wait_publication
 from test_repository_sync import _linked_system
 
 pytestmark = pytest.mark.e2e
@@ -28,36 +29,42 @@ def _expect_notification(page, expected: str, timeout_ms: int = 30_000) -> None:
     raise AssertionError(f"notificação {expected!r} não apareceu; apareceram: {seen}")
 
 
-def test_promocao_merge_e_tag_da_versao(page):
+def _wait_sent(slug: str, pid: int) -> None:
+    """O envio do checkpoint termina logo depois da execução: espera ele chegar ao GitLab."""
+    local = subprocess.run(["docker", "exec", PORTAL_CONTAINER, "git", "--git-dir", f"/gitdirs/{slug}",
+                            "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+    gitlab.wait_branch(pid, "homolog", sha=local)
+
+
+def test_promocao_merge_e_tag_da_versao(page, admin):
     suffix = uuid.uuid4().hex[:8]
-    slug, project = _linked_system(page, suffix)
+    slug, project = _linked_system(page, admin, suffix)
     pid = project["id"]
+    send = page.locator('[data-testid=publication-send]')
     try:
+        # token de projeto (Developer, api), cadastrado e testado pelo admin
+        _open_repository(admin, _system_id(page))
+        admin.locator('[data-testid=repo-token]').fill(gitlab.project_token(pid))
+        admin.locator('[data-testid=repo-token-save]').click()
+        _expect_notification(admin, "Token cadastrado")
+        admin.locator('[data-testid=repo-token-test]').click()
+        _expect_notification(admin, "Token válido")
+
+        # o dono envia para aprovação e acompanha no cartão
         _send(page, "anote mudança para promover")
-        # o envio do checkpoint termina logo depois da execução: espera ele chegar ao GitLab
-        # (promover antes disso é recusado, corretamente, por haver checkpoint não enviado)
-        local = subprocess.run(["docker", "exec", PORTAL_CONTAINER, "git", "--git-dir", f"/gitdirs/{slug}",
-                                "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
-        gitlab.wait_branch(pid, "homolog", sha=local)
-        page.locator('[data-testid=tab-repository]').click()
-        _wait_badge(page, "sincronizado")
-
-        # token de projeto (Developer, api), testado pela aba
-        page.locator('[data-testid=repo-token]').fill(gitlab.project_token(pid))
-        page.locator('[data-testid=repo-token-save]').click()
-        _expect_notification(page, "Token cadastrado")
-        page.locator('[data-testid=repo-token-test]').click()
-        _expect_notification(page, "Token válido")
-
-        # solicitar promoção abre o MR; de novo, mostra o mesmo
-        page.locator('[data-testid=repo-promote]').click()
-        _expect_notification(page, "Merge request aberto")
+        _wait_sent(slug, pid)
+        _wait_publication(page, "new")
+        send.click()
+        _expect_notification(page, "Enviado para aprovação")
+        _wait_publication(page, "waiting")
         mrs = gitlab.open_mrs(pid)
         assert len(mrs) == 1
-        url = page.locator('[data-testid=repo-mr-url]').inner_text().strip()
-        assert url == mrs[0]["web_url"]
-        page.locator('[data-testid=repo-promote]').click()
-        _expect_notification(page, "Já existe um merge request aberto")
+        assert page.locator('[data-testid=publication-link]').get_attribute("href") == mrs[0]["web_url"]
+
+        # uma versão nova entra no mesmo pedido
+        _send(page, "anote mais uma mudança")
+        _wait_sent(slug, pid)
+        page.get_by_text("A versão nova entra no mesmo pedido.").wait_for(timeout=30_000)
         assert len(gitlab.open_mrs(pid)) == 1, "nenhum MR duplicado"
 
         # pipeline de validação verde, merge pelo humano e tag criada pelo pipeline da main
@@ -66,22 +73,33 @@ def test_promocao_merge_e_tag_da_versao(page):
         main_tip = gitlab.branch(pid, "main")["commit"]["id"]
         tag = gitlab.wait_tag(pid, main_tip)
         assert tag["name"].startswith("v1.0.")
+        _wait_publication(page, "approved", timeout_ms=120_000)
 
-        # sem token, a promoção só mostra o link de criação
-        page.locator('[data-testid=repo-token-remove]').click()
-        _expect_notification(page, "Token removido")
-        page.locator('[data-testid=repo-promote]').click()
-        _expect_notification(page, "Sem token de API")
-        link = page.locator('[data-testid=repo-mr-url]').inner_text().strip()
-        assert "/-/merge_requests/new?" in link and "source_branch%5D=homolog" in link
+        # pedido encerrado sem aprovação: o dono vê e pode enviar de novo
+        _send(page, "anote mudança recusada")
+        _wait_sent(slug, pid)
+        _wait_publication(page, "new")
+        send.click()
+        _wait_publication(page, "waiting")
+        gitlab.api("PUT", f"/projects/{pid}/merge_requests/{gitlab.open_mrs(pid)[0]['iid']}", {"state_event": "close"})
+        _wait_publication(page, "closed", timeout_ms=120_000)
+
+        # sem token, o envio só mostra o link de criação
+        admin.locator('[data-testid=repo-token-remove]').click()
+        _expect_notification(admin, "Token removido")
+        send.click()
+        link = page.locator('[data-testid=publication-fallback]')
+        link.wait_for(timeout=30_000)
+        href = link.get_attribute("href")
+        assert "/-/merge_requests/new?" in href and "source_branch%5D=homolog" in href
         assert gitlab.open_mrs(pid) == []
     finally:
         gitlab.delete_project(pid)
 
 
-def test_chave_somente_leitura_e_recusada_no_envio(page):
+def test_chave_somente_leitura_e_recusada_no_envio(page, admin):
     suffix = uuid.uuid4().hex[:8]
-    slug, project = _linked_system(page, suffix)
+    slug, project = _linked_system(page, admin, suffix)
     pid = project["id"]
     try:
         # troca a chave de implantação por uma só de leitura
@@ -89,8 +107,8 @@ def test_chave_somente_leitura_e_recusada_no_envio(page):
             gitlab.api("PUT", f"/projects/{pid}/deploy_keys/{key['id']}", {"can_push": False})
         before = gitlab.branch(pid, "homolog")["commit"]["id"]
         _send(page, "anote com chave só de leitura")
-        page.locator('[data-testid=tab-repository]').click()
-        _wait_badge(page, "envio pendente")
+        _open_repository(admin, _system_id(page))
+        _wait_badge(admin, "envio pendente")
         assert gitlab.branch(pid, "homolog")["commit"]["id"] == before
     finally:
         gitlab.delete_project(pid)

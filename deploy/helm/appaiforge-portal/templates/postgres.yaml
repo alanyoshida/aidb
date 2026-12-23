@@ -2,7 +2,7 @@
 # headless (ClusterIP: None) para identidade de DNS estável do único Pod
 # (replicas: 1, sem necessidade de balanceamento). Nada a ver com o Postgres
 # do docker-compose (driver Docker) nem com os bancos de produção que cada
-# sistema conecta via aba Conexões — este é só o banco operacional do portal.
+# sistema conecta pelo catálogo de bancos — este é só o banco operacional do portal.
 apiVersion: v1
 kind: Service
 metadata:

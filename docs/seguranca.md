@@ -2,6 +2,21 @@
 
 ← [README](../README.md)
 
+## Quem pode o quê em cada app
+
+A regra é conferida no serviço, não só na tela: uma ação sem permissão é recusada sem efeito, e uma ação
+sem autor também ([ADR 0038](adr/0038-dono-usa-admin-configura.md)).
+
+| Quem | Pode |
+|---|---|
+| Usuário da app (`app_user`, ou membro de um grupo com acesso) | abrir a app |
+| Dono (editor que criou a app) e admins | conversar com o agente; ligar e desligar bancos e APIs externas já autorizados; dispensar avisos; guardar e restaurar versões; guardar ou descartar alterações não salvas; enviar para aprovação; pedir ajuda ao administrador; mudar nome e capa; implantar versões num sistema só implantação, também no portal de produção |
+| Só admins | repositório, chave, token de API, sincronização e divergência; rede e domínios; provedor de LLM e revogação de inferência; ver o código e a auditoria; excluir versões; arquivar e excluir a app; implantação automática e segredo do webhook; segredos externos |
+| DB Manager e admins | catálogo de conexões; autorizar para uma app, com alias e modo; revogar |
+
+O DB Manager soma essa capacidade ao próprio tipo e não ganha acesso às apps por causa dela. Quem não é
+admin não recebe os ajustes técnicos nem no HTML da página, e um link antigo para eles abre a conversa.
+
 ## Gate de operações destrutivas
 
 Toda SQL que toca os bancos das conexões passa pelo **gate** (classificador canônico com sqlglot — [ADR 0017](adr/0017-gate-de-operacoes-destrutivas-com-classificador-sql.md), spec `destructive-gate`):
@@ -23,9 +38,9 @@ Desde a etapa 4 do confinamento ([ADR 0021](adr/0021-gate-de-sql-no-data-plane-v
 ### Modos de acesso por sistema e `schema_admin`
 
 As conexões ficam num catálogo gerido pelo DB Manager, que autoriza cada uma para um sistema
-com um **teto** de modo de acesso; o dono do sistema ativa a conexão num modo igual ou abaixo
-do teto ([ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)). Os modos, em
-ordem:
+com um alias e um **modo de acesso**; o dono do sistema só liga e desliga o que foi autorizado
+([ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md) e
+[ADR 0038](adr/0038-dono-usa-admin-configura.md)). Os modos, em ordem:
 
 | Modo | Agente (só pelo MCP) | app gerada (pelo proxy) |
 |---|---|---|
@@ -46,7 +61,7 @@ libera ao agente só a porta do MCP, nunca as do proxy nem a do banco real.
   classificação original (`bloqueada` ou `confirmável`). Não há aviso no chat: não é uma recusa.
 - **O rebaixamento é manual.** Enquanto a conexão estiver em `schema_admin`, a página do sistema e
   a lista de autorizações do DB Manager mostram "DDL liberada desde <data>". O DB Manager pode
-  rebaixar o teto a qualquer momento; o modo vigente cai junto e o sistema é reprovisionado.
+  mudar o modo a qualquer momento; se a conexão estiver ligada, o sistema é reprovisionado.
 - **Banco compartilhado.** Uma DDL feita por um sistema pode quebrar outro que usa o mesmo banco.
   Ao conceder `schema_admin` numa conexão autorizada para outros sistemas, o portal lista esses
   sistemas e pede confirmação.
@@ -127,12 +142,12 @@ os dois), mais os registros de pacote (`pypi.org`, `files.pythonhosted.org`, `re
 `HTTP_PROXY`/`HTTPS_PROXY` são injetadas automaticamente no ambiente do container; o proxy nunca
 decripta TLS, só faz o túnel.
 
-- **Acesso à internet** (toggle na aba Configurações, por sistema): desligado, o proxy não libera
+- **Acesso à internet** (chave em Ajustes técnicos → Rede e domínios, por sistema, só para admins): desligado, o proxy não libera
   nenhum destino externo — o broker de inferência (quando habilitado) não é afetado, porque nunca
   passou por este proxy.
-- **Modo restrito** (toggle + aba Domínios, por sistema): ligado, a allow-list acima é **substituída
+- **Modo restrito** (chave na mesma seção, por sistema): ligado, a allow-list acima é **substituída
   por completo** pela lista de domínios cadastrada ali — nasce pré-populada com os registros de
-  pacote, editável pelo editor do sistema (mesmo acesso da aba Conexões).
+  pacote, editável só por admins.
 
 **Limites aceitos por ora**: exfiltração via LLM pelo próprio prompt é um limite irredutível (o
 endpoint é legítimo, o agente pode mandar conteúdo do workspace por ele). Nenhuma das camadas de
@@ -178,7 +193,7 @@ checkpoint **registrado pelo portal** — nunca para o que as refs do `.git` ant
 
 ### Repositório remoto (GitLab)
 
-Quando um sistema é vinculado a um repositório GitLab (aba **Repositório**, [ADR 0029](adr/0029-repositorio-remoto-por-retransmissao-no-portal.md)),
+Quando um sistema é vinculado a um repositório GitLab (em **Ajustes técnicos → Git e branches**, [ADR 0029](adr/0029-repositorio-remoto-por-retransmissao-no-portal.md)),
 quem fala com o GitLab é o **portal**, nunca o container do sistema:
 
 - A chave de implantação (ed25519, uma por sistema) e o token de API opcional ficam cifrados no
@@ -240,7 +255,7 @@ deve mostrar `1000:1000`, e `docker exec appaiforge-sys-<slug> id` deve mostrar 
 Chaves de APIs de terceiros que as apps usam (inferência de LLM, por exemplo) ficam num catálogo
 gerido só por admins (Administração → Segredos externos), cifradas como as demais credenciais
 ([ADR 0037](adr/0037-gateway-de-saida-para-segredos-externos.md)). O admin autoriza um segredo para um
-sistema com um limite de chamadas por minuto; o dono ativa com um alias.
+sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
 
 - **O valor nunca entra no container do sistema.** A app recebe `EXTERNAL_API_<ALIAS>` com um endereço
   de loopback; o sidecar `<slug>-apigw` (mesmo netns do sistema, container próprio) acrescenta o

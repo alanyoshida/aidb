@@ -29,20 +29,21 @@ a ele. Um `DROP` ou um `DELETE` sem `WHERE` é recusado na hora, sem depender de
 <Steps>
 
 1. **Um DB Manager cadastra a conexão** no catálogo de bancos e a autoriza para o sistema, com um
-   teto de modo de acesso. A credencial fica cifrada no portal.
+   alias e um modo de acesso. A credencial fica cifrada no portal.
 
-2. **O editor cria o sistema** e ativa a conexão autorizada, com um alias. O portal sobe um
+2. **O editor cria o sistema** e liga o banco autorizado com um clique. O portal sobe um
    container próprio para o sistema, com o agente, a app e dois sidecars: o gate de SQL e o proxy de
    saída.
 
 3. **O editor conversa com o agente** pelo chat. O agente consulta o schema pelo MCP somente
-   leitura, escreve a app e testa. Cada execução vira um checkpoint para onde dá para voltar.
+   leitura, escreve a app e testa. Cada pedido vira uma versão para onde dá para voltar.
 
 4. **A app sobe em `/apps/<slug>`**. Quem tem acesso ao sistema abre a app com o próprio login do
    portal; a app recebe a identidade do usuário e não guarda sessão própria.
 
-5. **Opcionalmente, o sistema vai para produção** por um repositório git (GitLab) e um portal de
-   produção que só implanta, sem agente.
+5. **Opcionalmente, o sistema vai para produção**: um admin liga a app ao GitLab, o editor envia as
+   versões para aprovação, e um portal de produção, que só implanta e não tem agente, roda as
+   aprovadas.
 
 </Steps>
 
@@ -50,7 +51,9 @@ a ele. Um `DROP` ou um `DELETE` sem `WHERE` é recusado na hora, sem depender de
 
 - **Catálogo de bancos com DB Manager**: quem gere credenciais não precisa ser quem cria sistemas.
 - **Gate de SQL no caminho dos dados**, com modo `shadow` para observar antes de bloquear.
-- **Checkpoints** de cada execução e editor de arquivos somente leitura ao lado do chat.
+- **Uma tela para quem não é técnico**: a conversa no centro e, ao lado, os bancos, a publicação e as
+  versões da app. Código, rede, repositório e auditoria ficam com o admin.
+- **Versões** de cada pedido, com restauração em um clique.
 - **Login local ou SSO por OIDC**, com grupos do IdP dando acesso aos sistemas.
 - **Broker de inferência** (opcional) para o container nunca ver a chave do provedor de LLM.
 - **Docker Compose ou Kubernetes**, com o mesmo comportamento nos dois.
@@ -63,5 +66,5 @@ a ele. Um `DROP` ou um `DELETE` sem `WHERE` é recusado na hora, sem depender de
 	<LinkCard title="Arquitetura" href="/aidb/comecar/arquitetura/" description="As peças e como uma requisição passa por elas." />
 	<LinkCard title="Instalação" href="/aidb/comecar/instalacao/" description="Subir o portal em minutos com Docker Compose, e os caminhos de produção." />
 	<LinkCard title="Como a segurança funciona" href="/aidb/seguranca/" description="Cada camada, onde é aplicada e o que ainda não cobre." />
-	<LinkCard title="Guia de uso" href="/aidb/referencia/guia-de-uso/" description="Criar um sistema, conversar com o agente, checkpoints e aparência." />
+	<LinkCard title="Guia de uso" href="/aidb/referencia/guia-de-uso/" description="Criar um sistema, conversar com o agente, versões, publicação e aparência." />
 </CardGrid>

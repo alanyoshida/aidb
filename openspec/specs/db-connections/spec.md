@@ -108,7 +108,7 @@ O portal SHALL verificar periodicamente a conectividade de cada conexão do cat�
 O portal SHALL exibir o estado de saúde de cada conexão no catálogo e, para as conexões autorizadas, na página do sistema, com indicação visual distinta para cada estado.
 
 #### Scenario: Badge saudável
-- **WHEN** um editor abre a aba de conexões de um sistema
+- **WHEN** um editor abre a tela de um sistema do qual é dono
 - **THEN** cada conexão autorizada exibe um indicador de estado que reflete o último resultado da verificação
 
 #### Scenario: Conexão nunca verificada
@@ -199,17 +199,17 @@ O portal SHALL permitir que quem gere o catálogo informe uma descrição textua
 
 #### Scenario: Descrição visível ao dono
 - **WHEN** um DB Manager cadastra uma conexão com descrição e a autoriza para o sistema X
-- **THEN** a aba de conexões de X exibe a descrição junto do nome
+- **THEN** o painel de bancos de X exibe a descrição junto do nome
 
 #### Scenario: Cadastro sem descrição
 - **WHEN** um DB Manager cadastra uma conexão sem preencher a descrição
 - **THEN** a conexão é salva sem descrição
 
 ### Requirement: Dados da conexão restritos a quem gere o catálogo
-O portal SHALL exibir a quem gerencia um sistema, para cada conexão autorizada, somente nome, descrição, tipo, estado de saúde, teto e, quando ativa, alias e modo vigente. Host, porta, nome do banco, usuário e identificador da credencial SHALL ser visíveis apenas a quem gere o catálogo.
+O portal SHALL exibir a quem gerencia um sistema, para cada conexão autorizada, somente nome, descrição, tipo, estado de saúde, alias e modo de acesso. Host, porta, nome do banco, usuário e identificador da credencial SHALL ser visíveis apenas a quem gere o catálogo.
 
 #### Scenario: Dono não vê o endereço do banco
-- **WHEN** o dono do sistema X abre a aba de conexões
+- **WHEN** o dono do sistema X abre a tela do sistema
 - **THEN** nenhuma conexão exibe host, porta, nome do banco ou usuário
 
 #### Scenario: DB Manager vê o endereço

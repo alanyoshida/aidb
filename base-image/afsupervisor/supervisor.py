@@ -97,11 +97,11 @@ def app_entry_exists(app_dir: str) -> bool:
 
 
 # Texto do placeholder por tipo de sistema: o sistema só implantação não tem chat nem agente,
-# a app dele chega por uma versão implantada pela aba Implantação do portal.
+# a app dele chega por uma versão implantada pela tela da app no portal.
 PLACEHOLDER_MESSAGES = {
     "agent": "AIDB: app ainda nao gerada para este sistema.\nUse o chat do portal.\n",
     "deploy_only": "AIDB: nenhuma versao implantada neste sistema ainda.\n"
-                   "Implante uma versao pela aba Implantacao do portal.\n",
+                   "O dono implanta uma versao pela tela da app no portal.\n",
 }
 
 

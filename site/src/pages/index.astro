@@ -46,11 +46,11 @@ const layers = [
 ];
 
 const gallery = [
-	{ id: 'editor', label: 'Editor', img: editor, alt: 'Seção Editor do sistema, aberta pela barra lateral: árvore de arquivos da app gerada e o código do arquivo selecionado, somente leitura.', text: 'O código que o agente escreveu, ao lado do chat, sem sair do portal.' },
-	{ id: 'checkpoints', label: 'Checkpoints', img: checkpoints, alt: 'Seção Checkpoints: linha do tempo dos pontos de restauração da app, com data, origem e os botões Restaurar e Excluir.', text: 'Cada execução vira um ponto de restauração. Voltar a app é um clique.' },
-	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Seção Auditoria: decisões do gate de SQL e ações de gestão em formato de log, com data, classificação, comando, origem e busca.', text: 'Toda decisão do gate e toda ação de gestão ficam registradas, sem segredos.' },
-	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na seção Editor.', text: 'Claro, escuro ou pastel, com quatro cores de destaque, todas com contraste AA. Cada usuário escolhe o seu.' },
-	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na seção Editor.', text: 'O modo pastel, aqui com o destaque violeta.' },
+	{ id: 'versoes', label: 'Versões', img: checkpoints, alt: 'Tela da app Loja Exemplo: a conversa com o agente e, ao lado, o painel com bancos de dados, publicação e a lista de versões, cada uma com o botão Restaurar.', text: 'Cada pedido vira uma versão. Voltar a app é um clique, sem apagar as outras.' },
+	{ id: 'codigo', label: 'Código', img: editor, alt: 'Seção Código dos ajustes técnicos: árvore de arquivos da app gerada e o código do arquivo selecionado, somente leitura.', text: 'O admin vê o código que o agente escreveu, sem sair do portal.' },
+	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Seção Auditoria dos ajustes técnicos: decisões do gate de SQL e ações de gestão em formato de log, com data, classificação, comando, origem e busca.', text: 'Toda decisão do gate e toda ação de gestão ficam registradas, sem segredos.' },
+	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na seção Código.', text: 'Claro, escuro ou pastel, com quatro cores de destaque, todas com contraste AA. Cada usuário escolhe o seu.' },
+	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na tela da app.', text: 'O modo pastel, aqui com o destaque violeta.' },
 ];
 ---
 
@@ -69,7 +69,7 @@ const gallery = [
 			<div class="intro">
 				<h2 id="flow-title">Do pedido à app no ar, sem abrir um projeto de frontend</h2>
 				<p>
-					Um DB Manager autoriza o banco, o editor ativa a conexão e descreve o que precisa. O agente
+					Um DB Manager autoriza o banco, o editor o liga à app e descreve o que precisa. O agente
 					consulta o schema real, escreve a app em Python e ela fica disponível em
 					<code>/apps/&lt;slug&gt;</code>, para quem tem acesso ao sistema.
 				</p>
@@ -134,19 +134,19 @@ const gallery = [
 			<div class="intro">
 				<h2 id="roles-title">Quem gere a credencial não precisa ser quem cria o sistema</h2>
 				<p>
-					O DB Manager cadastra cada banco uma vez e decide para quais sistemas ele vale, com um teto de
-					modo de acesso. O dono do sistema ativa o que foi autorizado, com um alias próprio, sem ver
-					host, usuário nem senha.
+					O DB Manager cadastra cada banco uma vez e decide para quais sistemas ele vale, com que alias
+					e em que modo de acesso. O dono do sistema só liga e desliga o que foi autorizado, sem ver host,
+					usuário nem senha.
 				</p>
 			</div>
 			<div class="duo">
 				<figure class="shot">
-					<Image src={catalogo} alt="Página Bancos de dados: a conexão Loja (vendas) no catálogo, autorizada para o sistema Loja Exemplo com teto Leitura e escrita." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
+					<Image src={catalogo} alt="Página Catálogo, do grupo Banco de dados: a conexão Loja (vendas) no catálogo, autorizada para o sistema Loja Exemplo com o alias loja e o modo Leitura e escrita." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
 					<figcaption>Catálogo de bancos, visto pelo DB Manager</figcaption>
 				</figure>
 				<figure class="shot">
-					<Image src={conexoes} alt="Seção Conexões do sistema: a conexão loja ativa em Leitura e escrita, com o alias DATABASE_URL_LOJA." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
-					<figcaption>Conexões do sistema, vistas pelo dono</figcaption>
+					<Image src={conexoes} alt="Tela da app Loja Exemplo: a conversa com o agente e o painel com o banco Loja (vendas) ligado, em Leitura e escrita, e a publicação." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
+					<figcaption>A mesma conexão na tela da app, vista pelo dono</figcaption>
 				</figure>
 			</div>
 		</section>

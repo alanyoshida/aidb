@@ -21,6 +21,7 @@ from appaiforge.services.systems import (
     revoke_session_inference,
 )
 from appaiforge.services.inference_usage import record_usage
+from tests.conftest import admin_user
 
 
 @pytest.fixture()
@@ -207,7 +208,7 @@ def test_revoke_session_inference_e_seletiva(owner_system):
         s.add_all([a, b])
         s.flush()
         id_a, id_b = a.id, b.id
-    revoke_session_inference(id_a, editor)
+    revoke_session_inference(id_a, admin_user())
     with session_scope() as s:
         assert s.get(ChatSession, id_a).inference_revoked is True
         assert s.get(ChatSession, id_b).inference_revoked is False

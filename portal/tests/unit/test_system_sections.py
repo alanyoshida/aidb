@@ -1,47 +1,61 @@
-"""Seções da barra lateral do sistema e resolução de `?tab=`
-(change sidebar-lateral-do-sistema, tasks 1.1, 1.2 e 3.1)."""
+"""Ajustes técnicos da tela da app e resolução de `?tab=`
+(change permissoes-e-conversa-em-foco, task 6.5; spec system-navigation)."""
 
-from appaiforge.ui import sidebar, system_detail as sd
+from types import SimpleNamespace
 
+import pytest
 
-def _sections(kind: str):
-    args = (None, None, None, None)
-    return sd._agent_sections(*args, None) if kind == "agent" else sd._deploy_only_sections(*args)
-
-
-def test_sistema_com_agente_tem_as_8_secoes_na_ordem():
-    ids = [s[0] for s in _sections("agent")]
-    assert ids == ["chat", "editor", "conn", "net", "ckpt", "repo", "cfg", "audit"]
+from appaiforge.models import UserType
+from appaiforge.ui import system_detail as sd
 
 
-def test_sistema_so_implantacao_tem_apenas_as_suas_secoes():
-    ids = [s[0] for s in _sections("deploy_only")]
-    assert ids == ["deploy", "editor", "conn", "net", "cfg", "audit"]
-    assert "chat" not in ids and "ckpt" not in ids
+def _system(kind: str):
+    return SimpleNamespace(id="s1", slug="loja", owner_id="dono", kind=kind)
 
 
-def test_cada_secao_tem_rotulo_icone_e_construtor():
-    for kind in ("agent", "deploy_only"):
-        for sid, label, icon, _testid, build in _sections(kind):
-            assert sid and label and icon and callable(build)
+ADMIN = SimpleNamespace(id="adm", type=UserType.admin)
+OWNER = SimpleNamespace(id="dono", type=UserType.editor)
 
 
-def test_data_testids_das_abas_antigas_sao_preservados():
-    testids = {s[0]: s[3] for s in _sections("agent")}
-    assert testids["editor"] == "tab-editor"
-    assert testids["net"] == "tab-domains"
-    assert testids["repo"] == "tab-repository"
-    assert {s[0]: s[3] for s in _sections("deploy_only")}["deploy"] == "tab-deploy"
+def _ids(user, kind="agent"):
+    return [s.id for s in sd.technical_sections(_system(kind), user)]
 
 
-def test_tab_valido_abre_a_secao_pedida():
-    ids = [s[0] for s in _sections("agent")]
-    assert sidebar.resolve_section("audit", ids) == "audit"
+def test_admin_tem_as_seis_secoes_na_ordem():
+    assert [s.label for s in sd.technical_sections(_system("agent"), ADMIN)] == [
+        "Git e branches", "Modelo de LLM", "Rede e domínios", "Código", "Auditoria", "Arquivar e excluir",
+    ]
+    assert _ids(ADMIN) == ["repo", "model", "net", "editor", "audit", "lifecycle"]
 
 
-def test_tab_invalido_ausente_ou_sem_permissao_cai_na_inicial():
-    agent = [s[0] for s in _sections("agent")]
-    deploy = [s[0] for s in _sections("deploy_only")]
-    assert sidebar.resolve_section("naoexiste", agent) == "chat"
-    assert sidebar.resolve_section(None, agent) == "chat"
-    assert sidebar.resolve_section("chat", deploy) == "deploy"  # seção que o tipo de sistema não tem
+def test_app_so_implantacao_nao_tem_modelo_e_o_git_inclui_a_implantacao_automatica():
+    sections = sd.technical_sections(_system("deploy_only"), ADMIN)
+    assert [s.id for s in sections] == ["repo", "net", "editor", "audit", "lifecycle"]
+    assert sections[0].label == "Repositório e implantação automática"
+
+
+@pytest.mark.parametrize("kind", ["agent", "deploy_only"])
+def test_dono_que_nao_e_admin_nao_tem_secao_nenhuma(kind):
+    assert _ids(OWNER, kind) == []
+
+
+@pytest.mark.parametrize("kind", ["agent", "deploy_only"])
+def test_cada_secao_tem_icone_subtitulo_e_construtor(kind):
+    for section in sd.technical_sections(_system(kind), ADMIN):
+        assert section.icon and len(section.description) > 20 and callable(section.build)
+
+
+def test_link_abre_a_secao_para_o_admin():
+    sections = sd.technical_sections(_system("agent"), ADMIN)
+    assert sd.open_section("repo", sections).id == "repo"
+    assert sd.open_section("audit", sections).id == "audit"
+
+
+@pytest.mark.parametrize("requested", ["repo", "audit", "chat", "conn", "ckpt", "cfg", "naoexiste", None])
+def test_link_antigo_do_dono_abre_a_conversa(requested):
+    assert sd.open_section(requested, sd.technical_sections(_system("agent"), OWNER)) is None
+
+
+@pytest.mark.parametrize("requested", ["chat", "conn", "ckpt", "cfg", "deploy", "naoexiste", None])
+def test_id_que_deixou_de_existir_abre_a_conversa_tambem_para_o_admin(requested):
+    assert sd.open_section(requested, sd.technical_sections(_system("agent"), ADMIN)) is None

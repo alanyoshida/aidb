@@ -1,58 +1,60 @@
-"""Menu de Administração na barra superior e páginas da Administração
-(change menu-de-administracao-no-topo, tasks 1.1 e 2.x)."""
+"""Grupos de páginas de administração, na engrenagem e na barra lateral
+(changes menu-de-administracao-no-topo e permissoes-e-conversa-em-foco, D8)."""
+
+import asyncio
 
 import pytest
 
-from appaiforge.ui import sidebar
-from appaiforge.ui.common import ADMIN_PAGES, header_nav_entries
+from appaiforge.rbac import NotPermitted
+from appaiforge.ui import common, sidebar
+from appaiforge.ui.common import ADMIN_GROUP, DATABASES_GROUP, nav_groups
 
 
-def test_paginas_da_administracao_na_ordem_esperada():
-    assert [p[0] for p in ADMIN_PAGES] == ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
-    assert [p[1] for p in ADMIN_PAGES] == [
+def test_paginas_de_cada_grupo_na_ordem_esperada():
+    assert [p.id for p in ADMIN_GROUP.pages] == ["users", "groups", "keys", "secrets", "audit", "guidelines", "brand"]
+    assert [p.label for p in ADMIN_GROUP.pages] == [
         "Usuários", "Grupos", "Provedores de LLM", "Segredos externos", "Auditoria de gestão", "Guidelines", "Marca",
     ]
-    assert len({p[0] for p in ADMIN_PAGES}) == len(ADMIN_PAGES)  # ids únicos
-    assert all(icon for _, _, icon in ADMIN_PAGES)
+    assert [(p.id, p.label) for p in DATABASES_GROUP.pages] == [
+        ("catalog", "Catálogo"), ("degraded", "Conexões degradadas"),
+    ]
 
 
-@pytest.mark.parametrize("is_admin,db_manager,menu,button", [
-    (True, True, True, False),    # admin: tudo dentro do menu, sem o botão solto
-    (True, False, True, False),
-    (False, True, False, True),   # DB Manager que não é admin: só o botão Bancos de dados
-    (False, False, False, False), # usuário comum: nada
+@pytest.mark.parametrize("is_admin,db_manager,expected", [
+    (True, True, ["Administração", "Banco de dados"]),
+    (True, False, ["Administração", "Banco de dados"]),
+    (False, True, ["Banco de dados"]),   # DB Manager que não é admin
+    (False, False, []),                  # sem engrenagem
 ])
-def test_entradas_da_barra_por_permissao(is_admin, db_manager, menu, button):
-    assert header_nav_entries(is_admin, db_manager) == {"admin_menu": menu, "databases_button": button}
+def test_grupos_por_permissao(is_admin, db_manager, expected):
+    assert [g.label for g in nav_groups(is_admin, db_manager)] == expected
 
 
-def test_abertura_por_tab_na_administracao():
-    ids = [p[0] for p in ADMIN_PAGES]
-    assert sidebar.resolve_section("brand", ids) == "brand"
-    assert sidebar.resolve_section("naoexiste", ids) == "users"
-    assert sidebar.resolve_section(None, ids) == "users"
+def test_pagina_desconhecida_abre_a_primeira_do_grupo():
+    for group in (ADMIN_GROUP, DATABASES_GROUP):
+        ids = [p.id for p in group.pages]
+        assert sidebar.resolve_section(ids[-1], ids) == ids[-1]
+        assert sidebar.resolve_section("naoexiste", ids) == ids[0]
+        assert sidebar.resolve_section(None, ids) == ids[0]
 
 
-# --- cabeçalho com subtítulo em cada página (task 2.3) ---
-
-def test_toda_pagina_da_administracao_tem_subtitulo():
-    from appaiforge.ui.admin import ADMIN_PAGE_DESCRIPTIONS
-
-    assert set(ADMIN_PAGE_DESCRIPTIONS) == {p[0] for p in ADMIN_PAGES}
-    assert all(len(d) > 20 for d in ADMIN_PAGE_DESCRIPTIONS.values())
+def test_toda_pagina_tem_icone_e_subtitulo():
+    for group in (ADMIN_GROUP, DATABASES_GROUP):
+        assert all(p.icon and len(p.description) > 20 for p in group.pages)
 
 
-def test_toda_secao_do_sistema_tem_subtitulo():
-    from appaiforge.ui import system_detail as sd
+def test_recusa_do_servico_vira_aviso_na_tela(monkeypatch):
+    shown = []
+    monkeypatch.setattr(common, "notify", lambda text, kind=None: shown.append((text, kind)))
 
-    ids = {s[0] for kind in (sd._agent_sections(None, None, None, None, None), sd._deploy_only_sections(None, None, None, None)) for s in kind}
-    assert ids <= set(sd.SECTION_DESCRIPTIONS)
-    assert all(len(d) > 20 for d in sd.SECTION_DESCRIPTIONS.values())
+    @common.checked
+    def sync_handler():
+        raise NotPermitted("sem permissão")
 
+    @common.checked
+    async def async_handler():
+        raise NotPermitted("sem permissão")
 
-def test_o_titulo_do_cabecalho_e_o_rotulo_da_barra_lateral():
-    """O título vem do rótulo da própria seção: barra lateral e cabeçalho nunca divergem."""
-    import inspect
-
-    src = inspect.getsource(sidebar.render_panels)
-    assert "render_section_header(label, icon" in src
+    sync_handler()
+    asyncio.run(async_handler())
+    assert shown == [("sem permissão", "negative")] * 2

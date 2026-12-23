@@ -9,6 +9,7 @@ import time
 import uuid
 
 import pytest
+from catalog_flow import open_admin, ready, wait_app_screen
 
 pytestmark = pytest.mark.e2e
 
@@ -18,6 +19,7 @@ ADMIN_PASSWORD = "admin123"
 
 def _login(page, email: str, password: str) -> None:
     page.goto("/login")
+    ready(page)
     page.locator('[data-testid=login-email]').fill(email)
     page.locator('[data-testid=login-password]').fill(password)
     page.get_by_role("button", name="Entrar").click()
@@ -32,19 +34,20 @@ def _logout(page) -> None:
 
 def _create_editor(page, email: str) -> None:
     _login(page, ADMIN_EMAIL, ADMIN_PASSWORD)
-    page.get_by_role("button", name="Administração").click()
+    open_admin(page)
     page.get_by_role("button", name="Novo usuário").click()
     page.locator('[data-testid=new-user-email]').fill(email)
     page.locator('[data-testid=new-user-password]').fill("pw-editor")
     page.locator('[data-testid=new-user-type]').click()
     page.locator('.q-menu:visible').get_by_text("editor", exact=True).click()
     page.locator('[data-testid=create-user]').click()
+    page.locator('[data-testid=new-user-email]').wait_for(state="hidden", timeout=30_000)
     page.get_by_text(email).first.wait_for(timeout=30_000)
     _logout(page)
 
 
 def _wait_system_active(page, timeout_s: int = 60) -> None:
-    page.get_by_role("tab", name="Chat").wait_for(timeout=timeout_s * 1000)
+    wait_app_screen(page, timeout_s * 1000)
     start = time.time()
     while time.time() - start < timeout_s:
         badges = page.locator(".q-badge").all_inner_texts()
@@ -57,7 +60,6 @@ def _wait_system_active(page, timeout_s: int = 60) -> None:
 
 
 def _send(page, prompt: str) -> None:
-    page.get_by_role("tab", name="Chat").click()
     page.locator('[data-testid=chat-input]').fill(prompt)
     page.locator('[data-testid=chat-send]').click()
     page.get_by_text(f"Entendi o pedido: {prompt}").wait_for(timeout=30_000)
@@ -75,6 +77,8 @@ def test_restaurar_checkpoint_anterior_cria_entrada_de_restauracao(page):
     _login(page, editor_email, "pw-editor")
 
     page.get_by_role("button", name="Novo sistema").click()
+    page.locator('[data-testid=system-name]').wait_for(timeout=30_000)
+    ready(page)
     page.locator('[data-testid=system-name]').fill("Sistema Checkpoints")
     page.locator('[data-testid=system-slug]').fill(f"ckpt-{suffix}")
     page.locator('[data-testid=create-system]').click()
@@ -83,11 +87,10 @@ def test_restaurar_checkpoint_anterior_cria_entrada_de_restauracao(page):
     _send(page, "crie o painel de clientes")
     _send(page, "anote revisar a busca")
 
-    page.get_by_role("tab", name="Checkpoints").click()
     runs = _entries(page, "run")
     runs.nth(1).wait_for(timeout=30_000)
     assert runs.count() == 2
-    assert "execução do agente" in runs.first.inner_text().lower()  # o tema usa caixa alta
+    assert "criada na conversa" in runs.first.inner_text()
 
     # restaurar o checkpoint mais recente não muda nada
     runs.first.get_by_role("button", name="Restaurar").click()
@@ -96,7 +99,7 @@ def test_restaurar_checkpoint_anterior_cria_entrada_de_restauracao(page):
 
     # restaurar o mais antigo cria uma entrada de restauração e mantém as duas anteriores
     runs.last.get_by_role("button", name="Restaurar").click()
-    page.get_by_text("workspace restaurado").wait_for(timeout=30_000)
+    page.get_by_text("A app voltou à versão").wait_for(timeout=30_000)
     restores = _entries(page, "restore")
     restores.first.wait_for(timeout=30_000)
     assert restores.count() == 1
@@ -105,7 +108,7 @@ def test_restaurar_checkpoint_anterior_cria_entrada_de_restauracao(page):
 
     # o checkpoint posterior continua restaurável
     _entries(page, "run").first.get_by_role("button", name="Restaurar").click()
-    page.get_by_text("workspace restaurado").last.wait_for(timeout=30_000)
+    page.get_by_text("A app voltou à versão").last.wait_for(timeout=30_000)
     for _ in range(30):
         if _entries(page, "restore").count() == 2:
             break
@@ -113,5 +116,5 @@ def test_restaurar_checkpoint_anterior_cria_entrada_de_restauracao(page):
     assert _entries(page, "restore").count() == 2
 
     # checkpoint manual sem alteração nenhuma
-    page.get_by_role("button", name="Criar checkpoint agora").click()
-    page.get_by_text("Nada mudou no workspace").wait_for(timeout=30_000)
+    page.get_by_role("button", name="Guardar versão agora").click()
+    page.get_by_text("Nada mudou na app").wait_for(timeout=30_000)
