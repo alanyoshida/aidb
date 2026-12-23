@@ -163,7 +163,12 @@ def _users_panel(user: User) -> None:
         delete_message = ui.label("").classes("text-sm text-gray-600")
 
         def confirm_delete() -> None:
-            directory.delete_user(delete_target["email"], user)
+            try:
+                directory.delete_user(delete_target["email"], user)
+            except directory.OwnAccount as exc:
+                delete_dialog.close()
+                notify(str(exc), "negative")
+                return
             delete_dialog.close()
             refresh()
 

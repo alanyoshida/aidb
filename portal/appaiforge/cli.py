@@ -11,7 +11,11 @@ from .models import Base
 def create_admin(args: argparse.Namespace) -> int:
     get_engine()
     Base.metadata.create_all(get_engine())  # idempotente; Alembic é o caminho normal
-    user = create_user(args.email, args.password, "admin")
+    try:
+        user = create_user(args.email, args.password, "admin")
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     print(f"admin criado: {user.email} ({user.id})")
     return 0
 
