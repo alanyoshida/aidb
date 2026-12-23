@@ -238,3 +238,39 @@ def test_inatividade_desligada_por_configuracao(clean_db, monkeypatch):
     token = auth.create_session(user.id)
     _set_last_used(token, utcnow() - timedelta(days=3))
     assert auth.resolve_principal(token) is not None
+
+
+# --- Toda recusa de login custa o mesmo ---
+
+def test_toda_recusa_de_login_faz_o_mesmo_trabalho(clean_db, monkeypatch):
+    """E-mail inexistente, conta com hash antigo e conta com hash atual: sempre uma derivação no
+    custo atual e uma no antigo. Sem isso, a resposta rápida revelava a conta de hash antigo."""
+    from appaiforge import security
+
+    monkeypatch.setattr(security, "_LEGACY_SCRYPT_N", 2**10)
+    auth.create_user("antiga@t.local", "pw", UserType.editor)  # hash no custo "antigo" (2^10)
+    monkeypatch.setattr(security, "_SCRYPT_N", 2**11)
+    auth.create_user("nova@t.local", "pw", UserType.editor)  # hash no custo "atual" (2^11)
+    monkeypatch.setattr(auth, "_DUMMY_HASH", None)
+    monkeypatch.setattr(auth, "_LEGACY_DUMMY_HASH", None)
+    auth._dummy_hash(), auth._legacy_dummy_hash()  # os hashes de descarte são criados uma vez só
+
+    custos: list[int] = []
+    real = security._scrypt
+    monkeypatch.setattr(security, "_scrypt", lambda pw, salt, n, r, p, dklen: custos.append(n) or real(pw, salt, n, r, p, dklen))
+    for email in ("ninguem@t.local", "antiga@t.local", "nova@t.local"):
+        custos.clear()
+        with pytest.raises(auth.LoginRejected):
+            auth.authenticate(email, "senha-errada")
+        assert sorted(custos) == [2**10, 2**11], email
+
+
+def test_login_certo_nao_paga_o_trabalho_extra(clean_db, monkeypatch):
+    from appaiforge import security
+
+    auth.create_user("ana@t.local", "pw", UserType.editor)
+    custos: list[int] = []
+    real = security._scrypt
+    monkeypatch.setattr(security, "_scrypt", lambda pw, salt, n, r, p, dklen: custos.append(n) or real(pw, salt, n, r, p, dklen))
+    assert auth.authenticate("ana@t.local", "pw")
+    assert custos == [security._SCRYPT_N]

@@ -122,7 +122,8 @@ def test_login_calcula_o_hash_para_conta_inexistente(clean_db, monkeypatch):
     for email in ("existe@t.local", "nao-existe@t.local"):
         with pytest.raises(auth.LoginRejected):
             auth.authenticate(email, "senha-errada")
-    assert len(chamadas) == 2 and all(h.startswith("scrypt$") for h in chamadas)
+    # duas conferências por recusa: a da conta (ou do descarte) e a que iguala o trabalho
+    assert len(chamadas) == 4 and all(h.startswith("scrypt$") for h in chamadas)
 
 
 def test_hash_de_descarte_nunca_autentica(clean_db):
@@ -256,12 +257,16 @@ def test_token_do_broker_vale_so_no_cabecalho():
 # --- atributos da interface com texto variável (pentest A-23) ---
 
 def test_testid_guarda_o_texto_inteiro_como_valor():
-    from nicegui import ui
+    from nicegui import Client, ui
+    from nicegui.page import page
 
     from appaiforge.ui.common import testid
 
     hostile = 'user-card:a@b.c" href=javascript:alert(1) x="'
-    element = testid(ui.element("div"), hostile)
+    # com cliente próprio: sem ele, o elemento dependia do contexto deixado por outro teste do
+    # mesmo processo, e o resultado mudava com a ordem da rodada
+    with Client(page("/testid")).content:
+        element = testid(ui.element("div"), hostile)
     assert dict(element.props) == {"data-testid": hostile}
 
 

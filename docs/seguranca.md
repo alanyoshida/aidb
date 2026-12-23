@@ -378,6 +378,8 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
   ao menos 512 MiB de folga no limite de memória do portal. Os hashes antigos (N=2^14) continuam
   valendo e são regravados no próximo login de cada conta. O hash do admin de emergência vem do
   ambiente e não é regravado: gere um novo com `appaiforge hash-password` quando puder.
+  Toda recusa de login faz o mesmo trabalho (uma derivação no custo atual e uma no antigo), para o
+  tempo de resposta não distinguir e-mail inexistente, conta com hash antigo e conta com hash atual.
 - **Sessão.** Dura até 7 dias (`APPAIFORGE_SESSION_TTL_DAYS`) e cai depois de 12 horas sem uso
   (`APPAIFORGE_SESSION_IDLE_HOURS`; `0` desliga a regra). O uso é regravado no máximo a cada cinco
   minutos. Vale para login local e SSO; a sessão de emergência continua com o prazo próprio, mais
