@@ -28,5 +28,5 @@
 
 - [x] 5.1 Docker, container descartável da imagem `appaiforge/base:1.18.1` com o `afsupervisor` desta change montado e um agente falso atrás do proxy: `docker exec env` sem o token; token aceito (200), resumo e token errado recusados (401); mesmo resultado depois de `docker restart` sem reprovisionar
 - [x] 5.2 Docker, sistema provisionado pelo portal com a imagem base reconstruída e o opencode real (`portal/tests/integration/test_agent_db_mcp.py`)
-- [ ] 5.3 Kubernetes: mesmo roteiro com `kubectl exec` e reinício do container do Pod
-- [ ] 5.4 Perfil `claude-code` (shim) num container real
+- [x] 5.3 Kubernetes: mesmo roteiro com `kubectl exec` e reinício do container do Pod (cluster kind de desenvolvimento, portal 1.18.2: 401 sem token, com token errado e com o resumo; 200 com o token; igual depois de o kubelet reiniciar o container `agent` do mesmo Pod)
+- [x] 5.4 Perfil `claude-code` (shim) num container real (`portal/tests/integration/test_claude_code_e2e.py` com a imagem `claude-code:1.18.2`)
