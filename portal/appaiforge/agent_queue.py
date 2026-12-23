@@ -8,8 +8,10 @@ import json
 import logging
 import re
 import threading
+import time
 from collections import deque
 
+import httpx
 from sqlalchemy import select
 
 from . import telemetry
@@ -62,6 +64,35 @@ def _policy_decision_span(run_id: str, classification: str, decision: str) -> No
 # Eventos que mostram que o agente respondeu algo; sem nenhum deles, a execução não foi sucesso.
 _ASSISTANT_KINDS = ("message", "file_edited", "command_run", "usage")
 NO_RESPONSE_SUMMARY = "o provedor de LLM não retornou resposta (verifique chave, saldo e modelo configurados)"
+AGENT_UNAVAILABLE_SUMMARY = "o agente deste sistema não respondeu; espere alguns segundos e envie de novo"
+INTERNAL_FAILURE_SUMMARY = "a execução falhou por um erro interno do portal; envie de novo"
+
+# O container acabou de subir ou foi recriado: o proxy do harness recusa a conexão ou responde 502 até
+# o agente escutar.
+SESSION_RETRY_SECONDS = 30.0
+SESSION_RETRY_INTERVAL = 1.0
+
+
+class AgentUnavailable(Exception):
+    """O agente não respondeu dentro do prazo de espera."""
+
+
+def _agent_not_ready(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (502, 503)
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _fail_stranded_run(run_id: str) -> None:
+    """Termina como falha a run que o worker abandonou por um erro; não toca num estado final."""
+    from sqlalchemy import update
+
+    with session_scope() as s:
+        s.execute(
+            update(AgentRun)
+            .where(AgentRun.id == run_id, AgentRun.status.in_([RunStatus.running, RunStatus.awaiting_approval]))
+            .values(status=RunStatus.failed, summary=INTERNAL_FAILURE_SUMMARY, finished_at=utcnow())
+        )
 
 
 def reconcile_orphaned_runs() -> int:
@@ -266,6 +297,11 @@ class AgentQueue:
             except Exception:
                 # falha de UMA run não pode matar o worker do sistema
                 log.exception("execução da run %s falhou no worker", run_id)
+                try:
+                    _fail_stranded_run(run_id)
+                    self._end_run_span(run_id, "error")
+                except Exception:
+                    log.exception("não foi possível encerrar a run %s", run_id)
             with self._lock:
                 with session_scope() as s:
                     next_run = s.execute(
@@ -278,6 +314,19 @@ class AgentQueue:
                     self._workers.discard(system_id)
                     return
                 run_id = next_run
+
+    def _create_session(self, system_dict: dict) -> str:
+        """Cria a sessão no agente, esperando por ele se ainda estiver subindo."""
+        deadline = time.monotonic() + SESSION_RETRY_SECONDS
+        while True:
+            try:
+                return self.harness_for(system_dict).create_session(system_dict)
+            except Exception as exc:
+                if not _agent_not_ready(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise AgentUnavailable(AGENT_UNAVAILABLE_SUMMARY) from exc
+            time.sleep(SESSION_RETRY_INTERVAL)
 
     def _execute(self, system_id: str, run_id: str) -> None:
         from . import checkpoints, guidelines
@@ -341,19 +390,24 @@ class AgentQueue:
             existing_session_id = cs.harness_session_id if cs else None
             needs_reset = bool(cs and cs.context_reset)
 
-        if needs_reset or not existing_session_id:
+        session_error: Exception | None = None
+        session_id = existing_session_id
+        if not blocked and (needs_reset or not existing_session_id):
             if needs_reset:
                 buffer.push(RunEvent("session_context_reset", text="Contexto do agente reiniciado (container recriado)"))
-            session_id = self.harness_for(system_dict).create_session(system_dict)
-        else:
-            session_id = existing_session_id
+            try:
+                session_id = self._create_session(system_dict)
+            except Exception as exc:
+                log.exception("run %s: não foi possível criar a sessão do agente", run_id)
+                session_error = exc
 
-        with session_scope() as s:
-            ar = s.get(AgentRun, run_id)
-            cs = s.get(ChatSession, ar.chat_session_id) if ar and ar.chat_session_id else None
-            if cs is not None:
-                cs.harness_session_id = session_id
-                cs.context_reset = False
+        if not blocked and session_error is None:
+            with session_scope() as s:
+                ar = s.get(AgentRun, run_id)
+                cs = s.get(ChatSession, ar.chat_session_id) if ar and ar.chat_session_id else None
+                if cs is not None:
+                    cs.harness_session_id = session_id
+                    cs.context_reset = False
 
         # Por kind, não por slot único: um "command_run" repetido com um
         # "tool_output"/"usage" (ambos silenciosos no chat, _QUIET_KINDS) no
@@ -453,20 +507,22 @@ class AgentQueue:
             if blocked:
                 # motivo escrito para o editor (não é detalhe técnico): aparece no chat
                 buffer.push(RunEvent("run_blocked", text=blocked))
+            elif session_error is not None:
+                buffer.push(RunEvent("run_error", text=str(session_error)))
             else:
                 harness.run(system_dict, session_id, run.prompt, on_event)
         except SessionExpiredError:
             # sessão morta detectada ao enviar: reinicia com nova sessão e reexecuta
             log.warning("sessão opencode expirada na run %s; criando nova sessão", run_id)
             buffer.push(RunEvent("session_context_reset", text="Contexto do agente reiniciado (sessão expirada)"))
-            session_id = harness.create_session(system_dict)
-            with session_scope() as s:
-                ar = s.get(AgentRun, run_id)
-                cs = s.get(ChatSession, ar.chat_session_id) if ar and ar.chat_session_id else None
-                if cs is not None:
-                    cs.harness_session_id = session_id
-                    cs.context_reset = False
             try:
+                session_id = self._create_session(system_dict)
+                with session_scope() as s:
+                    ar = s.get(AgentRun, run_id)
+                    cs = s.get(ChatSession, ar.chat_session_id) if ar and ar.chat_session_id else None
+                    if cs is not None:
+                        cs.harness_session_id = session_id
+                        cs.context_reset = False
                 harness.run(system_dict, session_id, run.prompt, on_event)
             except Exception as exc:
                 log.exception("run %s falhou após reinício de sessão", run_id)
