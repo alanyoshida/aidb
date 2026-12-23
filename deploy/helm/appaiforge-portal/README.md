@@ -46,8 +46,8 @@ As seções abaixo usam o chart pela pasta, como no `kind` de validação local.
   igual às imagens dos sistemas):
 
   ```bash
-  docker build -f deploy/portal.Dockerfile -t appaiforge/portal:1.19.1 .
-  kind load docker-image appaiforge/portal:1.19.1 --name appaiforge-dev
+  docker build -f deploy/portal.Dockerfile -t appaiforge/portal:1.20.0 .
+  kind load docker-image appaiforge/portal:1.20.0 --name appaiforge-dev
   ```
 
 ## Instalar
@@ -67,11 +67,11 @@ admin semeado em dev.
 
 | Valor | Default | O quê |
 |---|---|---|
-| `image.repository` / `image.tag` | `appaiforge/portal` / `1.19.1` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
+| `image.repository` / `image.tag` | `appaiforge/portal` / `1.20.0` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
 | `resources` | pedido de 100m de CPU e 256Mi; limite de 2Gi de memória, sem limite de CPU | recursos do portal; `postgres`, observabilidade e Traefik têm os seus, também com padrão |
 | `portal.harnessMode` | `fake` | `fake` = sem LLM real (dev/E2E); `opencode` = chat real |
-| `portal.baseImage` | `appaiforge/base:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
-| `portal.claudeCodeImage` | `appaiforge/claude-code:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
+| `portal.baseImage` | `appaiforge/base:1.20.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
+| `portal.claudeCodeImage` | `appaiforge/claude-code:1.20.0` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
 | `portal.systemImagePullSecrets` | `[]` | Secrets de pull dos Pods de sistema (registro privado), criados no namespace dos sistemas |
 | `portal.systemsNamespace` | namespace da release | onde o driver provisiona os Pods de sistema; a Role do portal é criada nele, e um namespace diferente do da release precisa existir antes do `helm install` |
 | `portal.seedDemoAdmin` | `true` | semeia `admin@appaiforge.local` com senha aleatória, que sai uma vez no log do portal (nunca em produção) |
