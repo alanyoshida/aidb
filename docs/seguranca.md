@@ -120,7 +120,8 @@ comparação em tempo constante.
   SHA-256, ou com um perfil que não declara a forma de autenticação, não sobe o agente. A app sobe
   normalmente. A variável antiga `AIDB_HARNESS_TOKEN` não é lida.
 - **App gerada no modo `sandboxed`**: sobe com uma regra de rede (Landlock) que nega conexão TCP
-  às portas do harness. Sem ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
+  às portas do harness, e com um filtro que nega MPTCP e SCTP, que contornariam essa regra. Sem
+  ela, a app falaria com o agente por `127.0.0.1`, já que os dois dividem
   o namespace de rede. Dentro desse domínio a app também deixa de ler o ambiente dos outros
   processos do container pelo `/proc`.
 
@@ -162,7 +163,8 @@ agente gerar (bash, python, o script que ele escrever) e **irrevogáveis** depoi
 
 - **seccomp** nega um denylist de syscalls perigosas (`ptrace`, `bpf`, `mount`, `setns`,
   `perf_event_open`, `process_vm_readv`/`writev`, `pivot_root`, `io_uring_setup`, `unshare` com
-  `CLONE_NEWUSER`) — tudo o mais é permitido.
+  `CLONE_NEWUSER`) e socket IP de fluxo com protocolo diferente de TCP (MPTCP, SCTP), que o
+  Landlock de rede não confere — tudo o mais é permitido.
 - **Landlock de filesystem** nega acesso fora do declarado no perfil do agente
   (`appaiforge/agent_profiles.py`): leitura+execução só em `/workspace`, `/opencode-config`,
   `/usr`, `/lib`, `/opt`, `/proc`, `/dev` e um conjunto explícito de arquivos sob `/etc`
@@ -477,7 +479,7 @@ O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `
 - **Outros workloads do cluster.** Nas portas liberadas (443, a do banco), o sistema ainda alcança Pods de terceiros que não tenham `NetworkPolicy` própria. Para negar, inclua as faixas de Pods e de Services do cluster em `networkPolicy.egressExceptCidrs`, desde que nenhum banco ou proxy de pacotes dos sistemas fique nelas: um banco dentro do cluster deixa de conectar. O DNS do cluster e o portal continuam alcançáveis, porque são liberados por rótulo.
 - **API interna do portal.** Os sidecars precisam chamar o portal, então o Pod do sistema alcança os Pods do portal em TCP. O que protege os endpoints internos é o token de serviço de cada um, não a rede.
 - **O nó onde o Pod roda.** No `kindnet`, o Pod de um sistema alcança o próprio nó em qualquer porta, com ou sem política: o kube-apiserver (direto na 6443 e pelo Service `kubernetes`) e o kubelet (10250) conectam mesmo com as faixas de Pods e de Services em `egressExceptCidrs` (medido no `kind` 0.30.0). O que protege os dois é a autenticação deles. Outros CNIs tratam o nó de forma diferente: teste no seu.
-- **Tráfego que vem do nó.** O que sai do próprio nó (kubelet, um Traefik com `hostNetwork`) costuma ser aceito pelo CNI sem passar pela política. Um Traefik com `hostNetwork` em outro nó precisa da faixa dos nós em `networkPolicy.ingressController.cidrs`. Esse caso não foi testado.
+- **Tráfego que vem do nó.** Um Traefik com `hostNetwork` chega ao Pod com o endereço do nó, que seletor de Pod não casa: ele precisa de `networkPolicy.ingressController.cidrs`. Não conte com o CNI aceitar o que sai do próprio nó: no `kind` (kindnet), só o tráfego de processos root do nó passa, e o Traefik, que não roda como root, é barrado. O endereço a liberar é o que o Pod vê como origem. No `kind`, é o do nó na rede de Pods (o primeiro da faixa de Pods do nó, por exemplo `10.244.0.1/32`); a faixa dos nós não funciona lá. Testado no `kind` de um nó só; com o controlador em outro nó, a origem depende do CNI.
 - **IPv6.** A regra de saída só libera IPv4. Num cluster de pilha dupla, a saída IPv6 dos sistemas fica negada.
 
 ### Atualizar uma instalação anterior

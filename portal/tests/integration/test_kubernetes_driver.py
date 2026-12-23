@@ -32,6 +32,10 @@ def k8s_env(tmp_path, monkeypatch):
     monkeypatch.setenv("APPAIFORGE_HOST_CONFIG_DIR", str(tmp_path / "configs"))
     monkeypatch.setenv("APPAIFORGE_PROVISIONING_DRIVER", "kubernetes")
     monkeypatch.setenv("APPAIFORGE_K8S_NAMESPACE", "appaiforge-test")
+    # O Traefik do kind roda com hostNetwork: chega ao Pod com o endereço do nó na rede de Pods,
+    # que seletor de Pod não casa. Sem esta faixa, a política de rede do sistema o barra.
+    monkeypatch.setenv("APPAIFORGE_K8S_INGRESS_CIDRS",
+                       os.environ.get("APPAIFORGE_TEST_K8S_INGRESS_CIDRS") or _node_pod_gateways())
     # forwardAuth das rotas de app (change add-oidc-sso) chama o portal pelo DNS do Service
     # do portal implantado no cluster pelo chart; precisa ser uma versão com
     # /internal/edge/auth/{slug}.
@@ -50,6 +54,14 @@ def _k8s_api():
     from kubernetes import client as k8s
 
     return k8s.CoreV1Api()
+
+
+def _node_pod_gateways() -> str:
+    """Endereço de cada nó na rede de Pods (o primeiro da faixa de Pods do nó), como /32."""
+    import ipaddress
+
+    nodes = _k8s_api().list_node().items
+    return ",".join(f"{ipaddress.ip_network(n.spec.pod_cidr)[1]}/32" for n in nodes if n.spec.pod_cidr)
 
 
 def _wait_pod_running(pod_name: str, timeout_s: int = 30) -> None:
@@ -780,6 +792,7 @@ def test_historico_legado_migrado_no_kubernetes(system):
     from appaiforge import checkpoints
     from appaiforge.db import session_scope
     from appaiforge.edge import system_container_name
+    from tests.conftest import admin_user
     from appaiforge.models import Checkpoint
     from appaiforge.provisioning import provision_system
 
@@ -802,7 +815,7 @@ def test_historico_legado_migrado_no_kubernetes(system):
 
     checkpoints.ensure_repo(system)
     assert checkpoints._git(system, "rev-parse", "HEAD") == shas[-1]
-    checkpoints.rollback(system, shas[0])
+    checkpoints.rollback(system, shas[0], author=admin_user())
     assert _exec_agent(system, "cat /workspace/app.txt") == "v1"
     # o agente continua dono do que o portal escreveu
     _exec_agent(system, "echo editado >> /workspace/app.txt")

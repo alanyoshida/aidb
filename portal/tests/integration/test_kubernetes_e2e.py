@@ -142,7 +142,8 @@ def k8s_e2e_system(k8s_env, clean_db, fake_anthropic_stub_k8s, monkeypatch):
     get_settings.cache_clear()
 
     catalog.ensure_presets()
-    editor = auth.create_user("e2e-k8s@t.local", "pw", UserType.editor.value)
+    # só um administrador escolhe o provedor de LLM de um sistema
+    editor = auth.create_user("e2e-k8s@t.local", "pw", UserType.admin.value)
     sys = create_system(
         editor, "Sistema E2E K8s", f"e2e-k8s-{os.urandom(3).hex()}",
         agent_profile="claude-code", provider="anthropic",

@@ -166,7 +166,7 @@ Só tem efeito num cluster cujo CNI aplica `NetworkPolicy`. Num cluster que não
 Ajustes comuns:
 
 - **Traefik de fora do chart** (`traefik.enabled=false`): informe `networkPolicy.ingressController.namespace` e, se os rótulos dos Pods dele forem outros, `podLabels`.
-- **Traefik com `hostNetwork`:** a faixa dos nós em `networkPolicy.ingressController.cidrs`.
+- **Traefik com `hostNetwork`:** em `networkPolicy.ingressController.cidrs`, o endereço com que ele chega ao Pod. No `kind`, é o do nó na rede de Pods (o primeiro da faixa de Pods do nó, como `10.244.0.1/32`), não a faixa dos nós.
 - **NodeLocal DNSCache:** o endereço dele em `networkPolicy.dns.cidrs`.
 - **Negar o resto do cluster:** as faixas de Pods e de Services em `networkPolicy.egressExceptCidrs`, se nenhum banco ou proxy de pacotes dos sistemas ficar nelas.
 

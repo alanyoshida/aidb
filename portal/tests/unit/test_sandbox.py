@@ -457,3 +457,52 @@ def test_build_seccomp_filter_real_nega_ptrace_e_permite_memfd_create():
     assert resultado.get("erro") is None, resultado
     assert resultado["ptrace_negado"] is True
     assert resultado["memfd_create_permitido"] is True
+
+
+_NON_TCP_SCRIPT = """
+import errno, json, socket, sys
+sys.path.insert(0, sys.argv[1])
+from afsupervisor import sandbox
+
+server = socket.create_server(("127.0.0.1", 0))
+port = server.getsockname()[1]
+if sys.argv[2] == "agente":
+    sandbox.build_seccomp_filter().load()
+    sandbox.apply_landlock_net(connect_tcp_ports=[53], bind_tcp_ports=[])
+else:
+    assert sandbox.apply_app_net_deny([port])
+
+def attempt(proto, flags=0):
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | flags, proto)
+        s.settimeout(3)
+        s.connect(("127.0.0.1", port))
+        return "conectou"
+    except OSError as exc:
+        return errno.errorcode[exc.errno]
+
+print(json.dumps({"tcp": attempt(0), "tcp_explicito": attempt(socket.IPPROTO_TCP),
+                  "mptcp": attempt(262), "mptcp_cloexec": attempt(262, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK),
+                  "sctp": attempt(132),
+                  "tcp6": bool(socket.socket(socket.AF_INET6, socket.SOCK_STREAM))}))
+"""
+
+
+@pytest.mark.sandbox
+@pytest.mark.parametrize("quem", ["agente", "app"])
+def test_mptcp_nao_contorna_a_regra_de_portas(quem):
+    """O Landlock só confere TCP: por MPTCP a mesma porta negada era alcançável. Processo à parte
+    porque o confinamento é irrevogável."""
+    import json
+    import subprocess
+    import sys
+
+    if sandbox.landlock_abi() < 4:
+        pytest.skip("kernel sem direitos de rede no Landlock")
+    base = os.path.dirname(os.path.dirname(os.path.abspath(sandbox.__file__)))
+    out = subprocess.run([sys.executable, "-c", _NON_TCP_SCRIPT, base, quem],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-1500:]
+    result = json.loads(out.stdout)
+    assert result == {"tcp": "EACCES", "tcp_explicito": "EACCES", "mptcp": "EPROTONOSUPPORT",
+                      "mptcp_cloexec": "EPROTONOSUPPORT", "sctp": "EPROTONOSUPPORT", "tcp6": True}

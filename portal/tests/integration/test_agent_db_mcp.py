@@ -286,9 +286,12 @@ exec(sys.argv[1], helper.__dict__)
 import sqlalchemy
 
 client = helper.bigquery_client("dados")
-# DDL qualificada: o emulador trava em DDL sem dataset (o BigQuery real aceita); o resto usa o
-# dataset padrão da conexão, que o helper configura
-client.query("CREATE TABLE e2e.pedidos (id INT64, nome STRING)").result(timeout=60)
+# DDL pela app é recusada pelo gate; a tabela já existe (o teste a criou direto no emulador)
+try:
+    client.query("CREATE TABLE e2e.outra (id INT64)").result(timeout=60)
+    ddl = "passou"
+except Exception as exc:
+    ddl = str(exc)
 client.query("INSERT INTO pedidos (id, nome) VALUES (1, 'parafuso'), (2, 'porca')").result(timeout=60)
 with helper.bigquery_engine("dados").connect() as conn:
     rows = [list(r) for r in conn.execute(sqlalchemy.text("SELECT id, nome FROM pedidos ORDER BY id"))]
@@ -302,7 +305,7 @@ try:
     outro = "passou"
 except urllib.error.HTTPError as exc:
     outro = f"{exc.code} {json.loads(exc.read())['error']['message']}"
-print(json.dumps({"rows": rows, "outro_projeto": outro}))
+print(json.dumps({"rows": rows, "outro_projeto": outro, "ddl": ddl}))
 '''
 
 
@@ -336,7 +339,8 @@ def bigquery_emulator(docker_env):
 
 def test_bigquery_app_usa_o_gateway_sem_a_chave_e_agente_so_o_mcp(system, docker_env, bigquery_emulator,
                                                                    register_connection, monkeypatch):
-    """Task 4.1: a app (helper canônico) cria, insere e lê pelo gateway do sidecar; nenhum processo
+    """Task 4.1: a app (helper canônico) insere e lê pelo gateway do sidecar, e não cria tabela (o
+    gate recusa DDL também no BigQuery); nenhum processo
     do container do sistema tem a chave; o agente confinado não alcança o gateway e lê pelo MCP.
 
     O emulador não valida escopo: o `read_only` contra o Google fica no teste do escopo pedido
@@ -358,6 +362,16 @@ def test_bigquery_app_usa_o_gateway_sem_a_chave_e_agente_so_o_mcp(system, docker
     assert "agent_port" not in entry
     assert entry["app_port"] not in profile["connect_tcp_ports"]
 
+    # a tabela nasce fora da app: DDL não passa pelo gate
+    import urllib.request
+
+    urllib.request.urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{bigquery_emulator}/bigquery/v2/projects/bq-test/datasets/e2e/tables",
+        data=json.dumps({
+            "tableReference": {"projectId": "bq-test", "datasetId": "e2e", "tableId": "pedidos"},
+            "schema": {"fields": [{"name": "id", "type": "INT64"}, {"name": "nome", "type": "STRING"}]},
+        }).encode(), method="POST", headers={"Content-Type": "application/json"}), timeout=15)
+
     # a app gerada, pelo helper
     result = container.exec_run(["timeout", "180", "python3", "-c", _APP_BQ_SCRIPT, inspect.getsource(helper)])
     output = result.output.decode()
@@ -365,6 +379,7 @@ def test_bigquery_app_usa_o_gateway_sem_a_chave_e_agente_so_o_mcp(system, docker
     app = json.loads(output.strip().splitlines()[-1])
     print(json.dumps(app, ensure_ascii=False))  # saída registrada no PR
     assert app["rows"] == [[1, "parafuso"], [2, "porca"]]
+    assert "sempre bloqueada pelo gate" in app["ddl"]
     assert app["outro_projeto"].startswith("403 ") and "só alcança o projeto bq-test" in app["outro_projeto"]
 
     # nenhum processo do container do sistema (app, supervisor, agente) tem a chave
