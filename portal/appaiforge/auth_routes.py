@@ -5,6 +5,7 @@ Login e logout são rotas FastAPI — não handlers NiceGUI — para poder devol
 `oidc.py` e reaproveitam `set_session_cookie`/`safe_next` daqui.
 """
 
+import asyncio
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -128,7 +129,8 @@ async def login_local(request: Request) -> JSONResponse:
             _audit_breakglass(email, False, ip)
         return JSONResponse({"ok": False, "error": "bloqueado"}, status_code=429)
     try:
-        token = auth.authenticate(email, password)
+        # fora do laço de eventos: a derivação da senha leva ~0,5 s
+        token = await asyncio.to_thread(auth.authenticate, email, password)
     except auth.LoginRejected:
         rate_limiter.record_failure(ip, email)
         if breakglass:

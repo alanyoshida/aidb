@@ -313,3 +313,25 @@ As operações de administração de usuários e grupos MUST conferir no banco, 
 #### Scenario: Administrador rebaixado com a tela aberta
 - **WHEN** um administrador rebaixado a editor tenta criar um usuário numa tela aberta antes do rebaixamento
 - **THEN** a operação é recusada
+
+### Requirement: Custo do hash de senha
+O portal MUST gerar hashes de senha com scrypt N=2^17, r=8, p=1. Hashes de custo menor MUST continuar valendo e MUST ser regravados no custo atual no próximo login bem-sucedido da conta, exceto o do admin de emergência.
+
+#### Scenario: Login com hash antigo
+- **WHEN** uma conta com hash de custo menor entra com a senha certa
+- **THEN** o login é aceito e o hash da conta passa ao custo atual
+
+#### Scenario: Senha errada
+- **WHEN** a senha informada está errada
+- **THEN** o hash da conta não muda
+
+### Requirement: Sessão expira por inatividade
+Uma sessão MUST deixar de valer depois de 12 horas sem uso, valor configurável, mesmo dentro do prazo total. O limite MUST valer também para a identidade guardada em uma tela aberta.
+
+#### Scenario: Sessão parada
+- **WHEN** uma sessão fica mais de 12 horas sem uso
+- **THEN** o próximo pedido com ela é tratado como não autenticado
+
+#### Scenario: Sessão em uso
+- **WHEN** uma sessão é usada antes do limite
+- **THEN** a contagem de inatividade recomeça

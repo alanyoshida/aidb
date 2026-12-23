@@ -432,3 +432,103 @@ def test_senha_comum_nao_muda_de_forma():
 def test_host_com_delimitador_de_url_e_recusado(host):
     with pytest.raises(connections.ConnectionFailed, match="host"):
         connections.test_connection("postgres", host, 5432, "d", "u", "p")
+
+
+# --- TLS por conexão (pentest A-16) ---
+
+def _ca_pem() -> str:
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ca-de-teste")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_dsn_sem_tls_fica_como_sempre_foi():
+    conn = DbConnection(kind="postgres", host="pg.interno", port=5432, database="app", username="u")
+    assert connections.connection_string(conn, "pw") == "postgresql://u:pw@pg.interno:5432/app"
+    conn.tls_mode = "disable"
+    assert "?" not in connections.connection_string(conn, "pw")
+
+
+def test_dsn_leva_o_modo_e_a_ca():
+    import base64
+    from urllib.parse import parse_qs, urlparse
+
+    ca = _ca_pem()
+    conn = DbConnection(kind="mysql", host="my.interno", port=3306, database="app", username="u",
+                        tls_mode="verify-full", tls_ca=ca)
+    parsed = urlparse(connections.connection_string(conn, "p@ss"))
+    query = parse_qs(parsed.query)
+    assert parsed.hostname == "my.interno" and query["sslmode"] == ["verify-full"]
+    raw = query["sslrootcert_b64"][0]
+    assert base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode() == ca
+    conn.tls_mode = "require"  # a CA só vale quando o certificado é conferido
+    assert connections.connection_string(conn, "p@ss").endswith("/app?sslmode=require")
+
+
+def test_modo_e_ca_sao_validados():
+    ca = _ca_pem()
+    assert connections._clean_tls("postgres", None, None) == ("disable", None)
+    assert connections._clean_tls("postgres", "require", ca) == ("require", None)
+    assert connections._clean_tls("mysql", "verify-full", f"  {ca}  ")[1].strip() == ca.strip()
+    assert connections._clean_tls("bigquery", "verify-full", ca) == ("disable", None)
+    with pytest.raises(ValueError, match="modo de TLS"):
+        connections._clean_tls("postgres", "prefer", None)
+    for lixo in ("isto não é um certificado", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"):
+        with pytest.raises(ValueError, match="PEM"):
+            connections._clean_tls("postgres", "verify-full", lixo)
+
+
+def test_exigir_tls_num_banco_sem_tls_falha_no_cadastro(people, target):
+    """O Postgres dos testes não tem TLS: exigir não pode recuar para texto puro."""
+    with pytest.raises(connections.ConnectionFailed):
+        connections.create_connection("com-tls", **target, tls_mode="require", actor=people["dba"])
+    view = connections.create_connection("sem-tls", **target, tls_mode="disable", actor=people["dba"])
+    assert view["tls_mode"] == "disable" and view["tls_ca"] == ""
+
+
+def test_mudar_o_tls_testa_de_novo_e_reinicia_os_sistemas(people, target, refreshes):
+    a = create_system(people["editor"], "A", "cat-tls")
+    view = connections.create_connection("banco", **target, actor=people["dba"])
+    connections.grant_connection(view["id"], a.id, "principal", actor=people["dba"])
+    grant = connections.list_system_connections(a.id)[0]
+    connections.activate(a, grant["grant_id"], actor=people["editor"])
+    refreshes.clear()
+    edit = {k: target[k] for k in ("host", "port", "database", "username")}
+    with pytest.raises(connections.ConnectionFailed):  # o banco não tem TLS: a troca é recusada
+        connections.update_connection(view["id"], "banco", **edit, tls_mode="require", actor=people["dba"])
+    assert connections.get_catalog_connection(view["id"])["tls_mode"] == "disable" and not refreshes
+
+    testes = []
+    with patch.object(connections, "test_connection", lambda *a: testes.append(a[6:])):
+        connections.update_connection(view["id"], "banco", **edit, tls_mode="require", actor=people["dba"])
+        assert testes == [("require", None)] and refreshes == [[a.id]]
+        # sem `tls_mode`, a edição mantém o TLS e não testa nem reinicia nada
+        connections.update_connection(view["id"], "banco", **edit, actor=people["dba"])
+    assert testes == [("require", None)] and len(refreshes) == 1
+    assert connections.get_catalog_connection(view["id"])["tls_mode"] == "require"
+    with session_scope() as s:
+        conn = s.get(DbConnection, view["id"])
+        assert connections.connection_string(conn, "x").endswith("?sslmode=require")
+
+
+def test_dono_do_sistema_nao_ve_o_tls(people, target):
+    a = create_system(people["editor"], "A", "cat-tls-dono")
+    view = connections.create_connection("banco", **target, actor=people["dba"])
+    connections.grant_connection(view["id"], a.id, "principal", actor=people["dba"])
+    owner = connections.list_system_connections(a.id)[0]
+    assert "tls_mode" not in owner and "tls_ca" not in owner

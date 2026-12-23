@@ -488,3 +488,10 @@ O compose de produção MUST recusar subir sem `APPAIFORGE_API_GATEWAY_SERVICE_T
 #### Scenario: Variável ausente
 - **WHEN** o compose de produção é iniciado sem a variável
 - **THEN** o `docker compose` falha com a mensagem que diz como gerá-la
+
+### Requirement: Imagem sem vulnerabilidade crítica corrigível
+A CI MUST reprovar uma imagem que tenha vulnerabilidade crítica com correção disponível. Uma exceção MUST ter motivo e validade.
+
+#### Scenario: Vulnerabilidade crítica com correção
+- **WHEN** uma imagem construída tem vulnerabilidade crítica que já tem correção e nenhuma exceção vigente
+- **THEN** o job de imagens falha

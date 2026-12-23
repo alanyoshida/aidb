@@ -44,12 +44,14 @@ from urllib.parse import unquote, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gate_policy import decide  # noqa: E402  (decisão por listener e modo)
 import portal_gate  # noqa: E402
+import upstream_tls  # noqa: E402
 
 GateContext = portal_gate.GateContext
 
 # capabilities (subconjunto suficiente pro handshake trust + auth upstream real)
 LONG_PASSWORD = 0x00000001
 CONNECT_WITH_DB = 0x00000008
+CLIENT_SSL = 0x00000800
 PROTOCOL_41 = 0x00000200
 TRANSACTIONS = 0x00002000
 SECURE_CONNECTION = 0x00008000
@@ -78,10 +80,14 @@ class UpstreamConfig:
     user: str
     password: str
     database: str
+    # TLS com o banco (`upstream_tls`): "disable", "require" ou "verify-full", e a CA em PEM
+    tls_mode: str = "disable"
+    tls_ca: str = ""
 
     @classmethod
     def from_dsn(cls, dsn: str) -> "UpstreamConfig":
         p = urlparse(dsn)
+        tls_mode, tls_ca = upstream_tls.from_query(p.query)
         return cls(
             host=p.hostname or "127.0.0.1",
             port=p.port or 3306,
@@ -89,6 +95,8 @@ class UpstreamConfig:
             user=unquote(p.username or ""),
             password=unquote(p.password or ""),
             database=unquote((p.path or "").lstrip("/")),
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
         )
 
 
@@ -233,9 +241,21 @@ async def upstream_auth(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     plugin = hs[pos:].rstrip(b"\x00").decode() if caps & PLUGIN_AUTH else "mysql_native_password"
     seed = seed_part1 + seed_part2
 
+    # TLS: o pedido vai antes de qualquer credencial, e o resto do handshake segue cifrado
+    client_caps, reply_seq = CLIENT_CAPS, 1
+    tls = upstream_tls.context(cfg.tls_mode, cfg.tls_ca)
+    if tls is not None:
+        if not caps & CLIENT_SSL:
+            raise ProtocolError("a conexão exige TLS e o banco não oferece")
+        client_caps |= CLIENT_SSL
+        write_packet(writer, 1, struct.pack("<I", client_caps) + struct.pack("<I", 1 << 24) + bytes([45]) + b"\x00" * 23)
+        await writer.drain()
+        await upstream_tls.upgrade(reader, writer, tls, cfg.host)
+        reply_seq = 2
+
     def handshake_response(plugin_name: str, token: bytes) -> bytes:
         return (
-            struct.pack("<I", CLIENT_CAPS) + struct.pack("<I", 1 << 24) + bytes([45]) + b"\x00" * 23
+            struct.pack("<I", client_caps) + struct.pack("<I", 1 << 24) + bytes([45]) + b"\x00" * 23
             + cfg.user.encode() + b"\x00"
             + bytes([len(token)]) + token
             + cfg.database.encode() + b"\x00"
@@ -243,7 +263,7 @@ async def upstream_auth(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         )
 
     token = caching_sha2_token(cfg.password, seed) if plugin == "caching_sha2_password" else native_token(cfg.password, seed)
-    write_packet(writer, 1, handshake_response(plugin, token))
+    write_packet(writer, reply_seq, handshake_response(plugin, token))
     await writer.drain()
 
     while True:
@@ -266,6 +286,10 @@ async def upstream_auth(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         if head == 0x01:  # AuthMoreData (caching_sha2)
             sub = payload[1]
             if sub == 0x03:  # fast auth success — o OK vem no próximo pacote
+                continue
+            if sub == 0x04 and tls is not None:  # full auth sob TLS: o servidor espera a senha direta
+                write_packet(writer, seq + 1, cfg.password.encode() + b"\x00")
+                await writer.drain()
                 continue
             if sub == 0x04:  # full auth: pede a chave pública e cifra
                 write_packet(writer, seq + 1, b"\x02")

@@ -13,6 +13,14 @@ os.environ.setdefault("APPAIFORGE_SECRET_KEY", "test-secret-key")
 # os bancos e o GitLab dos testes rodam em 127.0.0.1; o filtro de destinos é testado à parte
 os.environ.setdefault("APPAIFORGE_DESTINATION_ALLOW_LOOPBACK", "true")
 
+# O custo real do scrypt (~0,5 s e 128 MiB por senha) tornaria a suíte lenta à toa; o custo de
+# produção é conferido em test_security.py.
+from appaiforge import security as _security  # noqa: E402
+
+if not hasattr(_security, "PRODUCTION_SCRYPT_N"):  # o conftest pode ser importado mais de uma vez
+    _security.PRODUCTION_SCRYPT_N = _security._SCRYPT_N
+    _security._SCRYPT_N = 2**10
+
 _PARALLEL_DIRS = ("tests/unit", "tests/bdd")
 
 

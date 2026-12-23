@@ -145,3 +145,96 @@ def test_create_admin_recusa_campos_em_branco(clean_db, capsys):
     assert cli.main(["create-admin", "--email", "adm@t.local", "--password", ""]) == 1
     assert "informe" in capsys.readouterr().err
     assert directory.list_users() == []
+
+
+# --- Regravação do hash e inatividade (pentest A-21 e A-36) ---
+
+def test_login_regrava_hash_de_custo_menor(clean_db, monkeypatch):
+    from appaiforge import security
+    from appaiforge.db import session_scope
+    from appaiforge.models import User
+
+    auth.create_user("velho@t.local", "pw-antiga", UserType.editor)
+    with session_scope() as s:
+        antes = s.query(User).filter_by(email="velho@t.local").one().password_hash
+    monkeypatch.setattr(security, "_SCRYPT_N", 2**11)
+    assert auth.authenticate("velho@t.local", "pw-antiga")
+    with session_scope() as s:
+        depois = s.query(User).filter_by(email="velho@t.local").one().password_hash
+    assert antes.startswith("scrypt$1024$") and depois.startswith("scrypt$2048$")
+    assert auth.authenticate("velho@t.local", "pw-antiga")  # a senha segue valendo
+    with session_scope() as s:
+        assert s.query(User).filter_by(email="velho@t.local").one().password_hash == depois
+
+
+def test_senha_errada_nao_regrava_hash(clean_db, monkeypatch):
+    from appaiforge import security
+    from appaiforge.db import session_scope
+    from appaiforge.models import User
+
+    auth.create_user("velho@t.local", "pw-antiga", UserType.editor)
+    monkeypatch.setattr(security, "_SCRYPT_N", 2**11)
+    with pytest.raises(auth.LoginRejected):
+        auth.authenticate("velho@t.local", "errada")
+    with session_scope() as s:
+        assert s.query(User).filter_by(email="velho@t.local").one().password_hash.startswith("scrypt$1024$")
+
+
+def _set_last_used(token, when):
+    from appaiforge.db import session_scope
+    from appaiforge.models import Session as DbSession
+
+    with session_scope() as s:
+        s.get(DbSession, auth._token_fingerprint(token)).last_used_at = when
+
+
+def test_sessao_parada_alem_do_limite_cai(clean_db):
+    from appaiforge.models import utcnow
+
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id)
+    _set_last_used(token, utcnow() - timedelta(hours=11))
+    assert auth.resolve_principal(token) is not None
+    _set_last_used(token, utcnow() - timedelta(hours=13))
+    assert auth.resolve_principal(token) is None
+
+
+def test_uso_renova_a_inatividade_sem_gravar_a_cada_pedido(clean_db):
+    from appaiforge.db import session_scope
+    from appaiforge.models import Session as DbSession
+    from appaiforge.models import utcnow
+
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id)
+    sid = auth._token_fingerprint(token)
+    antigo = utcnow() - timedelta(hours=11)
+    _set_last_used(token, antigo)
+    assert auth.resolve_principal(token) is not None
+    with session_scope() as s:
+        renovado = s.get(DbSession, sid).last_used_at
+    assert renovado > antigo + timedelta(hours=10)
+    assert auth.resolve_principal(token) is not None
+    with session_scope() as s:
+        assert s.get(DbSession, sid).last_used_at == renovado  # dentro de 5 min não regrava
+
+
+def test_identidade_guardada_na_tela_cai_com_a_inatividade(clean_db):
+    from appaiforge.models import utcnow
+
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id)
+    principal = auth.resolve_principal(token)
+    assert auth.current_identity(principal) is not None
+    _set_last_used(token, utcnow() - timedelta(hours=13))
+    assert auth.current_identity(principal) is None
+
+
+def test_inatividade_desligada_por_configuracao(clean_db, monkeypatch):
+    from appaiforge.config import get_settings
+    from appaiforge.models import utcnow
+
+    monkeypatch.setattr(get_settings(), "session_idle_hours", 0)
+    user = auth.create_user("ana@t.local", "pw", UserType.editor)
+    token = auth.create_session(user.id)
+    _set_last_used(token, utcnow() - timedelta(days=3))
+    assert auth.resolve_principal(token) is not None

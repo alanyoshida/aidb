@@ -14,6 +14,16 @@ from .status import render_dot, tone_for_color
 
 KIND_OPTIONS = {"postgres": "PostgreSQL", "mysql": "MySQL", "bigquery": "BigQuery"}
 KIND_DEFAULT_PORT = {"postgres": 5432, "mysql": 3306, "bigquery": 0}
+TLS_OPTIONS = {
+    "disable": "Sem TLS",
+    "require": "Exigir TLS",
+    "verify-full": "Exigir TLS e validar o certificado",
+}
+TLS_HINTS = {
+    "disable": "A conexão entre o sistema e o banco vai em texto puro.",
+    "require": "Cifra a conexão, sem conferir o certificado: protege de quem só escuta a rede.",
+    "verify-full": "Cifra e confere o certificado pelo nome do host. Sem CA informada, valem as CAs públicas.",
+}
 STATUS_COLOR = {"healthy": "positive", "degraded": "negative", "unknown": "neutral"}
 STATUS_LABEL = {"healthy": "saudável", "degraded": "degradada", "unknown": "não verificada"}
 MODE_LABELS = connections.MODE_LABELS
@@ -348,6 +358,12 @@ class _ConnectionForm:
                 self.database = ui.input("Banco").classes("w-full").props("data-testid=conn-database")
                 self.username = ui.input("Usuário").classes("w-full").props("data-testid=conn-user")
                 self.password = ui.input("Senha", password=True).classes("w-full").props("data-testid=conn-password")
+                self.tls_mode = ui.select(TLS_OPTIONS, value="disable", label="TLS com o banco",
+                                          on_change=lambda e: self._on_tls(e.value)).classes("w-full").props(
+                    "data-testid=conn-tls-mode")
+                self.tls_ca = ui.textarea("Certificado da CA em PEM (opcional)").classes("w-full").props(
+                    "data-testid=conn-tls-ca autogrow input-class=font-mono")
+                self.tls_hint = ui.label("").classes("text-xs text-gray-600")
             with ui.column().classes("w-full gap-1") as self.bq_fields:
                 self.bq_project = ui.input("Project ID").classes("w-full").props("data-testid=conn-bq-project")
                 self.bq_dataset = ui.input("Dataset").classes("w-full").props("data-testid=conn-bq-dataset")
@@ -373,10 +389,16 @@ class _ConnectionForm:
         if not is_bq and self.editing is None:
             self.port.set_value(KIND_DEFAULT_PORT.get(kind, 5432))
 
+    def _on_tls(self, mode: str | None) -> None:
+        self.tls_ca.set_visibility(mode == "verify-full")
+        _say(self.tls_hint, TLS_HINTS.get(mode or "disable", ""))
+
     def _reset(self) -> None:
         for field in (self.name, self.host, self.database, self.username, self.password, self.bq_project,
-                      self.bq_dataset, self.bq_json, self.description):
+                      self.bq_dataset, self.bq_json, self.description, self.tls_ca):
             field.set_value("")
+        self.tls_mode.set_value("disable")
+        self._on_tls("disable")
         _say(self.bq_email, "")
         _say(self.secret_hint, "")
         _say(self.affected, "")
@@ -410,11 +432,14 @@ class _ConnectionForm:
             self.port.set_value(c["port"])
             self.database.set_value(c["database"])
             self.username.set_value(c["username"])
+            self.tls_mode.set_value(c.get("tls_mode") or "disable")
+            self.tls_ca.set_value(c.get("tls_ca") or "")
+            self._on_tls(self.tls_mode.value)
             _say(self.secret_hint, "Deixe a senha vazia para manter a atual.")
         active = [s for s in connections.connection_systems(c["id"]) if s["active"]]
         if active:
             names = ", ".join(s["slug"] for s in active)
-            _say(self.affected, f"Ativa em: {names}. Mudar endereço ou credencial reinicia esses sistemas.")
+            _say(self.affected, f"Ativa em: {names}. Mudar endereço, credencial ou TLS reinicia esses sistemas.")
         self.dialog.open()
 
     def _values(self) -> tuple:
@@ -436,11 +461,13 @@ class _ConnectionForm:
                 connections.create_connection(
                     self.name.value, host, port, database, username, password, kind=kind,
                     description=self.description.value or None, actor=user,
+                    tls_mode=self.tls_mode.value, tls_ca=self.tls_ca.value,
                 )
             else:
                 connections.update_connection(
                     self.editing["id"], self.name.value, host, port, database, username,
                     password=password or None, description=self.description.value or None, actor=user,
+                    tls_mode=self.tls_mode.value, tls_ca=self.tls_ca.value,
                 )
         except connections.ConnectionFailed as exc:
             self._fail(f"teste de conexão falhou: {exc}")

@@ -11,9 +11,12 @@ salvar (spec: conexão inválida é recusada).
 """
 
 import base64
+import contextlib
 import json
 import logging
 import re
+import ssl
+import tempfile
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -91,10 +94,79 @@ def connection_string(conn: DbConnection, password: str) -> str:
     user = quote(conn.username or "", safe=_USERINFO_SAFE)
     secret = quote(password or "", safe=_USERINFO_SAFE + ":")
     database = quote(conn.database or "", safe=_USERINFO_SAFE)
-    return f"{scheme}://{user}:{secret}@{conn.host}:{conn.port}/{database}"
+    return f"{scheme}://{user}:{secret}@{conn.host}:{conn.port}/{database}{_tls_query(conn)}"
 
 
-def test_connection(kind: str, host: str, port: int, database: str, username: str, password: str) -> None:
+TLS_MODES = ("disable", "require", "verify-full")
+
+
+def _tls_query(conn: DbConnection) -> str:
+    """Parâmetros de TLS do DSN, lidos pelos proxies do sidecar (`upstream_tls`). Sem TLS não
+    acrescenta nada, e o DSN fica igual ao de sempre."""
+    mode = conn.tls_mode or "disable"
+    if mode == "disable":
+        return ""
+    query = f"?sslmode={mode}"
+    if mode == "verify-full" and conn.tls_ca:
+        query += "&sslrootcert_b64=" + base64.urlsafe_b64encode(conn.tls_ca.encode()).decode().rstrip("=")
+    return query
+
+
+def _clean_tls(kind: str, tls_mode: str | None, tls_ca: str | None) -> tuple[str, str | None]:
+    """Valida o modo e a CA. BigQuery é sempre HTTPS: os campos não se aplicam."""
+    if kind == "bigquery":
+        return "disable", None
+    mode = (tls_mode or "disable").strip()
+    if mode not in TLS_MODES:
+        raise ValueError("modo de TLS inválido")
+    ca = (tls_ca or "").strip()
+    if mode != "verify-full" or not ca:
+        return mode, None
+    try:
+        ssl.create_default_context(cadata=ca)
+    except (ssl.SSLError, ValueError, TypeError):
+        raise ValueError("o certificado da CA não é um PEM válido") from None
+    return mode, ca + "\n"
+
+
+def _tls_context(tls_mode: str, tls_ca: str | None) -> ssl.SSLContext | None:
+    """Mesmas regras do proxy do sidecar, para o teste valer o que o sistema vai encontrar."""
+    if tls_mode == "disable":
+        return None
+    if tls_mode == "require":
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    else:
+        ctx = ssl.create_default_context(cadata=tls_ca or None)
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def _mysql_tls_kwargs(tls_mode: str, tls_ca: str | None) -> dict:
+    """Sem TLS é explícito: o driver, sozinho, usaria TLS quando o servidor oferece, e o teste
+    passaria numa conexão que o proxy do sistema, em texto puro, não consegue abrir."""
+    ctx = _tls_context(tls_mode, tls_ca)
+    return {"ssl_disabled": True} if ctx is None else {"ssl": ctx}
+
+
+@contextlib.contextmanager
+def _pg_tls_kwargs(tls_mode: str, tls_ca: str | None):
+    """Parâmetros do libpq para o modo. A CA precisa estar num arquivo: fica num temporário."""
+    if tls_mode != "verify-full":
+        yield {"sslmode": tls_mode}
+    elif not tls_ca:
+        yield {"sslmode": "verify-full", "sslrootcert": "system"}
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".pem") as f:
+            f.write(tls_ca)
+            f.flush()
+            yield {"sslmode": "verify-full", "sslrootcert": f.name}
+
+
+def test_connection(kind: str, host: str, port: int, database: str, username: str, password: str,
+                    tls_mode: str = "disable", tls_ca: str | None = None) -> None:
     """Levanta ConnectionFailed se não conectar; ok caso contrário."""
     if kind == "bigquery":
         _test_bigquery(host, database, password)
@@ -109,9 +181,9 @@ def test_connection(kind: str, host: str, port: int, database: str, username: st
     except DestinationBlocked as exc:
         raise ConnectionFailed(f"não foi possível conectar: {exc}") from None
     if kind == "mysql":
-        _test_mysql(host, port, database, username, password)
+        _test_mysql(host, port, database, username, password, tls_mode, tls_ca)
     else:
-        _test_postgres(host, port, database, username, password)
+        _test_postgres(host, port, database, username, password, tls_mode, tls_ca)
 
 
 def _connection_failed(exc: Exception, password: str) -> ConnectionFailed:
@@ -130,11 +202,12 @@ def _connection_failed(exc: Exception, password: str) -> ConnectionFailed:
     )
 
 
-def _test_postgres(host: str, port: int, database: str, username: str, password: str) -> None:
+def _test_postgres(host: str, port: int, database: str, username: str, password: str,
+                   tls_mode: str = "disable", tls_ca: str | None = None, timeout: int = 5) -> None:
     try:
-        with psycopg.connect(
+        with _pg_tls_kwargs(tls_mode, tls_ca) as tls, psycopg.connect(
             host=host, port=port, dbname=database, user=username, password=password,
-            connect_timeout=5,
+            connect_timeout=timeout, **tls,
         ) as cx:
             with cx.cursor() as cur:
                 cur.execute("SELECT 1")
@@ -177,15 +250,16 @@ def _test_bigquery(project: str, dataset: str, sa_json: str) -> None:
         raise ConnectionFailed(f"não foi possível conectar ao BigQuery: {exc.__class__.__name__}") from exc
 
 
-def _test_mysql(host: str, port: int, database: str, username: str, password: str) -> None:
+def _test_mysql(host: str, port: int, database: str, username: str, password: str,
+                tls_mode: str = "disable", tls_ca: str | None = None, timeout: int = 5) -> None:
     import pymysql
     try:
         cx = pymysql.connect(
             host=host, port=port, database=database, user=username, password=password,
-            connect_timeout=5,
+            connect_timeout=timeout, **_mysql_tls_kwargs(tls_mode, tls_ca),
         )
         cx.close()
-    except pymysql.OperationalError as exc:
+    except (pymysql.OperationalError, ssl.SSLError) as exc:
         raise _connection_failed(exc, password) from exc
 
 
@@ -283,6 +357,8 @@ def _catalog_view(c: DbConnection) -> dict:
         "port": c.port,
         "database": c.database,
         "username": c.username,
+        "tls_mode": c.tls_mode or "disable",
+        "tls_ca": c.tls_ca or "",
         "description": c.description,
         **_status_fields(c),
     }
@@ -333,13 +409,15 @@ def get_catalog_connection(connection_id: str) -> dict:
 def create_connection(
     name: str, host: str, port: int, database: str, username: str, password: str,
     kind: str = "postgres", description: str | None = None, actor: User | None = None,
+    tls_mode: str | None = None, tls_ca: str | None = None,
 ) -> dict:
     """Testa e cadastra no catálogo; a conexão nasce sem autorização para nenhum sistema."""
     _require_catalog(actor)
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("informe o nome da conexão")
-    test_connection(kind, host, port, database, username, password)
+    tls_mode, tls_ca = _clean_tls(kind, tls_mode, tls_ca)
+    test_connection(kind, host, port, database, username, password, tls_mode, tls_ca)
     effective_username = _extract_sa_email(password) if kind == "bigquery" else username.strip()
     with session_scope() as s:
         if s.execute(select(DbConnection.id).where(DbConnection.name == clean_name)).scalar_one_or_none():
@@ -352,6 +430,8 @@ def create_connection(
             database=database.strip(),
             username=effective_username,
             password_encrypted=encrypt_secret(password),
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
             description=description.strip() if description else None,
         )
         s.add(conn)
@@ -360,7 +440,7 @@ def create_connection(
     log.info("conexão cadastrada no catálogo: nome=%s host=%s db=%s", view["name"], view["host"], view["database"])
     audit.record(
         **_actor_fields(actor), action="conn.create", resource_type="connection", resource_id=view["id"],
-        details={"name": view["name"], "kind": kind},
+        details={"name": view["name"], "kind": kind, "tls_mode": tls_mode},
     )
     return view
 
@@ -383,10 +463,11 @@ def connection_systems(connection_id: str) -> list[dict]:
 def update_connection(
     connection_id: str, name: str, host: str, port: int, database: str, username: str,
     password: str | None = None, description: str | None = None, actor: User | None = None,
+    tls_mode: str | None = None, tls_ca: str | None = None,
 ) -> dict:
-    """Edita uma conexão do catálogo. Senha vazia mantém a atual. Endereço ou credencial novos
-    são testados antes de salvar e passam a valer na hora em todo sistema onde a conexão está
-    ativa. O tipo não muda (D3)."""
+    """Edita uma conexão do catálogo. Senha vazia mantém a atual, e `tls_mode=None` mantém o TLS.
+    Endereço, credencial ou TLS novos são testados antes de salvar e passam a valer na hora em
+    todo sistema onde a conexão está ativa. O tipo não muda (D3)."""
     _require_catalog(actor)
     clean_name = (name or "").strip()
     if not clean_name:
@@ -398,15 +479,17 @@ def update_connection(
         kind = conn.kind
         current_password = decrypt_secret(conn.password_encrypted)
         before = (conn.host, conn.port, conn.database, conn.username, conn.description)
+        tls_before = (conn.tls_mode or "disable", conn.tls_ca)
+    new_tls = tls_before if tls_mode is None else _clean_tls(kind, tls_mode, tls_ca)
     new_host, new_db = host.strip(), database.strip()
     effective_password = password if password else current_password
     effective_username = _extract_sa_email(effective_password) if kind == "bigquery" else username.strip()
     address_changed = (
-        bool(password) or (new_host, port, new_db, effective_username) != before[:4]
+        bool(password) or (new_host, port, new_db, effective_username) != before[:4] or new_tls != tls_before
     )
     new_description = description.strip() if description else None
     if address_changed:
-        test_connection(kind, new_host, port, new_db, username, effective_password)
+        test_connection(kind, new_host, port, new_db, username, effective_password, *new_tls)
     with session_scope() as s:
         conflict = s.execute(
             select(DbConnection.id).where(DbConnection.name == clean_name, DbConnection.id != connection_id)
@@ -422,12 +505,14 @@ def update_connection(
         conn.username = effective_username
         if password:
             conn.password_encrypted = encrypt_secret(password)
+        conn.tls_mode, conn.tls_ca = new_tls
         conn.description = new_description
         view = _catalog_view(conn)
     log.info("conexão do catálogo atualizada: id=%s", connection_id)
     audit.record(
         **_actor_fields(actor), action="conn.update", resource_type="connection", resource_id=connection_id,
-        details={"name": clean_name, "address_changed": address_changed, "password_changed": bool(password)},
+        details={"name": clean_name, "address_changed": address_changed, "password_changed": bool(password),
+                 "tls_mode": new_tls[0]},
     )
     # O que o container recebe muda com endereço/credencial e com a descrição (rótulo da
     # ferramenta do agente); renomear no catálogo não muda nada (D7).
@@ -935,6 +1020,7 @@ def check_connection_health(conn_id: str) -> None:
         database = conn.database
         username = conn.username
         password_encrypted = conn.password_encrypted
+        tls = (conn.tls_mode or "disable", conn.tls_ca)
 
     new_status = "unknown"
     try:
@@ -946,7 +1032,7 @@ def check_connection_health(conn_id: str) -> None:
         new_status = "degraded"
     else:
         try:
-            _test_connection_2s(kind, host, port, database, username, secret)
+            _test_connection_2s(kind, host, port, database, username, secret, *tls)
             new_status = "healthy"
         except Exception:
             new_status = "degraded"
@@ -958,7 +1044,8 @@ def check_connection_health(conn_id: str) -> None:
             conn.status_checked_at = utcnow()
 
 
-def _test_connection_2s(kind: str, host: str, port: int, database: str, username: str, password: str) -> None:
+def _test_connection_2s(kind: str, host: str, port: int, database: str, username: str, password: str,
+                        tls_mode: str = "disable", tls_ca: str | None = None) -> None:
     """Como test_connection mas com timeout de 2s."""
     if kind == "bigquery":
         _test_bigquery(host, database, password)
@@ -966,13 +1053,13 @@ def _test_connection_2s(kind: str, host: str, port: int, database: str, username
         import pymysql
         cx = pymysql.connect(
             host=host, port=port, database=database, user=username, password=password,
-            connect_timeout=2,
+            connect_timeout=2, **_mysql_tls_kwargs(tls_mode, tls_ca),
         )
         cx.close()
     else:
-        with psycopg.connect(
+        with _pg_tls_kwargs(tls_mode, tls_ca) as tls, psycopg.connect(
             host=host, port=port, dbname=database, user=username, password=password,
-            connect_timeout=2,
+            connect_timeout=2, **tls,
         ) as cx:
             with cx.cursor() as cur:
                 cur.execute("SELECT 1")

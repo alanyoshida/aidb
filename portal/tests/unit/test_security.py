@@ -52,3 +52,37 @@ def test_token_identidade_rejeita_expirado():
     token = sign_identity_token(secret, {"user_id": "u1"}, ttl_seconds=-1)
     assert verify_identity_token(secret, token) is None
     assert time.time() > 0
+
+
+# --- Custo do scrypt (pentest A-21) ---
+
+def test_custo_de_producao_do_scrypt():
+    from appaiforge import security
+
+    assert security.PRODUCTION_SCRYPT_N == 2**17
+
+
+def test_hash_no_custo_de_producao_confere(monkeypatch):
+    from appaiforge import security
+
+    monkeypatch.setattr(security, "_SCRYPT_N", security.PRODUCTION_SCRYPT_N)
+    stored = security.hash_password("s3nha")
+    assert stored.startswith("scrypt$131072$8$1$")
+    assert security.verify_password("s3nha", stored) and not security.verify_password("outra", stored)
+    assert not security.password_needs_rehash(stored)
+
+
+def test_hash_de_custo_menor_vale_e_pede_regravacao(monkeypatch):
+    from appaiforge import security
+
+    antigo = security.hash_password("s3nha")  # custo baixo dos testes
+    monkeypatch.setattr(security, "_SCRYPT_N", 2**12)
+    assert security.verify_password("s3nha", antigo)
+    assert security.password_needs_rehash(antigo)
+    assert security.password_needs_rehash("lixo")
+
+
+def test_parametros_absurdos_no_hash_sao_recusados_sem_derivar():
+    from appaiforge import security
+
+    assert not security.verify_password("x", "scrypt$1073741824$8$1$AAAA$AAAA")

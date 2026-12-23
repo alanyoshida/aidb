@@ -1,8 +1,9 @@
 # CI do AIDB (change add-ci-workflow). Decisões em
 # openspec/changes/archive/*-add-ci-workflow/design.md:
 # - push em qualquer branch e PR só de fork (D1): uma PR deste repositório não roda duas vezes;
-# - testes, specs, chart e gitleaks bloqueiam; trivy só gera relatório na aba Security (D6, D7),
-#   em todo push e uma vez por semana;
+# - testes, specs, chart e gitleaks bloqueiam; trivy gera relatório na aba Security (D6, D7), em
+#   todo push e uma vez por semana, e reprova a imagem com vulnerabilidade crítica que já tem
+#   correção (exceções em .trivyignore-image.yaml);
 # - as três imagens são construídas e checadas em todo push, e nenhuma com segredo segue (D10);
 # - só uma release (ou o disparo manual de uma release antiga) publica no GHCR (D8).
 name: ci
@@ -220,6 +221,12 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.name }}.sarif
           category: trivy-${{ matrix.name }}
+      # Depois do envio do relatório, para o achado aparecer na aba Security mesmo quando reprova.
+      - name: Nenhuma vulnerabilidade crítica com correção (bloqueia)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$GITHUB_WORKSPACE":/out "$TRIVY_IMAGE" \
+            image --quiet --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+            --ignorefile /out/.trivyignore-image.yaml --format table "$IMAGE"
 
   publicar:
     # só uma release publicada, ou o disparo manual a partir da main, publica no GHCR (D8)

@@ -6,18 +6,32 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 
 from cryptography.fernet import InvalidToken, MultiFernet
 
-_SCRYPT_N = 2**14
+# Custo do scrypt: N=2^17, r=8 pede ~128 MiB e ~0,5 s por derivação (recomendação OWASP). Os hashes
+# antigos (2^14) continuam valendo e são regravados no próximo login de cada conta.
+_SCRYPT_N = 2**17
 _SCRYPT_R = 8
 _SCRYPT_P = 1
+# Teto de derivações ao mesmo tempo: sem ele, uma rajada de logins somaria 128 MiB por pedido.
+_SCRYPT_SLOTS = threading.BoundedSemaphore(4)
+# Parâmetros gravados acima disso não são deste portal; recusar evita gastar memória à toa.
+_SCRYPT_MAX_N = 2**20
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
+    with _SCRYPT_SLOTS:
+        return hashlib.scrypt(
+            password.encode(), salt=salt, n=n, r=r, p=p, dklen=dklen, maxmem=128 * r * n + 2**20
+        )
 
 
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    dk = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P, 32)
     return "scrypt${}${}${}${}${}".format(
         _SCRYPT_N, _SCRYPT_R, _SCRYPT_P,
         base64.b64encode(salt).decode(), base64.b64encode(dk).decode(),
@@ -27,14 +41,23 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, stored: str) -> bool:
     try:
         algo, n, r, p, salt_b64, dk_b64 = stored.split("$")
-        if algo != "scrypt":
+        if algo != "scrypt" or int(n) > _SCRYPT_MAX_N or int(r) > 32 or int(p) > 4:
             return False
         salt = base64.b64decode(salt_b64)
         expected = base64.b64decode(dk_b64)
-        dk = hashlib.scrypt(password.encode(), salt=salt, n=int(n), r=int(r), p=int(p), dklen=len(expected))
+        dk = _scrypt(password, salt, int(n), int(r), int(p), len(expected))
         return hmac.compare_digest(dk, expected)
     except (ValueError, TypeError):
         return False
+
+
+def password_needs_rehash(stored: str) -> bool:
+    """O hash foi gerado com custo menor que o atual (ou não é um hash deste formato)."""
+    try:
+        algo, n, r, p, _salt, _dk = stored.split("$")
+        return algo != "scrypt" or (int(n), int(r), int(p)) < (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+    except (ValueError, TypeError):
+        return True
 
 
 def _fernet() -> MultiFernet:
