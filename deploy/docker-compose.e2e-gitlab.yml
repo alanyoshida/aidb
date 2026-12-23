@@ -63,6 +63,7 @@ services:
       APPAIFORGE_MAX_SYSTEMS: "20"
       APPAIFORGE_HEALTH_INTERVAL: "5"
       APPAIFORGE_SEED_DEMO_ADMIN: "1"
+      APPAIFORGE_DEMO_ADMIN_PASSWORD: admin123  # stack de testes: os E2E entram com esta senha
     volumes:
       - ${APPAIFORGE_E2E_GITLAB_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab}:/workspaces
       - ${APPAIFORGE_E2E_GITLAB_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab}:/configs
@@ -113,6 +114,8 @@ services:
       dockerfile: deploy/portal.Dockerfile
     environment:
       APPAIFORGE_INSTALLATION_ROLE: production
+      # stack de testes sem TLS: um portal de produção de verdade não sobe em http (pentest A-13)
+      APPAIFORGE_ALLOW_INSECURE_PUBLIC_URL: "true"
       APPAIFORGE_DATABASE_URL: postgresql+psycopg://appaiforge:appaiforge@postgres-prod:5432/appaiforge
       APPAIFORGE_SECRET_KEY: e2e-gitlab-prod-secret
       APPAIFORGE_DOCKER_NETWORK: appaiforge-e2e-gitlab-net
@@ -133,6 +136,7 @@ services:
       APPAIFORGE_MAX_SYSTEMS: "20"
       APPAIFORGE_HEALTH_INTERVAL: "5"
       APPAIFORGE_SEED_DEMO_ADMIN: "1"
+      APPAIFORGE_DEMO_ADMIN_PASSWORD: admin123  # stack de testes: os E2E entram com esta senha
     volumes:
       - ${APPAIFORGE_E2E_GITLAB_PROD_WORKSPACES_DIR:-/opt/appaiforge/workspaces-e2e-gitlab-prod}:/workspaces
       - ${APPAIFORGE_E2E_GITLAB_PROD_CONFIGS_DIR:-/opt/appaiforge/configs-e2e-gitlab-prod}:/configs

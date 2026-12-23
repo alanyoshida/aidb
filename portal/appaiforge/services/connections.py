@@ -88,21 +88,33 @@ def test_connection(kind: str, host: str, port: int, database: str, username: st
     """Levanta ConnectionFailed se não conectar; ok caso contrário."""
     if kind == "bigquery":
         _test_bigquery(host, database, password)
-    elif kind == "mysql":
+        return
+    from ..net_guard import DestinationBlocked, check_destination
+
+    try:
+        check_destination(host, port)
+    except DestinationBlocked as exc:
+        raise ConnectionFailed(f"não foi possível conectar: {exc}") from None
+    if kind == "mysql":
         _test_mysql(host, port, database, username, password)
     else:
         _test_postgres(host, port, database, username, password)
 
 
 def _connection_failed(exc: Exception, password: str) -> ConnectionFailed:
-    """Mensagem do driver (host, porta e motivo), que o nome da classe sozinho omite.
+    """Mensagem genérica para a tela; o detalhe do driver vai só para o log.
 
-    O texto vai para a tela, então a senha é removida caso o driver a inclua.
+    O texto do driver traz o IP para o qual o nome resolveu e distingue porta fechada, serviço que
+    não é banco e tempo esgotado: devolvido a quem cadastra a conexão, servia para mapear a rede
+    interna a partir do portal (pentest A-12).
     """
     detail = str(exc).strip() or exc.__class__.__name__
     if password and password in detail:
         detail = detail.replace(password, "***")
-    return ConnectionFailed(f"não foi possível conectar: {detail}")
+    log.warning("teste de conexão falhou: %s", detail)
+    return ConnectionFailed(
+        "não foi possível conectar: confira host, porta, banco e se o portal alcança o servidor"
+    )
 
 
 def _test_postgres(host: str, port: int, database: str, username: str, password: str) -> None:

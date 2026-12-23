@@ -77,6 +77,11 @@ def test_producao_sem_secret_externo_e_recusada():
     assert result.returncode != 0 and "secrets.existingSecret" in result.stderr
 
 
+def test_producao_sem_https_e_recusada():
+    result = _render("-f", PROD_VALUES, "--set", "auth.publicBaseUrl=http://aidb-prod.pilot.test:28080")
+    assert result.returncode != 0 and "https://" in result.stderr
+
+
 def test_papel_invalido_e_recusado():
     result = _render("--set", "portal.installationRole=prod")
     assert result.returncode != 0 and "development ou production" in result.stderr
@@ -590,3 +595,19 @@ def test_politica_desligada_nao_cria_objetos_e_avisa_o_portal():
 def test_producao_sem_politica_de_rede_e_recusada():
     result = _render("-f", PROD_VALUES, "--set", "networkPolicy.enabled=false")
     assert result.returncode != 0 and "networkPolicy.enabled" in result.stderr
+
+
+def test_segredos_vazios_viram_aleatorios_e_nunca_os_de_exemplo():
+    """Pentest A-09: o chart não publica mais segredo conhecido como padrão."""
+    secret = next(d for d in _docs() if d["kind"] == "Secret" and "secretKey" in d.get("stringData", {}))
+    data = secret["stringData"]
+    for key in ("secretKey", "dbGateProxyServiceToken", "postgresPassword"):
+        assert len(data[key]) == 48
+        assert data[key] not in ("change-me-in-production", "troque-este-token", "appaiforge")
+    assert len({data["secretKey"], data["dbGateProxyServiceToken"], data["postgresPassword"]}) == 3
+
+
+def test_segredo_informado_e_respeitado():
+    secret = next(d for d in _docs("--set", "secrets.secretKey=minha-chave")
+                  if d["kind"] == "Secret" and "secretKey" in d.get("stringData", {}))
+    assert secret["stringData"]["secretKey"] == "minha-chave"

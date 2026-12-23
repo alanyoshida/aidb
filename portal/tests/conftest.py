@@ -10,6 +10,8 @@ import os
 import pytest
 
 os.environ.setdefault("APPAIFORGE_SECRET_KEY", "test-secret-key")
+# os bancos e o GitLab dos testes rodam em 127.0.0.1; o filtro de destinos é testado à parte
+os.environ.setdefault("APPAIFORGE_DESTINATION_ALLOW_LOOPBACK", "true")
 
 _PARALLEL_DIRS = ("tests/unit", "tests/bdd")
 

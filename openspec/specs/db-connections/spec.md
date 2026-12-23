@@ -245,3 +245,21 @@ O portal SHALL permitir que quem gere o catálogo (DB Manager ou admin) consulte
 #### Scenario: Admin identifica conexões com problema
 - **WHEN** um admin abre a área do catálogo de conexões
 - **THEN** vê o mesmo resumo de conexões degradadas
+
+### Requirement: Teste de conexão recusa destinos do próprio portal e de metadados
+O teste de conexão de Postgres e MySQL MUST recusar, sem conectar, um host que seja ou resolva para loopback, link-local, endereço não especificado ou multicast. Endereço privado MUST continuar aceito. Loopback MUST ser aceito apenas com `APPAIFORGE_DESTINATION_ALLOW_LOOPBACK` ligado.
+
+#### Scenario: Serviço de metadados
+- **WHEN** alguém cadastra uma conexão com host `169.254.169.254`
+- **THEN** o cadastro falha dizendo que o endereço não é um destino permitido, e o portal não abre conexão
+
+#### Scenario: Banco em rede privada
+- **WHEN** alguém cadastra uma conexão com host `10.0.0.5`
+- **THEN** o portal tenta conectar normalmente
+
+### Requirement: Falha de conexão sem detalhe do driver na tela
+Quando o teste de conexão falha, a mensagem mostrada MUST ser genérica e MUST NOT conter o endereço IP resolvido nem o texto de erro do driver. O detalhe MUST ir para o log do portal.
+
+#### Scenario: Porta fechada
+- **WHEN** o teste de conexão falha com conexão recusada
+- **THEN** a tela mostra a mensagem genérica e o log do portal traz o erro do driver

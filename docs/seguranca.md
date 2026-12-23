@@ -330,6 +330,21 @@ respostas para qualquer lugar, porque a rede da app não é confinada. O gateway
 seja lido ou mandado a outro destino; o uso indevido é contido pelo limite por minuto, pelo registro
 e pela revogação.
 
+## Destinos que o portal não alcança em nome do usuário
+
+O teste de conexão de banco e as chamadas à API do GitLab conectam a um endereço digitado por um usuário. O portal recusa, sem conectar, o que é ou resolve para loopback, link-local (inclui `169.254.169.254`, o serviço de metadados das nuvens), endereço não especificado ou multicast. No caso do GitLab, o token de API não é enviado.
+
+- **Endereço privado continua aceito.** Banco e GitLab internos são o caso comum. Quem cadastra conexões ainda consegue apontar para um serviço interno; o que mudou é que a falha não devolve mais o IP resolvido nem o erro do driver. O detalhe fica no log do portal.
+- **`APPAIFORGE_DESTINATION_ALLOW_LOOPBACK=true`** libera loopback, para desenvolvimento.
+- **Limite:** o nome é resolvido no filtro e de novo na conexão. Um DNS que troque a resposta entre as duas consultas passa.
+
+## Segredos e senha padrão
+
+- **Produção** não sobe com segredo de exemplo nem com `PUBLIC_BASE_URL` fora de `https://`.
+- **Chart:** `secretKey`, `dbGateProxyServiceToken` e `postgresPassword` vazios são gerados na instalação e mantidos nos upgrades. Uma instalação antiga mantém os valores que tem, inclusive os de exemplo: troque-os à mão ([Trocar a chave mestra](operacao.md#trocar-a-chave-mestra)).
+- **Admin de demonstração:** sem senha fixa. Usa `APPAIFORGE_DEMO_ADMIN_PASSWORD` ou uma senha aleatória, registrada uma vez no log.
+- **Compose de desenvolvimento:** tem senha e segredos conhecidos e o `docker.sock` montado, então escuta só em `127.0.0.1`. `APPAIFORGE_BIND_ADDRESS=0.0.0.0` publica na rede; não faça isso numa rede que você não controla.
+
 ## Nenhum segredo nas imagens
 
 Nenhuma imagem do projeto (portal, base e claude-code) chega ao registry com um segredo dentro. São três camadas: as duas primeiras evitam que o segredo entre, e a terceira bloqueia a imagem que o tenha mesmo assim.

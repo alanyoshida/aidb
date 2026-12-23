@@ -763,22 +763,37 @@ DEVELOPER_ACCESS = 30
 
 
 def _gitlab(secrets: RemoteSecrets, method: str, path: str, **kwargs):
+    import logging
+
     import httpx
 
+    from urllib.parse import urlsplit
+
+    from .net_guard import DestinationBlocked, check_destination
+
     url = f"{secrets.api_url.rstrip('/')}/api/v4{path}"
+    target = urlsplit(url)
+    try:
+        # o token de API vai no cabeçalho: não o mande a loopback nem a metadados de nuvem (A-33)
+        check_destination(target.hostname or "", target.port)
+    except DestinationBlocked as exc:
+        raise RemoteError(f"API do GitLab em {secrets.api_url}: {exc}", "unreachable") from None
     try:
         with httpx.Client(timeout=REMOTE_TIMEOUT, follow_redirects=False) as client:
             response = client.request(method, url, headers={"PRIVATE-TOKEN": secrets.api_token}, **kwargs)
     except httpx.TransportError as exc:
         # erros do httpx não são OSError: sem isto, "Testar token" com o endereço errado falhava
         # sem nenhuma mensagem na tela. O endereço vai na mensagem para o editor conferir.
-        raise RemoteError(f"API do GitLab inacessível em {secrets.api_url}: {exc}", "unreachable") from None
+        logging.getLogger(__name__).warning("API do GitLab inacessível em %s: %s", secrets.api_url, exc)
+        raise RemoteError(f"API do GitLab inacessível em {secrets.api_url}", "unreachable") from None
     if response.status_code in (401, 403):
         raise RemoteError("o GitLab recusou o token de API do sistema", "access_denied")
     if response.status_code == 404:
         raise RemoteError("o token de API não alcança o projeto do repositório", "access_denied")
     if response.status_code >= 400:
-        raise RemoteError(f"erro da API do GitLab: {response.status_code} {response.text[:200]}")
+        # o corpo fica no log: devolvido à tela, mostraria a resposta de qualquer serviço interno
+        logging.getLogger(__name__).warning("erro da API do GitLab: %s %s", response.status_code, response.text[:200])
+        raise RemoteError(f"erro da API do GitLab: {response.status_code}")
     return response.json()
 
 

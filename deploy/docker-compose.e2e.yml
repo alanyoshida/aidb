@@ -79,6 +79,7 @@ services:
       APPAIFORGE_MAX_SYSTEMS: "50"
       APPAIFORGE_HEALTH_INTERVAL: "5"
       APPAIFORGE_SEED_DEMO_ADMIN: "1"
+      APPAIFORGE_DEMO_ADMIN_PASSWORD: admin123  # stack de testes: os E2E entram com esta senha
       # Break-glass de teste (change add-oidc-sso). Senha só de E2E: bg-e2e-senha
       # ($$ escapa o $ do hash scrypt para o compose).
       APPAIFORGE_BREAKGLASS_EMAIL: breakglass@appaiforge.local

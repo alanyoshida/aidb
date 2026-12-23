@@ -61,6 +61,10 @@ class DefaultSecretInProduction(RuntimeError):
     """Portal de produção com um segredo de exemplo, publicado no repositório."""
 
 
+class InsecureProductionUrl(RuntimeError):
+    """Portal de produção sem endereço público em https (pentest A-13)."""
+
+
 # Valores que aparecem como padrão no código, no chart e nos compose de desenvolvimento.
 PUBLISHED_SECRET_VALUES = frozenset({
     "dev-only-change-me", "change-me-in-production", "troque-este-token",
@@ -74,8 +78,8 @@ _SECRET_SETTINGS = {
 
 
 def check_production_secrets() -> None:
-    """No boot de um portal de produção, recusa subir com a chave mestra vazia ou com qualquer
-    segredo igual a um valor de exemplo: com eles, as credenciais cifradas no banco são
+    """No boot de um portal de produção, recusa subir sem endereço público em https, com a
+    chave mestra vazia ou com qualquer segredo igual a um valor de exemplo: com eles, as credenciais cifradas no banco são
     legíveis e os endpoints internos aceitam chamadas de qualquer um que leia o repositório.
     Token de serviço vazio continua valendo (o endpoint correspondente fica recusando tudo)."""
     from .config import get_settings
@@ -89,10 +93,17 @@ def check_production_secrets() -> None:
     ]
     if not settings.secret_key.strip():
         bad.insert(0, "APPAIFORGE_SECRET_KEY")
-    if not settings.public_base_url.strip().lower().startswith("https://"):
+    insecure = not settings.public_base_url.strip().lower().startswith("https://")
+    if insecure and settings.allow_insecure_public_url:
         logging.getLogger(__name__).warning(
-            "portal de produção sem APPAIFORGE_PUBLIC_BASE_URL em https://: o cookie de sessão sai "
-            "sem `Secure` e as respostas sem HSTS. Publique o portal com TLS e informe o endereço."
+            "portal de produção sem https, liberado por APPAIFORGE_ALLOW_INSECURE_PUBLIC_URL: o "
+            "cookie de sessão sai sem `Secure`. Só para ambiente de teste."
+        )
+    elif insecure:
+        raise InsecureProductionUrl(
+            "este portal é de produção e APPAIFORGE_PUBLIC_BASE_URL não começa com https://. Sem "
+            "isso o cookie de sessão sai sem `Secure` e as respostas sem HSTS. Publique o portal com "
+            "TLS e informe o endereço; para um ambiente sem TLS, use o papel `development`."
         )
     if bad:
         raise DefaultSecretInProduction(

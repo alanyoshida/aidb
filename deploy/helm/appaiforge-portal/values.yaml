@@ -50,15 +50,20 @@ serviceAccount:
 # com o nome de um Secret já criado fora do Helm, com as mesmas chaves
 # (secretKey, dbGateProxyServiceToken, postgresPassword) — os valores em
 # `secrets.*` são ignorados nesse caso.
+#
+# secretKey, dbGateProxyServiceToken e postgresPassword vazios (o padrão): o chart gera um valor
+# aleatório na instalação e o mantém nos upgrades, lendo o Secret que já existe no cluster. Isso
+# depende de o Helm falar com o cluster: com `helm template` ou Argo CD o valor mudaria a cada
+# renderização, então nesses casos use existingSecret ou informe os valores.
 secrets:
   existingSecret: ""
-  secretKey: "change-me-in-production"
+  secretKey: ""
   # Chaves mestras anteriores, separadas por vírgula (a mais recente primeiro): só leem o que já
   # foi cifrado ou assinado com elas, durante uma troca de `secretKey`. Com existingSecret, é a
   # chave opcional `secretKeyPrevious` do Secret externo.
   secretKeyPrevious: ""
-  dbGateProxyServiceToken: "troque-este-token"
-  postgresPassword: "appaiforge"
+  dbGateProxyServiceToken: ""
+  postgresPassword: ""
   # Change add-oidc-sso — chaves opcionais (vazio = não usado). Com existingSecret,
   # inclua `oidcClientSecret` e/ou `breakglassPasswordHash` no Secret externo.
   oidcClientSecret: ""

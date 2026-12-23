@@ -105,7 +105,7 @@ docker compose exec portal alembic upgrade head   # migrações (opcional: o por
 ```
 
 - O serviço `mysql` do compose existe só como banco de teste para cadastrar conexões MySQL (host `mysql`, porta 3306, banco/usuário/senha `appaiforge`); as portas dos bancos não são publicadas no host.
-- Portal: http://localhost (admin semeado em dev: `admin@appaiforge.local` / `admin123` — `APPAIFORGE_SEED_DEMO_ADMIN=1` no compose)
+- Portal: http://localhost (admin semeado em dev: `admin@appaiforge.local` / `admin123` — `APPAIFORGE_SEED_DEMO_ADMIN=1` e `APPAIFORGE_DEMO_ADMIN_PASSWORD` no compose, que por padrão só escuta em `127.0.0.1`; `APPAIFORGE_BIND_ADDRESS=0.0.0.0` publica na rede)
 - Health: http://localhost/api/health
 
 Em vez do admin semeado, crie o primeiro admin por CLI (produção):

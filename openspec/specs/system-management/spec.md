@@ -124,3 +124,14 @@ O portal SHALL permitir que um admin escolha, no cadastro do sistema ou depois, 
 #### Scenario: Provedor do catálogo disponível na escolha
 - **WHEN** um admin cria um sistema ou edita o provedor de um sistema existente
 - **THEN** as opções de provedor e modelo vêm do catálogo de provedores
+
+### Requirement: Exclusão definitiva apaga as conversas do sistema
+A exclusão definitiva de um sistema MUST apagar do banco as sessões de chat, as execuções do agente, os eventos e a telemetria dessas execuções e os checkpoints do sistema. Decisões e pedidos do gate, auditoria de gestão e uso de tokens MUST permanecer, sem vínculo com a execução apagada. A confirmação na tela MUST dizer o que é apagado e o que fica.
+
+#### Scenario: Sistema com conversas
+- **WHEN** um admin exclui definitivamente um sistema que tem conversas e decisões do gate
+- **THEN** as conversas e os checkpoints dele somem do banco, e as decisões do gate e o custo continuam consultáveis
+
+#### Scenario: Outro sistema
+- **WHEN** um sistema é excluído definitivamente
+- **THEN** as conversas dos outros sistemas não são tocadas

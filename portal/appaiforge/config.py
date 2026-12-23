@@ -222,6 +222,12 @@ class Settings(BaseSettings):
     # URL pública do portal, como o navegador a vê (ex.: http://localhost:8082). Base do
     # redirect_uri e do post_logout_redirect_uri no modo oidc.
     public_base_url: str = ""
+    # Teste de conexão de banco e API do GitLab aceitam loopback como destino (pentest A-12/A-33).
+    # Só para desenvolvimento e testes, onde o banco ou o GitLab roda na própria máquina.
+    destination_allow_loopback: bool = False
+    # Portal de produção com endereço público em http (pentest A-13). Só para a stack de testes
+    # E2E, que não tem TLS: o cookie de sessão sai sem `Secure`.
+    allow_insecure_public_url: bool = False
     # Emissor público do IdP (valida `iss`; ex.: http://localhost:8180/realms/aidb).
     oidc_issuer: str = ""
     oidc_client_id: str = ""

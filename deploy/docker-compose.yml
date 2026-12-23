@@ -37,8 +37,10 @@ services:
     # Configuração estática: traefik.yml (padrão) ou traefik-otel.yml, que manda traços da borda ao
     # Collector de um perfil de observabilidade (change edge-app-tracing). Cada app vira um serviço.
     command: ["--configFile=/etc/traefik/${APPAIFORGE_TRAEFIK_CONFIG:-traefik.yml}"]
+    # Só a própria máquina por padrão: este compose tem admin de demonstração, segredos de exemplo
+    # e o docker.sock montado. APPAIFORGE_BIND_ADDRESS=0.0.0.0 publica na rede.
     ports:
-      - "80:80"
+      - "${APPAIFORGE_BIND_ADDRESS:-127.0.0.1}:80:80"
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/traefik-otel.yml:/etc/traefik/traefik-otel.yml:ro
@@ -81,6 +83,8 @@ services:
       APPAIFORGE_FAKE_DELAY: ${APPAIFORGE_FAKE_DELAY:-1.5}
       APPAIFORGE_MAX_SYSTEMS: ${APPAIFORGE_MAX_SYSTEMS:-50}
       APPAIFORGE_SEED_DEMO_ADMIN: "1"
+      # senha conhecida só neste compose de desenvolvimento, que por padrão escuta em 127.0.0.1
+      APPAIFORGE_DEMO_ADMIN_PASSWORD: ${APPAIFORGE_DEMO_ADMIN_PASSWORD:-admin123}
       # Autenticação (change add-oidc-sso): "local" (padrão) ou "oidc". O modo fica
       # gravado na base no primeiro boot — trocar depois faz o portal recusar subir.
       # No modo oidc, defina também a URL pública do portal e o client do IdP.
@@ -235,7 +239,7 @@ services:
     image: grafana/grafana:11.3.1
     profiles: ["observability", "metrics"]
     ports:
-      - "3000:3000"
+      - "${APPAIFORGE_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -294,7 +298,7 @@ services:
     image: docker.elastic.co/kibana/kibana:9.5.6
     profiles: ["observability-elastic"]
     ports:
-      - "5601:5601"
+      - "${APPAIFORGE_BIND_ADDRESS:-127.0.0.1}:5601:5601"
     environment:
       ELASTICSEARCH_HOSTS: http://elasticsearch:9200
     depends_on:

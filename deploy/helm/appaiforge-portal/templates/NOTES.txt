@@ -25,7 +25,8 @@ Portal AIDB instalado (driver de provisionamento: {{ .Values.portal.provisioning
 
    http://localhost:8080
 {{- if .Values.portal.seedDemoAdmin }}
-   Login (admin semeado em dev): admin@appaiforge.local / admin123
+   Login (admin semeado em dev): admin@appaiforge.local. A senha é aleatória e sai uma vez no log:
+   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "appaiforge-portal.fullname" . }} -c portal | grep "admin de demonstração"
 {{- end }}
 
 {{- if and (eq .Values.portal.harnessMode "fake") (ne .Values.portal.installationRole "production") }}

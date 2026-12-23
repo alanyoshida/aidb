@@ -108,7 +108,7 @@ def test_portal_de_producao_nao_sobe_em_host_com_outra_instalacao(docker_env, cl
     name = f"aidb-teste-alheio-{os.urandom(3).hex()}"
     alheio = _foreign(name)
     env = {**os.environ, "APPAIFORGE_PROVISIONING_DRIVER": "docker", "APPAIFORGE_INSTALLATION_ROLE": "production",
-           "APPAIFORGE_SEED_DEMO_ADMIN": "0", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+           "APPAIFORGE_PUBLIC_BASE_URL": "https://aidb.exemplo.com", "APPAIFORGE_SEED_DEMO_ADMIN": "0", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
     probe = "from appaiforge.installation import check_docker_host; check_docker_host(); print('subiu')"
     try:
         boot = subprocess.run([sys.executable, "-c", "import appaiforge.main"], env=env,

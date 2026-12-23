@@ -561,7 +561,8 @@ class TokenUsage(Base):
     __tablename__ = "token_usage"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    # nulo depois que o sistema é excluído: o custo fica, a execução não (pentest A-17)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True, index=True)
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id"), index=True)
     user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     user_email: Mapped[str] = mapped_column(String(255), default="")

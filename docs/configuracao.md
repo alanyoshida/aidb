@@ -24,6 +24,7 @@
 | `MAX_SYSTEMS` | 10 | teto de sistemas simultâneos |
 | `INSTALLATION_ROLE` | `development` | papel do portal: `development` aceita sistemas com agente e só implantação; `production` só aceita sistemas só implantação — nenhum agente é criado nem provisionado (ver [Sistema só implantação](guia-de-uso.md#sistema-só-implantação)) |
 | `ALLOW_SHARED_DOCKER_HOST` | `false` | **só para testes**: deixa um portal de produção com driver Docker subir num host que tem containers de outra instalação, só registrando aviso. Sem ela, o portal de produção recusa subir e lista esses containers: produção precisa de host Docker próprio |
+| `ALLOW_INSECURE_PUBLIC_URL` | `false` | **só para testes**: deixa um portal de produção subir com `PUBLIC_BASE_URL` em http. Sem isso ele recusa, porque o cookie de sessão sairia sem `Secure` |
 | `DEPLOY_HEALTH_TIMEOUT` | 90 | prazo, em segundos, para a app de uma versão recém-implantada responder em três checagens seguidas; senão volta à anterior |
 | `DEPLOY_HEALTH_INTERVAL` | 2 | intervalo, em segundos, entre essas checagens |
 | `DEPLOY_POLL_INTERVAL` | 60 | intervalo, em segundos, da consulta periódica de tags novas dos sistemas só implantação em modo automático |
@@ -45,8 +46,10 @@
 | `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` | `false` | aceita destinos em rede privada e hosts sem domínio nos segredos externos (testes e APIs internas); loopback e metadados de nuvem nunca |
 | `API_GATEWAY_EXTRA_CA_FILE` | — | PEM com CA adicional confiada pelo gateway (APIs com certificado de CA corporativa), lido a cada provisionamento |
 | `SEED_DEMO_ADMIN` | — | `1` semeia o admin de dev quando não há usuários além do break-glass (nunca em produção) |
+| `DEMO_ADMIN_PASSWORD` | — | senha do admin de dev semeado. Vazio: senha aleatória, que sai uma única vez no log do portal |
+| `DESTINATION_ALLOW_LOOPBACK` | `false` | o teste de conexão de banco e a API do GitLab aceitam `localhost`/`127.0.0.1` como destino. Só para desenvolvimento; link-local e metadados de nuvem são sempre recusados |
 | `AUTH_MODE` | `local` | `local` (e-mail/senha) ou `oidc` (SSO); gravado no primeiro boot, não muda depois — ver [Autenticação](autenticacao.md) |
-| `PUBLIC_BASE_URL` | — | URL pública do portal (obrigatória no modo `oidc`; base do `redirect_uri`) |
+| `PUBLIC_BASE_URL` | — | URL pública do portal (obrigatória no modo `oidc`; base do `redirect_uri`). Em `INSTALLATION_ROLE=production` precisa começar com `https://`, ou o portal não sobe |
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | — | IdP e client confidencial (obrigatórios no modo `oidc`) |
 | `OIDC_INTERNAL_BASE_URL` | — | base interna do IdP para discovery/token/JWKS |
 | `OIDC_SCOPES` / `OIDC_ROLES_CLAIM` / `OIDC_GROUPS_CLAIM` | `openid email profile` / `realm_access.roles` / `groups` | escopos e claims de papel e grupos |

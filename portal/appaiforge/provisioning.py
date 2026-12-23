@@ -939,7 +939,8 @@ def archive_system(system: System, actor: User) -> None:
 
 @_holding_system_lock
 def delete_system(system: System, actor: User) -> None:
-    """Exclusão definitiva (somente admin): container + workspace + config do sistema (spec)."""
+    """Exclusão definitiva (somente admin): container, workspace, repositório, config e as
+    conversas do sistema. Decisões do gate, auditoria e uso de tokens ficam como histórico."""
     require_configurator(actor, system)
     _telemetry_log.info(
         "sistema excluído definitivamente",
@@ -973,6 +974,12 @@ def delete_system(system: System, actor: User) -> None:
     from .services import admin_requests
 
     admin_requests.delete_for_system(system.id)
+    # Conversas do sistema (sessões, execuções, eventos) e os checkpoints do repositório que acabou
+    # de sair. Decisões do gate, auditoria e uso de tokens ficam (pentest A-17).
+    from .services import system_purge
+
+    removed = system_purge.purge_conversations(system.id)
+    logging.getLogger(__name__).info("conversas do sistema %s apagadas: %s", system.slug, removed)
     shutil.rmtree(os.path.join(get_settings().git_relays_dir, system.slug), ignore_errors=True)
     # Config gerada pelo portal (config do agente + perfil de runtime). Nos dois drivers ela fica
     # no diretório local do portal — no Kubernetes o ConfigMap já sai com `stop_and_remove`, a

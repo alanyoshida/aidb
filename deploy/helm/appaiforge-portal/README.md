@@ -73,10 +73,11 @@ admin semeado em dev.
 | `portal.claudeCodeImage` | `appaiforge/claude-code:1.18.2` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
 | `portal.systemImagePullSecrets` | `[]` | Secrets de pull dos Pods de sistema (registro privado), criados no namespace dos sistemas |
 | `portal.systemsNamespace` | namespace da release | onde o driver provisiona os Pods de sistema; a Role do portal é criada nele, e um namespace diferente do da release precisa existir antes do `helm install` |
-| `portal.seedDemoAdmin` | `true` | semeia `admin@appaiforge.local` / `admin123` (nunca em produção) |
+| `portal.seedDemoAdmin` | `true` | semeia `admin@appaiforge.local` com senha aleatória, que sai uma vez no log do portal (nunca em produção) |
 | `portal.dbGate.mode` | `enforce` | `enforce` recusa bloqueada/confirmável na hora; `shadow` só audita |
 | `rbac.clusterScoped` | `true` | concede o `ClusterRole` de `namespaces` (get/create) usado por `ensure_ready()`; desligue para criar o namespace dos sistemas manualmente e não conceder isso ao `ServiceAccount` do portal |
 | `secrets.existingSecret` | `""` | nome de um `Secret` já criado fora do Helm (chaves `secretKey`, `dbGateProxyServiceToken`, `postgresPassword`) — use em produção em vez dos defaults de dev em `secrets.*` |
+| `secrets.secretKey` / `.dbGateProxyServiceToken` / `.postgresPassword` | `""` | vazio: o chart gera um valor aleatório na instalação e o mantém nos upgrades, lendo o `Secret` do cluster. Com `helm template` ou Argo CD o valor mudaria a cada renderização: use `existingSecret` ou informe os valores |
 | `secrets.secretKeyPrevious` | `""` | chaves mestras anteriores, separadas por vírgula, durante uma troca de `secretKey` (com `existingSecret`, a chave opcional `secretKeyPrevious` do Secret externo) — ver [Trocar a chave mestra](../../../docs/operacao.md#trocar-a-chave-mestra) |
 | `portal.secretKeyAcceptLegacy` | `true` | aceita ler segredos e tokens de inferência do esquema de chave das versões até a 1.18; `false` depois de recifrar e de os Pods de sistema terem sido recriados |
 | `portal.installationRole` | `development` | `production` só aceita sistemas só implantação; exige `portal.seedDemoAdmin=false` e `secrets.existingSecret` (o chart recusa renderizar sem eles) |
