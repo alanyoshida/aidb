@@ -91,6 +91,15 @@ spec:
                 secretKeyRef:
                   name: {{ include "appaiforge-portal.secretName" . }}
                   key: secretKey
+            # Troca da chave mestra: chaves anteriores (só leem). Opcional no Secret externo.
+            - name: APPAIFORGE_SECRET_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "appaiforge-portal.secretName" . }}
+                  key: secretKeyPrevious
+                  optional: true
+            - name: APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY
+              value: {{ .Values.portal.secretKeyAcceptLegacy | quote }}
             - name: APPAIFORGE_PROVISIONING_DRIVER
               value: {{ .Values.portal.provisioningDriver | quote }}
             - name: APPAIFORGE_K8S_NAMESPACE

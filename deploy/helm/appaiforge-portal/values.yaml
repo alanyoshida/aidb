@@ -53,6 +53,10 @@ serviceAccount:
 secrets:
   existingSecret: ""
   secretKey: "change-me-in-production"
+  # Chaves mestras anteriores, separadas por vírgula (a mais recente primeiro): só leem o que já
+  # foi cifrado ou assinado com elas, durante uma troca de `secretKey`. Com existingSecret, é a
+  # chave opcional `secretKeyPrevious` do Secret externo.
+  secretKeyPrevious: ""
   dbGateProxyServiceToken: "troque-este-token"
   postgresPassword: "appaiforge"
   # Change add-oidc-sso — chaves opcionais (vazio = não usado). Com existingSecret,
@@ -86,6 +90,11 @@ portal:
   # fica configurável só para não esconder a env var por trás de um valor fixo
   # (o portal lê APPAIFORGE_PROVISIONING_DRIVER como qualquer outra config).
   provisioningDriver: kubernetes
+
+  # Aceita ler segredos e tokens de inferência do esquema de chave das versões até a 1.18
+  # (APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY). Passe a false depois de rodar
+  # `appaiforge reencrypt-secrets` e de os Pods de sistema terem sido recriados.
+  secretKeyAcceptLegacy: true
 
   # Namespace onde os Pods de sistema são provisionados. Vazio = mesmo
   # namespace da release (.Release.Namespace), igual ao que os manifests

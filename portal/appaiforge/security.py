@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken, MultiFernet
 
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
@@ -37,10 +37,12 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def _fernet() -> Fernet:
-    secret = __import__("appaiforge.config", fromlist=["get_settings"]).get_settings().secret_key
-    key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
-    return Fernet(key)
+def _fernet() -> MultiFernet:
+    """Chaveiro da cifra de segredos: cifra com a chave atual e lê também as anteriores e o esquema
+    antigo (ver `master_key`)."""
+    from . import master_key
+
+    return master_key.secrets_fernet()
 
 
 def encrypt_secret(plaintext: str) -> str:
@@ -49,6 +51,20 @@ def encrypt_secret(plaintext: str) -> str:
 
 def decrypt_secret(ciphertext: str) -> str:
     return _fernet().decrypt(ciphertext.encode()).decode()
+
+
+def reencrypt_secret(ciphertext: str) -> str | None:
+    """Recifra com a chave atual um valor cifrado com uma chave anterior ou com o esquema antigo.
+
+    Devolve `None` quando o valor já está na chave atual (nada a fazer) e levanta `InvalidToken`
+    quando nenhuma chave do chaveiro o decifra."""
+    from . import master_key
+
+    try:
+        master_key.primary_fernet().decrypt(ciphertext.encode())
+        return None
+    except InvalidToken:
+        return encrypt_secret(decrypt_secret(ciphertext))
 
 
 def generate_secret() -> str:

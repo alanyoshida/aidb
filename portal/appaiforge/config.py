@@ -31,8 +31,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="APPAIFORGE_", env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://appaiforge:appaiforge@localhost:5432/appaiforge"
-    # Chave mestra: deriva a chave Fernet e diferencia ambientes. Obrigatória em produção.
+    # Chave mestra: dela saem, por derivação com contexto próprio, a chave que cifra os segredos
+    # e a que assina o token de inferência (`master_key`). Obrigatória em produção.
     secret_key: str = "dev-only-change-me"
+    # Chaves mestras anteriores, separadas por vírgula (a mais recente primeiro): só leem o que
+    # já foi cifrado ou assinado com elas. É o que permite trocar `secret_key` sem perder os
+    # segredos; saem daqui depois de `appaiforge reencrypt-secrets` e de recriar os containers.
+    secret_key_previous: str = ""
+    # Aceita ler o esquema anterior à change `chaveiro-da-chave-mestra` (cifra com
+    # SHA-256(chave) e token de inferência assinado com a própria chave). Ligado por padrão para a
+    # atualização não exigir passo manual; desligue depois de recifrar e recriar os containers.
+    secret_key_accept_legacy: bool = True
 
     # Driver de provisionamento ativo (change `add-kubernetes-driver`, etapa 8 do roadmap de
     # confinamento) — "docker" (padrão, único hoje em produção) ou "kubernetes". Seleciona qual

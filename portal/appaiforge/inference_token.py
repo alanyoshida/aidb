@@ -4,7 +4,13 @@ O container do sistema carrega apenas este token; o broker troca pelo
 credencial real no caminho de saída. Formato derivado (sem armazenar
 plaintext, sem TTL — a validade é a versão vigente do sistema):
 
-    <system_id>.<HMAC-SHA256(secret, "inference:" + system_id + ":" + version)>
+    <system_id>.<HMAC-SHA256(chave, "inference:" + system_id + ":" + version)>
+
+A `chave` é derivada da chave mestra com o contexto do token de inferência (`master_key`), nunca
+a própria chave mestra nem a da cifra de segredos. O token nasce com a chave atual; a validação
+aceita também as chaves anteriores do chaveiro e, enquanto o esquema antigo for aceito, a
+assinatura feita direto com a chave mestra — a env de credencial é fixada na criação do container,
+então um container criado antes da atualização ou da troca de chave segue com o token que tem.
 
 Revogar o acesso de um sistema = incrementar `inference_token_version`; o
 token antigo deixa de validar e o novo passa.
@@ -13,23 +19,26 @@ token antigo deixa de validar e o novo passa.
 import hashlib
 import hmac
 
-from .config import get_settings
+from . import master_key
 
 _SEPARATOR = "."
 
 
-def _secret(explicit: str | None = None) -> str:
-    return explicit if explicit is not None else get_settings().secret_key
+def _keys(explicit: str | None = None) -> tuple[bytes, ...]:
+    """Chaves HMAC: a primeira assina, todas validam. `explicit` é uma chave mestra avulsa."""
+    if explicit is not None:
+        return (master_key.derive_key(explicit, master_key.PURPOSE_INFERENCE_TOKEN),)
+    return master_key.inference_token_keys()
 
 
-def _signature(system_id: str, version: int, secret: str) -> str:
+def _signature(system_id: str, version: int, key: bytes) -> str:
     message = f"inference:{system_id}:{version}".encode()
-    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
 def emit(system_id: str, version: int, secret: str | None = None) -> str:
     """Deriva o token opaco do sistema para a versão informada."""
-    return f"{system_id}{_SEPARATOR}{_signature(system_id, version, _secret(secret))}"
+    return f"{system_id}{_SEPARATOR}{_signature(system_id, version, _keys(secret)[0])}"
 
 
 def validate(token: str, version: int, secret: str | None = None) -> str | None:
@@ -39,10 +48,12 @@ def validate(token: str, version: int, secret: str | None = None) -> str | None:
     system_id, signature = token.split(_SEPARATOR, 1)
     if not system_id or not signature:
         return None
-    expected = _signature(system_id, version, _secret(secret))
-    if hmac.compare_digest(signature, expected):
-        return system_id
-    return None
+    supplied = signature.encode()
+    valid = False
+    for key in _keys(secret):
+        # Sem saída antecipada: o tempo não revela qual chave do chaveiro conferiu.
+        valid |= hmac.compare_digest(supplied, _signature(system_id, version, key).encode())
+    return system_id if valid else None
 
 
 def token_for_system(system, secret: str | None = None) -> str:

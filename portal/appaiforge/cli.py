@@ -58,6 +58,29 @@ def set_provider_key(args: argparse.Namespace) -> int:
     return 0
 
 
+def reencrypt_secrets_cmd(args: argparse.Namespace) -> int:
+    """Recifra com a chave atual tudo o que o banco guarda cifrado (troca da chave mestra)."""
+    from .services.secret_rekey import reencrypt_all
+
+    get_engine()
+    report = reencrypt_all(dry_run=args.dry_run)
+    verb = "a recifrar" if report.dry_run else "recifrados"
+    for col in report.columns:
+        print(f"{col.table}.{col.column}: {col.reencrypted} {verb}, {col.current} já na chave atual, "
+              f"{len(col.failed)} ilegíveis")
+        for row_id in col.failed:
+            print(f"  ilegível: {col.table}.{col.column} id={row_id}", file=sys.stderr)
+    if report.failed:
+        print(f"{report.failed} valor(es) não decifram com nenhuma chave do chaveiro e ficaram como estavam. "
+              "Confira APPAIFORGE_SECRET_KEY_PREVIOUS antes de remover qualquer chave anterior.", file=sys.stderr)
+        return 1
+    if report.dry_run:
+        print(f"simulação: {report.reencrypted} valor(es) seriam recifrados; nada foi gravado")
+    else:
+        print(f"{report.reencrypted} valor(es) recifrados; o banco não depende mais de chave anterior")
+    return 0
+
+
 def compare_gate_decisions(args: argparse.Namespace) -> int:
     """Spike S5 (task 6.2, change db-proxy-gate-data-plane): compara o
     caminho antigo (globs) com o modo sombra do proxy no data plane."""
@@ -99,6 +122,13 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--window-seconds", type=float, default=30.0,
                        help="tolerância de tempo pra casar um registro antigo com um em sombra (padrão 30s)")
     p_cmp.set_defaults(func=compare_gate_decisions)
+
+    p_rekey = sub.add_parser(
+        "reencrypt-secrets",
+        help="recifra com a chave atual os segredos do banco (depois de trocar APPAIFORGE_SECRET_KEY)",
+    )
+    p_rekey.add_argument("--dry-run", action="store_true", help="só conta o que seria recifrado, sem gravar")
+    p_rekey.set_defaults(func=reencrypt_secrets_cmd)
 
     args = parser.parse_args(argv)
     return args.func(args)
