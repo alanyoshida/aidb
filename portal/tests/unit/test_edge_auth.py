@@ -175,18 +175,16 @@ def test_jwt_e_hs256_padrao(env):
     assert decoded.header["alg"] == "HS256" and decoded.claims["aud"] == "aidb-app:erp"
 
 
-# --- 6.4 /entry legado ------------------------------------------------------------
+# --- 6.4 /entry ---------------------------------------------------------------------
 
-def test_entry_legado_anexa_t_e_exige_login(env):
+def test_entry_exige_login_e_nao_poe_token_na_url(env):
     client = env["client"]
     client.cookies.clear()
     r = client.get("/entry/erp", follow_redirects=False)
     assert r.headers["location"] == "/login?next=%2Fentry%2Ferp"
     client.cookies.set(auth.COOKIE_NAME, env["tokens"]["membro"])
     r = client.get("/entry/erp", follow_redirects=False)
-    assert r.headers["location"].startswith("/apps/erp/?t=")
-    t = parse_qs(urlsplit(r.headers["location"]).query)["t"][0]
-    assert security.verify_identity_token(env["secret"], t)["email"] == "membro@t.local"
+    assert r.headers["location"] == "/apps/erp/"  # pentest A-27: sem `?t=`
 
 
 def test_redirect_ao_login_e_absoluto_no_host_original(env):

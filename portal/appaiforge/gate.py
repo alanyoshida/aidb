@@ -90,17 +90,26 @@ def record_decision(
 def extract_sql(command: str) -> str | None:
     """Extrai o SQL embutido num comando de bash (ex.: `psql ... -c "DELETE ..."`).
 
+    Junta TODOS os trechos entre aspas que parecem SQL, um por linha: o classificador fica com a
+    pior classe entre eles. Antes só o primeiro era classificado, e um `SELECT` inofensivo na
+    frente fazia o comando inteiro passar como normal (pentest A-34). Palavra destrutiva fora de
+    aspas também faz o comando inteiro ser classificado.
+
     Devolve None quando o comando não contém nenhuma statement identificável —
     o chamador decide o fallback (o gate trata como confirmável).
     """
     import re
 
-    for segment in re.findall(r'"([^"]*)"|\'([^\']*)\'', command):
-        text = segment[0] or segment[1]
-        if re.search(r"\b(DELETE|UPDATE|DROP|TRUNCATE|ALTER|INSERT|SELECT|CREATE)\b", text, re.I):
-            return text
-    if re.search(r"\b(DELETE|UPDATE|DROP|TRUNCATE|ALTER|INSERT)\b", command, re.I):
+    keyword = r"\b(DELETE|UPDATE|DROP|TRUNCATE|ALTER|INSERT|SELECT|CREATE|COPY|MERGE|GRANT|REVOKE|WITH)\b"
+    destructive = r"\b(DELETE|UPDATE|DROP|TRUNCATE|ALTER|INSERT|COPY|MERGE|GRANT|REVOKE)\b"
+    quoted = r'"([^"]*)"|\'([^\']*)\''
+    segments = [text.strip().rstrip(";") for a, b in re.findall(quoted, command)
+                if re.search(keyword, (text := a or b), re.I)]
+    outside = re.sub(quoted, " ", command)
+    if re.search(destructive, outside, re.I):
         return command
+    if segments:
+        return ";\n".join(segments)
     return None
 
 

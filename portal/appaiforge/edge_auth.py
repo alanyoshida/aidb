@@ -87,13 +87,12 @@ def edge_auth(slug: str, request: Request) -> Response:
 
 @router.get("/entry/{slug}")
 def app_entry(slug: str, request: Request) -> RedirectResponse:
-    """Porta de entrada LEGADA da app (botão "Abrir app"; change add-oidc-sso, D9).
+    """Porta de entrada da app (botão "Abrir app"; change add-oidc-sso, D9).
 
-    O acesso a `/apps/{slug}` já é verificado pelo edge a cada requisição (forwardAuth)
-    e a identidade chega à app no header `X-AIDB-Identity`. Este redirecionamento ainda
-    anexa o token HMAC `?t=` só para que apps geradas antes dessa mudança — que só
-    conhecem o handoff do ADR 0006 — continuem funcionando a partir do portal; apps
-    novas ignoram `?t=`. Remover quando não houver mais apps antigas."""
+    Confere login e acesso e manda para `/apps/{slug}/`, onde o edge verifica cada requisição
+    (forwardAuth) e entrega a identidade no header `X-AIDB-Identity`. O token HMAC `?t=` do
+    ADR 0006 não é mais anexado (pentest A-27): na URL ele ficava em logs, no histórico do
+    navegador e no `Referer`. App gerada antes do forwardAuth precisa ser regenerada."""
     from .models import SystemStatus
     from .rbac import can_access_system
     from .services.systems import get_system_by_slug
@@ -104,9 +103,4 @@ def app_entry(slug: str, request: Request) -> RedirectResponse:
     system = get_system_by_slug(slug)
     if system is None or system.status != SystemStatus.active or not can_access_system(user, system.id):
         return RedirectResponse("/", status_code=302)
-    token = security.sign_identity_token(
-        system.identity_secret,
-        {"user_id": user.id, "user_type": user.type.value, "email": user.email},
-        ttl_seconds=get_settings().identity_token_ttl_seconds,
-    )
-    return RedirectResponse(f"/apps/{slug}/?t={token}", status_code=302)
+    return RedirectResponse(f"/apps/{slug}/", status_code=302)

@@ -54,11 +54,15 @@ def apply_context(body: dict, context: dict) -> dict:
     O agente envia só o modelID; o nome que existe no LiteLLM é
     `<provider_id>/<model>` (mesma regra de litellm_sync) — reescrever aqui
     também impede que o agente peça um modelo fora do catálogo do sistema."""
-    meta = body.setdefault("metadata", {})
-    if isinstance(meta, dict):
-        for key in ("system_id", "run_id", "chat_session_id"):
-            if context.get(key) is not None:
-                meta.setdefault(key, context[key])
+    # Os três campos de atribuição vêm só do contexto do portal: o que o agente mandar neles é
+    # descartado, senão ele atribuiria uso e custo a outro sistema (pentest A-26).
+    meta = body.get("metadata")
+    if not isinstance(meta, dict):
+        meta = body["metadata"] = {}
+    for key in ("system_id", "run_id", "chat_session_id"):
+        meta.pop(key, None)
+        if context.get(key) is not None:
+            meta[key] = context[key]
     if context.get("litellm_model"):
         body["model"] = context["litellm_model"]
     return body

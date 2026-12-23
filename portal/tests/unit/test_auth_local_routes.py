@@ -116,8 +116,8 @@ def test_logout_apaga_sessao_e_cookie(client):
     auth.create_user("ed@t.local", "pw", "editor")
     r = client.post("/auth/local", json={"email": "ed@t.local", "password": "pw"})
     token = r.cookies.get(auth.COOKIE_NAME)
-    r = client.get("/auth/logout", follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == "/login"
+    r = client.post("/auth/logout", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
     assert f'{auth.COOKIE_NAME}=""' in r.headers["set-cookie"] or "Max-Age=0" in r.headers["set-cookie"]
     assert auth.resolve_principal(token) is None
 

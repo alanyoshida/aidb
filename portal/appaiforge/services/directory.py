@@ -138,7 +138,14 @@ def is_breakglass_email(email: str) -> bool:
 
 
 def _require_admin(actor: User | None) -> None:
-    if actor is not None and not actor.is_admin:
+    """Confere o ator no banco, e não o objeto que a página guardou ao ser montada (pentest
+    A-25): um admin rebaixado ou desativado com a tela aberta deixa de conseguir agir."""
+    if actor is None:
+        return
+    with session_scope() as s:
+        current = s.get(User, actor.id)
+        allowed = current is not None and current.active and current.type == UserType.admin
+    if not allowed:
         raise PermissionError("operação restrita a administradores")
 
 

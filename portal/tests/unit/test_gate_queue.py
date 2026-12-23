@@ -187,3 +187,49 @@ def test_falha_ao_entregar_a_decisao_mantem_a_pendencia(fake_env, clean_db):
     assert queue.decide_gate(run.id, request_id, approve=False, user=editor)
     assert _wait_status(queue, run.id, {RunStatus.succeeded, RunStatus.failed}).status in (
         RunStatus.succeeded, RunStatus.failed)
+
+
+# --- quem decide precisa ter acesso agora (pentest A-37) ---
+
+def _pending(fake_env, slug: str):
+    editor = auth.create_user(f"{slug}@t.local", "pw", UserType.editor.value)
+    system = create_system(editor, "G", slug)
+    queue = _queue(fake_env)
+    run = queue.enqueue(system.id, editor.id, "agora DELETE SEM WHERE na tabela")
+    _wait_status(queue, run.id, {RunStatus.awaiting_approval})
+    return editor, system, queue, run, queue.pending_gates[run.id]["request_id"]
+
+
+def test_usuario_sem_acesso_ao_sistema_nao_decide_o_gate(fake_env, clean_db):
+    from appaiforge.rbac import NotPermitted
+
+    editor, system, queue, run, request_id = _pending(fake_env, "gate-alheio")
+    outsider = auth.create_user("fora@t.local", "pw", UserType.editor.value)
+    with pytest.raises(NotPermitted):
+        queue.decide_gate(run.id, request_id, approve=True, user=outsider)
+    assert run.id in queue.pending_gates and gate.list_decisions(system.id) == []
+    assert queue.decide_gate(run.id, request_id, approve=False, user=editor)
+
+
+def test_usuario_desativado_nao_decide_nem_interrompe(fake_env, clean_db):
+    from appaiforge.db import session_scope
+    from appaiforge.models import User
+    from appaiforge.rbac import NotPermitted
+
+    editor, system, queue, run, request_id = _pending(fake_env, "gate-inativo")
+    with session_scope() as s:
+        s.get(User, editor.id).active = False
+    with pytest.raises(NotPermitted):
+        queue.decide_gate(run.id, request_id, approve=True, user=editor)  # objeto de antes da desativação
+    with pytest.raises(NotPermitted):
+        queue.interrupt(run.id, system, actor=editor)
+    queue.interrupt(run.id, system)  # limpeza: caminho interno, sem ator
+
+
+def test_decisao_sem_usuario_e_recusada(fake_env, clean_db):
+    from appaiforge.rbac import NotPermitted
+
+    editor, system, queue, run, request_id = _pending(fake_env, "gate-anonimo")
+    with pytest.raises(NotPermitted):
+        queue.decide_gate(run.id, request_id, approve=True, user=None)
+    assert queue.decide_gate(run.id, request_id, approve=False, user=editor)

@@ -101,3 +101,21 @@ Identidade enviada pelo cliente SHALL NOT chegar à app sem ter sido emitida pel
 #### Scenario: Identidade enviada sem sessão
 - **WHEN** um cliente sem sessão do portal envia uma identidade junto da requisição a `/apps/{slug}`
 - **THEN** a requisição não chega à app e o usuário é levado ao login
+
+### Requirement: Rota da app casa o caminho por segmento
+A rota de uma app MUST atender `/apps/<slug>` e o que vem depois de `/apps/<slug>/`, e MUST NOT atender caminhos de outro slug que apenas comecem com o mesmo texto.
+
+#### Scenario: Slugs com prefixo em comum
+- **WHEN** existem as apps `pets` e `pets-prod` e chega um pedido para `/apps/pets-prod/`
+- **THEN** só a rota de `pets-prod` o atende
+
+### Requirement: Entrada da app sem token na URL
+`/entry/<slug>` MUST conferir login e acesso ao sistema e redirecionar para `/apps/<slug>/` sem nenhum token de identidade na URL. A identidade MUST chegar à app apenas pelo cabeçalho que o edge injeta.
+
+#### Scenario: Usuário com acesso abre a app
+- **WHEN** um usuário logado com acesso ao sistema abre `/entry/erp`
+- **THEN** é redirecionado para `/apps/erp/`, sem parâmetros na URL
+
+#### Scenario: Usuário sem sessão
+- **WHEN** alguém sem sessão abre `/entry/erp`
+- **THEN** é redirecionado para o login

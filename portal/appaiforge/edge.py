@@ -102,6 +102,14 @@ def edge_auth_address(slug: str) -> str:
 EDGE_AUTH_RESPONSE_HEADERS = ["X-AIDB-Identity"]
 
 
+def app_route_rule(slug: str) -> str:
+    """Regra do Traefik para a app: `/apps/<slug>` exato ou o que vem depois da barra.
+
+    `PathPrefix` compara texto, não segmentos: só `PathPrefix(/apps/pets)` também casava
+    `/apps/pets-prod` e `/apps/petsX`, e duas apps com prefixo em comum disputavam a rota."""
+    return f"Path(`/apps/{slug}`) || PathPrefix(`/apps/{slug}/`)"
+
+
 def app_route_config(slug: str) -> dict:
     """Config dinâmica do Traefik para `/apps/<slug>`: forwardAuth (verifica sessão e acesso e
     injeta a identidade) ANTES do stripPrefix — o portal precisa ver o caminho original em
@@ -110,7 +118,7 @@ def app_route_config(slug: str) -> dict:
         "http": {
             "routers": {
                 f"app-{slug}": {
-                    "rule": f"PathPrefix(`/apps/{slug}`)",
+                    "rule": app_route_rule(slug),
                     "entryPoints": ["web"],
                     "service": f"app-{slug}",
                     "priority": 100,
