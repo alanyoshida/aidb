@@ -147,9 +147,13 @@ async def login_local(request: Request) -> JSONResponse:
     return response
 
 
-@router.get("/auth/logout")
+@router.post("/auth/logout")
 def logout(request: Request) -> RedirectResponse:
-    """Encerra a sessão do portal; sessões oidc seguem para o logout do IdP (D2)."""
+    """Encerra a sessão do portal; sessões oidc seguem para o logout do IdP (D2).
+
+    Só POST (pentest A-24): por GET, um link ou uma imagem em outra página encerrava a sessão de
+    quem a abrisse. O cookie é `SameSite=Lax`, então o navegador não o envia num POST vindo de
+    outro site."""
     token = request.cookies.get(auth.COOKIE_NAME)
     id_token_enc = auth.end_session(token)
     target = "/login"
@@ -157,6 +161,6 @@ def logout(request: Request) -> RedirectResponse:
         from . import oidc
 
         target = oidc.end_session_url(id_token_enc) or target
-    response = RedirectResponse(target, status_code=302)
+    response = RedirectResponse(target, status_code=303)  # 303: o navegador segue com GET
     clear_session_cookie(response)
     return response

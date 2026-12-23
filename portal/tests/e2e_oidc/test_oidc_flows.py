@@ -32,7 +32,8 @@ def _sso_login(page, username: str) -> None:
 
 
 def _logout(page) -> None:
-    page.goto("/auth/logout")
+    page.evaluate("""() => { const f = document.createElement('form'); f.method = 'POST';
+        f.action = '/auth/logout'; document.body.appendChild(f); f.submit(); }""")
     page.wait_for_url("**/login*", timeout=30_000)
 
 

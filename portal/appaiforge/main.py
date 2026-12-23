@@ -10,7 +10,7 @@ from nicegui import ui
 from . import __version__
 from .db import get_engine
 from .edge import write_portal_router
-from .http_hardening import security_headers
+from .http_hardening import broker_token, security_headers
 from .models import Base
 from .ui import register_pages
 
@@ -100,7 +100,7 @@ def create_app() -> FastAPI:
         from .services.systems import inference_context
 
         expected = get_settings().inference_broker_service_token
-        supplied = request.headers.get("x-aidb-broker-token", "")
+        supplied = broker_token(request)
         if not expected or not hmac.compare_digest(supplied, expected):
             return JSONResponse({"error": "não autorizado"}, status_code=401)
         context = inference_context(system_id)
@@ -149,7 +149,7 @@ def create_app() -> FastAPI:
         from .services.inference_usage import record_usage
 
         expected = get_settings().inference_broker_service_token
-        supplied = request.headers.get("x-aidb-broker-token") or request.query_params.get("token", "")
+        supplied = broker_token(request)
         if not expected or not hmac.compare_digest(supplied, expected):
             return JSONResponse({"error": "não autorizado"}, status_code=401)
         try:

@@ -101,3 +101,10 @@ Identidade enviada pelo cliente SHALL NOT chegar à app sem ter sido emitida pel
 #### Scenario: Identidade enviada sem sessão
 - **WHEN** um cliente sem sessão do portal envia uma identidade junto da requisição a `/apps/{slug}`
 - **THEN** a requisição não chega à app e o usuário é levado ao login
+
+### Requirement: Rota da app casa o caminho por segmento
+A rota de uma app MUST atender `/apps/<slug>` e o que vem depois de `/apps/<slug>/`, e MUST NOT atender caminhos de outro slug que apenas comecem com o mesmo texto.
+
+#### Scenario: Slugs com prefixo em comum
+- **WHEN** existem as apps `pets` e `pets-prod` e chega um pedido para `/apps/pets-prod/`
+- **THEN** só a rota de `pets-prod` o atende

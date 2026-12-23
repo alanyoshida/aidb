@@ -44,7 +44,8 @@ def _login(page, email: str, password: str) -> None:
 
 
 def _logout(page) -> None:
-    page.goto("/auth/logout")
+    page.evaluate("""() => { const f = document.createElement('form'); f.method = 'POST';
+        f.action = '/auth/logout'; document.body.appendChild(f); f.submit(); }""")
     page.get_by_role("button", name="Entrar").wait_for(timeout=30_000)
 
 

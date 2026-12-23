@@ -338,6 +338,14 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
 - **`APPAIFORGE_DESTINATION_ALLOW_LOOPBACK=true`** libera loopback, para desenvolvimento.
 - **Limite:** o nome é resolvido no filtro e de novo na conexão. Um DNS que troque a resposta entre as duas consultas passa.
 
+## Borda do portal
+
+- `/auth/logout` só aceita POST. Por GET responde 405 e a sessão continua: um link ou uma imagem em outra página não desloga ninguém.
+- `/internal/*` são os endpoints que sidecars, broker e proxies chamam direto no portal. Ao que chega pelo proxy de borda (pedido com `X-Forwarded-For`) eles respondem 404. A exceção é `/internal/edge/`, o forwardAuth que o próprio Traefik chama. Os tokens de serviço continuam sendo a autenticação desses endpoints.
+- O callback de uso do broker (`/internal/inference/usage`) lê o token só do cabeçalho `x-aidb-broker-token`. Na query string ele iria para logs de acesso.
+- A rota de `/apps/<slug>` casa o caminho por segmento: `/apps/pets` não atende `/apps/pets-prod`.
+- Aprovar um pedido do gate, interromper uma execução e administrar usuários e grupos conferem a permissão no banco na hora da ação. Quem foi desativado ou rebaixado com a tela aberta deixa de conseguir agir.
+
 ## Segredos e senha padrão
 
 - **Produção** não sobe com segredo de exemplo nem com `PUBLIC_BASE_URL` fora de `https://`.

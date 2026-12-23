@@ -269,6 +269,9 @@ def extract_sql(tag: bytes, payload: bytes) -> str | None:
     return None
 
 
+FASTPATH_REASON = "chamada de função pelo protocolo (fastpath) não passa pelo gate: use SQL"
+
+
 async def _refuse(client_writer: asyncio.StreamWriter, tag: bytes, message: str) -> bool:
     """`ErrorResponse` ao cliente; `Q` fecha com `ReadyForQuery` na hora, `P`
     entra em descarte até o `Sync` (ver docstring do pump). Devolve o novo
@@ -320,6 +323,17 @@ async def _pump_client_to_upstream(client_reader: asyncio.StreamReader, client_w
                     client_writer.write(ready_for_query())
                     await client_writer.drain()
                 continue
+            if tag == b"F":
+                # FunctionCall (fastpath) chama uma função pelo OID, sem SQL para classificar:
+                # era um desvio do gate (pentest A-30). Recusada em enforce, auditada em sombra.
+                label = "FunctionCall (fastpath) do protocolo"
+                if gate_mode == "enforce":
+                    log("BLOQUEADA:", label)
+                    await _refuse(client_writer, b"Q", FASTPATH_REASON)
+                    await portal_gate.audit_shadow(gate_ctx, label, log=log, enforced=True)
+                    continue
+                log("SOMBRA (seria bloqueada):", label)
+                await portal_gate.audit_shadow(gate_ctx, label, log=log)
             sql = extract_sql(tag, msg[5:])
             if sql is not None:
                 decision = decide(gate_ctx, sql, gate_mode)

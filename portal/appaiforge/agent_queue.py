@@ -670,8 +670,13 @@ class AgentQueue:
             return False
         with session_scope() as s:
             author = s.get(UserM, user.id) if user is not None else None
+            run_row = s.get(AgentRun, run_id)
+            run_system_id = run_row.system_id if run_row is not None else None
             if author is not None:
                 s.expunge(author)
+        # A permissão é a de agora, lida do banco, e não a de quando a página foi montada
+        # (pentest A-37): quem perdeu o acesso ao sistema, ou foi desativado, não decide.
+        self._require_operator(author, run_system_id)
         # Tudo que a decisão grava acontece ANTES de liberar o harness: se o harness terminasse
         # a run enquanto ainda gravávamos (auditoria/span/evento), o worker gravava `succeeded`
         # e a volta para `running` vinha depois por cima — run "executando" para sempre (corrida
@@ -725,7 +730,29 @@ class AgentQueue:
             raise
         return True
 
-    def interrupt(self, run_id: str, system: System) -> None:
+    @staticmethod
+    def _require_operator(actor, system_id: str | None) -> None:
+        """Quem decide um pedido do gate ou interrompe uma execução precisa, agora, poder
+        conversar com o agente e acessar o sistema da execução."""
+        from .rbac import NotPermitted, can_access_system, can_chat
+
+        if (actor is None or system_id is None or not getattr(actor, "active", True)
+                or not can_chat(actor) or not can_access_system(actor, system_id)):
+            raise NotPermitted("você não tem acesso a esta execução")
+
+    def interrupt(self, run_id: str, system: System, actor=None) -> None:
+        if actor is not None:
+            from .models import User as UserM
+
+            with session_scope() as s:
+                fresh = s.get(UserM, actor.id)
+                run_row = s.get(AgentRun, run_id)
+                run_system_id = run_row.system_id if run_row is not None else None
+                if fresh is not None:
+                    s.expunge(fresh)
+            if run_system_id != system.id:
+                run_system_id = None  # execução de outro sistema
+            self._require_operator(fresh, run_system_id)
         harness_system = {"slug": system.slug, "agent_profile": system.agent_profile}
         harness = self.harness_for(system)
         # pedido pendente é recusado quando a run é interrompida

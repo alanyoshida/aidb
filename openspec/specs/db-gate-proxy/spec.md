@@ -70,6 +70,7 @@ O proxy SHALL suportar um modo sombra em que classifica e audita cada statement 
 #### Scenario: Enforcing recusa a mesma statement direto
 - **WHEN** o proxy está em modo enforcing e recebe a mesma statement
 - **THEN** a statement é recusada na hora, sem segurar a execução nem pedir decisão de ninguém
+
 ### Requirement: Listener do agente aceita DDL aditiva em read_write
 O listener de origem `agente` de uma conexão ativa em modo `read_write` SHALL repassar ao banco a DDL aditiva (capability `destructive-gate`) e registrar a decisão como liberada. O listener de origem `app` SHALL continuar recusando-a.
 
@@ -91,3 +92,10 @@ O listener de origem `agente` de uma conexão ativa em modo `read_only` SHALL re
 #### Scenario: SELECT em read_only
 - **WHEN** `SELECT * FROM clientes` chega pelo listener de origem `agente` de uma conexão em `read_only`
 - **THEN** o proxy repassa a statement e o resultado chega ao cliente
+
+### Requirement: Chamada de função pelo protocolo não desvia do gate
+O proxy do Postgres MUST recusar em modo enforce a mensagem de chamada de função do protocolo (fastpath), sem repassá-la ao banco, e MUST registrar a recusa na auditoria. Em modo sombra MUST repassar e auditar. A conexão MUST continuar utilizável depois da recusa.
+
+#### Scenario: Fastpath em enforce
+- **WHEN** um cliente envia uma chamada de função pelo protocolo com o gate em enforce
+- **THEN** recebe um erro, o banco não recebe a mensagem e a próxima consulta na mesma conexão funciona

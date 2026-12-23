@@ -324,14 +324,21 @@ def _render_gear(user: User, groups: list[NavGroup]) -> None:
     ui.timer(REQUESTS_REFRESH_SECONDS, refresh_requests)
 
 
+LOGOUT_JS = (
+    "const f = document.createElement('form'); f.method = 'POST'; f.action = '/auth/logout'; "
+    "document.body.appendChild(f); f.submit();"
+)
+
+
 def render_header(user: User, on_menu=None) -> None:
     """Header comum a todas as páginas autenticadas (navegação + menu do usuário).
 
     `on_menu`: quando dado, mostra o hambúrguer que recolhe/expande a barra lateral da página
     (Administração e Banco de dados)."""
     def do_logout() -> None:
-        # rota HTTP: o cookie é HttpOnly e o logout oidc segue para o IdP
-        ui.navigate.to("/auth/logout")
+        # rota HTTP: o cookie é HttpOnly e o logout oidc segue para o IdP. Formulário POST: a
+        # rota não aceita GET, e o navegador segue o redirecionamento da resposta.
+        ui.run_javascript(LOGOUT_JS)
 
     render_theme_css(user.theme)
 

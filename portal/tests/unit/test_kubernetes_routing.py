@@ -128,7 +128,7 @@ def test_modo_ingressroute_gera_os_objetos_de_antes():
     assert route == {
         "entryPoints": ["web"],
         "routes": [{
-            "match": "PathPrefix(`/apps/erp`)", "kind": "Rule", "priority": 100,
+            "match": "Path(`/apps/erp`) || PathPrefix(`/apps/erp/`)", "kind": "Rule", "priority": 100,
             "middlewares": [{"name": f"{NAME}-auth"}, {"name": f"{NAME}-strip"}],
             "services": [{"name": NAME, "port": 8080}],
         }],

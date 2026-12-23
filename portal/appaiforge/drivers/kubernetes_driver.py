@@ -575,6 +575,8 @@ def app_route_objects(namespace: str, name: str, slug: str, app_port: int) -> li
     """Modo `ingressroute`: Middlewares (forwardAuth + stripPrefix) e IngressRoute de
     `/apps/{slug}` — equivalentes ao `apps-<slug>.yml` do driver Docker (`edge.app_route_config`).
     O forwardAuth vem ANTES do strip (change add-oidc-sso, D8)."""
+    from ..edge import app_route_rule
+
     api_version = f"{_TRAEFIK_GROUP}/{_TRAEFIK_VERSION}"
     auth_mw = _auth_middleware(namespace, name, slug)
     strip_mw = {
@@ -591,7 +593,7 @@ def app_route_objects(namespace: str, name: str, slug: str, app_port: int) -> li
             "entryPoints": ["web"],
             "routes": [
                 {
-                    "match": f"PathPrefix(`/apps/{slug}`)",
+                    "match": app_route_rule(slug),
                     "kind": "Rule",
                     "priority": 100,
                     "middlewares": [{"name": f"{name}-auth"}, {"name": f"{name}-strip"}],

@@ -463,3 +463,14 @@ O compose de desenvolvimento MUST publicar suas portas em `127.0.0.1` por padrã
 #### Scenario: Padrão
 - **WHEN** o compose de desenvolvimento sobe sem `APPAIFORGE_BIND_ADDRESS`
 - **THEN** o portal não é alcançável de outra máquina da rede
+
+### Requirement: Endpoints internos fora da borda
+Os endpoints `/internal/*` do portal, exceto o forwardAuth em `/internal/edge/`, MUST responder 404 a pedidos que chegam pelo proxy de borda.
+
+#### Scenario: Pedido pela borda
+- **WHEN** um pedido a `/internal/db-gate/audit` chega com `X-Forwarded-For`
+- **THEN** o portal responde 404
+
+#### Scenario: Sidecar
+- **WHEN** o sidecar chama o mesmo endpoint direto no portal
+- **THEN** o endpoint atende normalmente

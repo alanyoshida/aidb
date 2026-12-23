@@ -346,3 +346,19 @@ def test_record_usage_payload_padrao_do_litellm(owner_system):
         assert row.input_tokens == 42 and row.output_tokens == 7
         assert row.cost == pytest.approx(0.001)
         assert row.run_id == run_id
+
+
+def test_apply_context_descarta_atribuicao_enviada_pelo_agente():
+    """Pentest A-26: o agente não escolhe a qual sistema o uso é atribuído."""
+    from appaiforge.broker import apply_context
+
+    body = {"model": "m", "metadata": {"system_id": "outro-sistema", "run_id": "run-alheia", "tag": "x"}}
+    out = apply_context(body, {"system_id": "meu-sistema", "run_id": None})
+    assert out["metadata"] == {"system_id": "meu-sistema", "tag": "x"}
+
+
+def test_apply_context_troca_metadata_que_nao_e_objeto():
+    from appaiforge.broker import apply_context
+
+    out = apply_context({"model": "m", "metadata": "system_id=outro"}, {"system_id": "meu-sistema"})
+    assert out["metadata"] == {"system_id": "meu-sistema"}

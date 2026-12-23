@@ -299,3 +299,17 @@ A tela de chat SHALL conferir que a conversa pertence ao sistema aberto e ao usu
 #### Scenario: Identificador de conversa de outro usuário
 - **WHEN** o navegador envia o identificador de uma conversa de outro usuário
 - **THEN** a tela não carrega o histórico nem altera o título
+
+### Requirement: Logout só por POST
+`/auth/logout` MUST aceitar apenas POST e MUST responder a GET com 405, sem encerrar a sessão.
+
+#### Scenario: Link para o logout em outra página
+- **WHEN** o navegador de um usuário logado abre `/auth/logout` por GET
+- **THEN** a sessão continua válida
+
+### Requirement: Permissão de administrador conferida na hora
+As operações de administração de usuários e grupos MUST conferir no banco, no momento da operação, que o autor está ativo e é administrador.
+
+#### Scenario: Administrador rebaixado com a tela aberta
+- **WHEN** um administrador rebaixado a editor tenta criar um usuário numa tela aberta antes do rebaixamento
+- **THEN** a operação é recusada

@@ -172,3 +172,82 @@ def test_admin_de_demonstracao_usa_a_senha_informada_sem_logar(clean_db, monkeyp
         seed_demo_admin()
     assert verify_password("senha-do-compose", _demo_admin())
     assert "senha-do-compose" not in caplog.text
+
+
+# --- endpoints internos fora da borda (pentest A-29) e logout só por POST (A-24) ---
+
+def _internal_client() -> TestClient:
+    app = FastAPI()
+    app.middleware("http")(http_hardening.security_headers)
+
+    @app.post("/internal/db-gate/audit")
+    def audit():
+        return {"ok": True}
+
+    @app.get("/internal/edge/auth/erp")
+    def edge_auth():
+        return {"ok": True}
+
+    return TestClient(app)
+
+
+def test_endpoint_interno_some_quando_vem_pela_borda():
+    client = _internal_client()
+    assert client.post("/internal/db-gate/audit").status_code == 200  # sidecar, direto no portal
+    assert client.post("/internal/db-gate/audit", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 404
+
+
+def test_forward_auth_continua_atendendo_o_traefik():
+    client = _internal_client()
+    assert client.get("/internal/edge/auth/erp", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 200
+
+
+def test_logout_nao_aceita_get():
+    from appaiforge.auth_routes import router
+
+    app = FastAPI()
+    app.include_router(router)
+    assert TestClient(app).get("/auth/logout", follow_redirects=False).status_code == 405
+
+
+# --- serviços admin conferem a permissão vigente (pentest A-25) ---
+
+def test_admin_rebaixado_com_a_tela_aberta_nao_cria_usuario(clean_db):
+    from appaiforge import auth
+    from appaiforge.db import session_scope
+    from appaiforge.models import User, UserType
+    from appaiforge.services import directory
+
+    admin = auth.create_user("chefe@t.local", "pw", UserType.admin.value)
+    directory.create_user_as_admin("a@t.local", "pw", UserType.editor.value, actor=admin)
+    with session_scope() as s:
+        s.get(User, admin.id).type = UserType.editor
+    with pytest.raises(PermissionError):
+        directory.create_user_as_admin("b@t.local", "pw", UserType.editor.value, actor=admin)  # objeto antigo
+
+
+def test_admin_desativado_com_a_tela_aberta_nao_age(clean_db):
+    from appaiforge import auth
+    from appaiforge.db import session_scope
+    from appaiforge.models import User, UserType
+    from appaiforge.services import directory
+
+    admin = auth.create_user("chefe2@t.local", "pw", UserType.admin.value)
+    with session_scope() as s:
+        s.get(User, admin.id).active = False
+    with pytest.raises(PermissionError):
+        directory.create_group("financeiro", actor=admin)
+
+
+def test_token_do_broker_vale_so_no_cabecalho():
+    """Pentest A-29: na query string o token ia para logs de acesso."""
+    from starlette.requests import Request
+
+    from appaiforge.http_hardening import broker_token
+
+    def request(headers=(), query=b""):
+        return Request({"type": "http", "method": "POST", "path": "/internal/inference/usage",
+                        "headers": list(headers), "query_string": query})
+
+    assert broker_token(request(query=b"token=segredo")) == ""
+    assert broker_token(request(headers=[(b"x-aidb-broker-token", b"segredo")])) == "segredo"

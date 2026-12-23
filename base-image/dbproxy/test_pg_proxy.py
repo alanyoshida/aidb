@@ -593,3 +593,56 @@ def test_read_only_agente_recusa_insert_e_repassa_select(monkeypatch):
     assert up == _q("SELECT * FROM t") + _simple_msg(b"X")
     assert b"somente-leitura" in client
     assert [kw.get("enforced") for _sql, kw in audited] == [True]
+
+
+# ---------- FunctionCall (fastpath) não desvia do gate (pentest A-30) ----------
+
+def _fastpath_call() -> bytes:
+    # OID da função, 0 formatos, 0 argumentos, formato do resultado
+    return _simple_msg(b"F", (2950).to_bytes(4, "big") + b"\x00\x00" + b"\x00\x00" + b"\x00\x00")
+
+
+def test_fastpath_em_enforce_e_recusado_sem_chegar_ao_upstream(monkeypatch):
+    audited = []
+
+    async def fake_audit_shadow(ctx, sql, **kwargs):
+        audited.append((sql, kwargs.get("enforced")))
+
+    monkeypatch.setattr(pg_proxy.portal_gate, "audit_shadow", fake_audit_shadow)
+    select = _q("SELECT 1")
+    terminate = _simple_msg(b"X")
+    client_writer = _MemoryWriter()
+    up_writer = _MemoryWriter()
+
+    async def go():
+        reader = _reader_with(_fastpath_call() + select + terminate)
+        await _pump_client_to_upstream(reader, client_writer, up_writer, _GATE_CTX, "enforce")
+
+    _run(go())
+    assert bytes(up_writer.buf) == select + terminate  # a conexão segue utilizável
+    answer = bytes(client_writer.buf)
+    assert answer.startswith(b"E") and answer.endswith(pg_proxy.ready_for_query())
+    assert pg_proxy.FASTPATH_REASON.encode() in answer
+    assert audited == [("FunctionCall (fastpath) do protocolo", True)]
+
+
+def test_fastpath_em_sombra_passa_e_e_auditado(monkeypatch):
+    audited = []
+
+    async def fake_audit_shadow(ctx, sql, **kwargs):
+        audited.append((sql, kwargs.get("enforced")))
+
+    monkeypatch.setattr(pg_proxy.portal_gate, "audit_shadow", fake_audit_shadow)
+    call = _fastpath_call()
+    terminate = _simple_msg(b"X")
+    client_writer = _MemoryWriter()
+    up_writer = _MemoryWriter()
+
+    async def go():
+        reader = _reader_with(call + terminate)
+        await _pump_client_to_upstream(reader, client_writer, up_writer, _GATE_CTX, "shadow")
+
+    _run(go())
+    assert bytes(up_writer.buf) == call + terminate
+    assert bytes(client_writer.buf) == b""
+    assert audited == [("FunctionCall (fastpath) do protocolo", None)]

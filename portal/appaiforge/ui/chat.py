@@ -663,7 +663,10 @@ def render_chat(
             from ..services.systems import get_system
 
             fresh = get_system(system.id)
-            queue.interrupt(current_run["id"], fresh)
+            try:
+                queue.interrupt(current_run["id"], fresh, actor=user)
+            except NotPermitted as exc:
+                notify(str(exc), "negative")
 
     send_btn.on_click(do_send)
     interrupt_btn.on_click(do_interrupt)
@@ -803,7 +806,10 @@ def render_chat(
                             author = s.get(UserM, user.id)
                             if author is not None:
                                 s.expunge(author)
-                        queue.decide_gate(run_id, info["request_id"], approve, author)
+                        try:
+                            queue.decide_gate(run_id, info["request_id"], approve, author)
+                        except NotPermitted as exc:
+                            notify(str(exc), "negative")
 
                     # "Aprovar" deixa a operação destrutiva seguir — não é o botão
                     # seguro. `color=negative` (vermelho) nele lia como "pare/não"

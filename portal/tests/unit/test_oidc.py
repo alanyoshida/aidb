@@ -324,7 +324,7 @@ def test_idp_fora_do_ar_dentro_e_alem_da_tolerancia(idp, client):
 def test_logout_redireciona_ao_idp_com_id_token_hint(idp, client):
     token = _logged(client, idp, _profile())
     client.cookies.set(auth.COOKIE_NAME, token)
-    r = client.get("/auth/logout", follow_redirects=False)
+    r = client.post("/auth/logout", follow_redirects=False)
     loc = urlsplit(r.headers["location"])
     q = parse_qs(loc.query)
     assert r.headers["location"].startswith(ISSUER + "/protocol/openid-connect/logout?")
