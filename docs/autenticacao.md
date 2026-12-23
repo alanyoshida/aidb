@@ -70,7 +70,7 @@ cd portal && uv run appaiforge hash-password      # pede a senha e imprime o has
 
 ```bash
 APPAIFORGE_BREAKGLASS_EMAIL=emergencia@empresa.com
-APPAIFORGE_BREAKGLASS_PASSWORD_HASH='scrypt$16384$8$1$...'   # num .env do compose, escreva cada $ como $$
+APPAIFORGE_BREAKGLASS_PASSWORD_HASH='scrypt$131072$8$1$...'   # num .env do compose, escreva cada $ como $$
 ```
 
 Entra por `/login/local` (sem link nas páginas no modo OIDC). É sempre `admin`, sem grupos, com

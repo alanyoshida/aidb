@@ -1,0 +1,10 @@
+# Exceções do trivy na varredura das IMAGENS (o passo que reprova o build em vulnerabilidade
+# crítica com correção disponível). Cada entrada tem motivo e validade: vencida, volta a reprovar.
+vulnerabilities:
+  - id: CVE-2026-137199
+    paths:
+      - usr/local/lib/node_modules/@fission-ai/openspec/node_modules/cross-spawn/package.json
+    statement: >-
+      Injeção de comando do cross-spawn no Windows; a imagem é Linux. O OpenSpec 1.x fixa a versão
+      7.0.6 e só o 2.x traz a correção. Sai daqui quando a imagem base for para o OpenSpec 2.
+    expired_at: 2027-03-31

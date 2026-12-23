@@ -25,7 +25,7 @@ from .config import get_settings
 from .db import session_scope
 from .models import Session as DbSession
 from .models import User, UserType, utcnow
-from .security import hash_password, verify_password
+from .security import hash_password, password_needs_rehash, verify_password
 
 COOKIE_NAME = "appaiforge_session"
 
@@ -94,6 +94,7 @@ def create_session(
             id=_token_fingerprint(token),
             user_id=user_id,
             expires_at=utcnow() + (ttl or timedelta(days=get_settings().session_ttl_days)),
+            last_used_at=utcnow(),
             auth_method=auth_method,
             user_type=user_type,
             groups=groups,
@@ -106,6 +107,27 @@ def create_session(
         if user is not None:
             user.last_login_at = utcnow()
     return token
+
+
+# De quanto em quanto tempo o uso de uma sessão é regravado: evita uma escrita por pedido.
+_TOUCH_EVERY = timedelta(minutes=5)
+
+
+def _session_alive(sess: DbSession) -> bool:
+    """A sessão não passou do prazo total nem ficou parada além do limite de inatividade."""
+    now = utcnow()
+    if sess.expires_at < now:
+        return False
+    idle_hours = get_settings().session_idle_hours
+    if idle_hours <= 0:
+        return True
+    return (sess.last_used_at or sess.created_at) + timedelta(hours=idle_hours) >= now
+
+
+def _touch(sess: DbSession) -> None:
+    now = utcnow()
+    if sess.last_used_at is None or now - sess.last_used_at >= _TOUCH_EVERY:
+        sess.last_used_at = now
 
 
 def session_ttl_for(user: User) -> timedelta:
@@ -154,6 +176,10 @@ def authenticate(email: str, password: str) -> str:
         if not ok:
             _log.info("tentativa de login falhou", extra={"email": normalized_email, "result": "falha"})
             raise LoginRejected()
+        # Custo do hash subiu: regrava com a senha que acabou de ser conferida. O break-glass fica de
+        # fora, porque o hash dele vem do ambiente e é reescrito a cada partida do portal.
+        if not user.break_glass and password_needs_rehash(user.password_hash):
+            user.password_hash = hash_password(password)
         user_id, ttl = user.id, session_ttl_for(user)
         method = "break_glass" if user.break_glass else "local"
     _log.info("login bem-sucedido", extra={"email": normalized_email, "user_id": user_id, "result": "sucesso"})
@@ -176,8 +202,9 @@ def resolve_principal(token: str | None) -> Principal | None:
     sid = _token_fingerprint(token)
     with session_scope() as s:
         sess = s.get(DbSession, sid)
-        if sess is None or sess.expires_at < utcnow():
+        if sess is None or not _session_alive(sess):
             return None
+        _touch(sess)
         needs_revalidation = (
             sess.auth_method == "oidc" and sess.revalidate_at is not None and sess.revalidate_at <= utcnow()
         )
@@ -232,8 +259,9 @@ def current_identity(actor: "User | Principal | None") -> "User | Principal | No
             return None
         if session_id is not None:
             sess = s.get(DbSession, session_id)
-            if sess is None or sess.user_id != user.id or sess.expires_at < utcnow():
+            if sess is None or sess.user_id != user.id or not _session_alive(sess):
                 return None
+            _touch(sess)
             return _principal(user, sess)
         if isinstance(actor, Principal):
             return actor

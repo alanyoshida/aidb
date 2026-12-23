@@ -371,6 +371,34 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
 - **Atributos da interface.** E-mail, nome de grupo, de conexão e de comando do agente entram como
   valor inteiro do atributo, sem passar pelo interpretador de atributos do NiceGUI.
 
+## Senhas e sessões
+
+- **Hash de senha.** scrypt com N=2^17, r=8, p=1: cada conferência usa cerca de 128 MiB e meio
+  segundo. O portal faz no máximo quatro ao mesmo tempo, fora do laço de eventos, então reserve
+  ao menos 512 MiB de folga no limite de memória do portal. Os hashes antigos (N=2^14) continuam
+  valendo e são regravados no próximo login de cada conta. O hash do admin de emergência vem do
+  ambiente e não é regravado: gere um novo com `appaiforge hash-password` quando puder.
+- **Sessão.** Dura até 7 dias (`APPAIFORGE_SESSION_TTL_DAYS`) e cai depois de 12 horas sem uso
+  (`APPAIFORGE_SESSION_IDLE_HOURS`; `0` desliga a regra). O uso é regravado no máximo a cada cinco
+  minutos. Vale para login local e SSO; a sessão de emergência continua com o prazo próprio, mais
+  curto.
+
+## TLS entre o sistema e o banco
+
+Cada conexão Postgres ou MySQL do catálogo tem um modo de TLS, escolhido por quem gere o catálogo:
+
+| Modo | O que faz |
+|---|---|
+| Sem TLS | A conexão vai em texto puro. É o padrão, e o que valia antes. |
+| Exigir TLS | Cifra a conexão sem conferir o certificado. Protege de quem só escuta a rede. |
+| Exigir TLS e validar o certificado | Cifra e confere o certificado pelo nome do host, contra a CA informada em PEM ou, sem ela, contra as CAs públicas. |
+
+Não há recuo: se o modo pede TLS e o banco não oferece, a conexão falha. O teste de conexão e a
+checagem de saúde do portal usam o mesmo modo do proxy do sistema; por isso uma conexão "Sem TLS"
+para um banco que só aceita TLS passa a aparecer como degradada, que é como os sistemas já a
+encontravam. Trocar o modo testa a conexão de novo e reinicia os sistemas onde ela está ativa. O
+trecho entre a app e o proxy é loopback dentro do Pod e segue sem TLS. BigQuery é sempre HTTPS.
+
 ## Segredos e senha padrão
 
 - **Produção** não sobe com segredo de exemplo nem com `PUBLIC_BASE_URL` fora de `https://`.
@@ -394,6 +422,10 @@ Nenhuma imagem do projeto (portal, base e claude-code) chega ao registry com um 
 
 Se um segredo real aparecer: revogue-o primeiro, depois tire-o do código. Um segredo que já foi commitado continua no histórico, e o gitleaks continua achando-o.
 
+
+A CI também reprova a imagem que tenha vulnerabilidade **crítica com correção disponível** (as
+demais ficam só no relatório da aba Security, gerado a cada push e uma vez por semana). Uma exceção
+precisa de motivo e validade em `.trivyignore-image.yaml`; vencida, volta a reprovar.
 
 ## Portal e Postgres no cluster
 

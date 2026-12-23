@@ -118,6 +118,8 @@ class Session(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Último uso, regravado no máximo a cada poucos minutos: base do limite de inatividade.
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Como a sessão foi aberta: "local", "oidc" ou "break_glass" (change add-oidc-sso).
     auth_method: Mapped[str] = mapped_column(String(20), default="local", server_default="local")
     # Snapshot da identidade vinda do token (modo oidc): tipo global e nomes de grupos.
@@ -346,6 +348,10 @@ class DbConnection(Base):
     database: Mapped[str] = mapped_column(String(255))
     username: Mapped[str] = mapped_column(String(255))
     password_encrypted: Mapped[str] = mapped_column(Text)
+    # TLS entre o proxy e o banco (Postgres e MySQL): "disable", "require" ou "verify-full"; a CA
+    # em PEM vale só no último (vazia: CAs públicas do sistema).
+    tls_mode: Mapped[str] = mapped_column(String(20), default="disable", server_default="disable")
+    tls_ca: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="unknown")
     status_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

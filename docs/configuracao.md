@@ -56,6 +56,8 @@
 | `OIDC_REVALIDATE_SECONDS` / `OIDC_NETWORK_GRACE_SECONDS` | 300 / 60 | revalidação da sessão no IdP e tolerância a IdP fora do ar |
 | `BREAKGLASS_EMAIL` / `BREAKGLASS_PASSWORD_HASH` | — | admin de emergência (hash de `appaiforge hash-password`) |
 | `BREAKGLASS_SESSION_HOURS` | 8 | duração máxima da sessão do break-glass |
+| `SESSION_TTL_DAYS` | 7 | duração máxima de uma sessão |
+| `SESSION_IDLE_HOURS` | 12 | horas sem uso até a sessão cair; `0` desliga |
 | `LOGIN_RATE_LIMIT_ATTEMPTS` / `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | 5 / 900 | falhas por IP+e-mail que bloqueiam o login local, e a janela |
 | `IDENTITY_TOKEN_TTL_SECONDS` | 60 | validade do JWT de identidade entregue às apps |
 | `OTEL_TRACES_ENDPOINT` | — | URL OTLP/HTTP de traços do Collector (ex.: `http://otel-collector:4318/v1/traces`); vazio = nada é exportado. Aponta sempre para um Collector, nunca para um backend ([ADR 0025](adr/0025-telemetria-otel-agnostica-de-backend.md)) |

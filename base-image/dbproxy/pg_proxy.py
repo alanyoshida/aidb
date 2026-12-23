@@ -44,6 +44,7 @@ from urllib.parse import unquote, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gate_policy import decide  # noqa: E402  (decisão por listener e modo)
 import portal_gate  # noqa: E402
+import upstream_tls  # noqa: E402
 
 SSL_REQUEST = 80877103
 GSSENC_REQUEST = 80877104
@@ -68,10 +69,14 @@ class UpstreamConfig:
     user: str
     password: str
     database: str
+    # TLS com o banco (`upstream_tls`): "disable", "require" ou "verify-full", e a CA em PEM
+    tls_mode: str = "disable"
+    tls_ca: str = ""
 
     @classmethod
     def from_dsn(cls, dsn: str) -> "UpstreamConfig":
         p = urlparse(dsn)
+        tls_mode, tls_ca = upstream_tls.from_query(p.query)
         return cls(
             host=p.hostname or "127.0.0.1",
             port=p.port or 5432,
@@ -79,6 +84,8 @@ class UpstreamConfig:
             user=unquote(p.username or ""),
             password=unquote(p.password or ""),
             database=unquote((p.path or "").lstrip("/")),
+            tls_mode=tls_mode,
+            tls_ca=tls_ca,
         )
 
 
@@ -207,6 +214,17 @@ async def connect_upstream(cfg: UpstreamConfig) -> tuple[asyncio.StreamReader, a
     Devolve (reader, writer, mensagens pós-auth) — ParameterStatus/BackendKeyData
     que o proxy repassa ao cliente como se fossem a própria resposta dele."""
     reader, writer = await asyncio.open_connection(cfg.host, cfg.port)
+    tls = upstream_tls.context(cfg.tls_mode, cfg.tls_ca)
+    if tls is not None:
+        try:
+            writer.write(struct.pack("!ii", 8, SSL_REQUEST))
+            await writer.drain()
+            if await reader.readexactly(1) != b"S":
+                raise ProtocolError("a conexão exige TLS e o banco não oferece")
+            await upstream_tls.upgrade(reader, writer, tls, cfg.host)
+        except BaseException:
+            writer.close()
+            raise
     writer.write(encode_startup({"user": cfg.user, "database": cfg.database}))
     await writer.drain()
 
