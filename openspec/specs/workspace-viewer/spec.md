@@ -76,3 +76,10 @@ A página do sistema SHALL ter, nos ajustes técnicos, uma seção "Código", vi
 #### Scenario: Código ausente para o dono
 - **WHEN** o dono que não é admin abre a página do sistema
 - **THEN** a tela não mostra a seção Código nem os arquivos do projeto
+
+### Requirement: Leitura conferida pelo arquivo aberto
+Ao ler um arquivo do workspace, o portal MUST conferir que o arquivo de fato aberto fica dentro do projeto, e MUST recusar o que não for arquivo regular. A conferência MUST valer mesmo que um componente do caminho seja trocado por um link simbólico depois de resolvido.
+
+#### Scenario: Link para fora do projeto
+- **WHEN** o caminho pedido é um link simbólico para um arquivo fora do projeto
+- **THEN** a leitura é recusada

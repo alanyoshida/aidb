@@ -131,7 +131,8 @@ services:
       start_period: 20s
 
   litellm:
-    image: ghcr.io/berriai/litellm:main-latest
+    # presa por digest: `main-latest` é uma tag que muda sem aviso
+    image: ghcr.io/berriai/litellm:main-latest@sha256:030121401c60d732a2cdf8fd485c91432d40388b046bfa3e0b2d3370f26378c9
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       LITELLM_MASTER_KEY: ${APPAIFORGE_LITELLM_API_KEY:-sk-aidb-dev}
@@ -242,7 +243,8 @@ services:
       - "${APPAIFORGE_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      # leitura sem login; para editar painéis, GRAFANA_ANONYMOUS_ROLE=Admin
+      GF_AUTH_ANONYMOUS_ORG_ROLE: ${GRAFANA_ANONYMOUS_ROLE:-Viewer}
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafanadata:/var/lib/grafana

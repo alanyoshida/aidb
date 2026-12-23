@@ -22,8 +22,16 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro "$TRIVY" image -
 echo "== gitleaks: segredos no sistema de arquivos de $IMAGE"
 mkdir -p "$WORK/fs"
 CID="$(docker create "$IMAGE")"
-docker export "$CID" | tar -x -C "$WORK/fs" --no-same-owner --no-same-permissions 2>/dev/null || true
+# O export precisa dar certo: antes, uma falha aqui deixava o diretório vazio e o gitleaks
+# "aprovava" uma imagem que nem chegou a ler. Só os avisos do tar (nós de dispositivo) são tolerados.
+docker export "$CID" -o "$WORK/image.tar"
 docker rm "$CID" >/dev/null
+tar -x -f "$WORK/image.tar" -C "$WORK/fs" --no-same-owner --no-same-permissions 2>/dev/null || true
+rm -f "$WORK/image.tar"
+if [ -z "$(ls -A "$WORK/fs" 2>/dev/null)" ]; then
+  echo "erro: o sistema de arquivos de $IMAGE não foi extraído; nada foi verificado" >&2
+  exit 1
+fi
 docker run --rm -v "$WORK/fs":/scan:ro -v "$CONFIG":/cfg.toml:ro -w /scan "$GITLEAKS" \
   dir . --config /cfg.toml --redact --no-banner --log-level warn
 

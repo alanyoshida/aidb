@@ -14,7 +14,7 @@ from .. import deploy, git_sync
 from ..config import get_settings
 from ..services import admin_requests, git_remote
 from .app_panel import render_ask_admin
-from .common import checked, notify, short_time
+from .common import checked, notify, short_time, testid
 from .status import render_dot
 
 _STATUS = {"running": "em andamento", "succeeded": "sucesso", "failed": "falha", "rolled_back": "voltou à anterior"}
@@ -78,7 +78,7 @@ def render_versions(system, user, open_repository: Callable[[], None] | None) ->
                 ui.label("Nenhuma versão disponível ainda.").classes("text-sm text-gray-500")
                 return
             for version in versions:
-                with ui.row().classes("w-full items-center gap-3").props(f"data-testid=deploy-version-{version['tag']}"):
+                with testid(ui.row().classes("w-full items-center gap-3"), f"deploy-version-{version['tag']}"):
                     ui.label(version["tag"]).classes("font-mono w-32")
                     ui.label(version["sha"][:8]).classes("font-mono text-xs text-gray-500 w-20")
                     if version["current"]:

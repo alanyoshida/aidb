@@ -32,10 +32,10 @@ services:
       retries: 20
 
   traefik:
-    image: traefik:v3.1
+    image: traefik:v3.7.17
     command: ["--configFile=/etc/traefik/traefik.yml"]
     ports:
-      - "8083:80"
+      - "127.0.0.1:8083:80"
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - dynamic:/etc/traefik/dynamic
@@ -97,10 +97,10 @@ services:
       retries: 20
 
   traefik-prod:
-    image: traefik:v3.1
+    image: traefik:v3.7.17
     command: ["--configFile=/etc/traefik/traefik.yml"]
     ports:
-      - "8084:80"
+      - "127.0.0.1:8084:80"
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - dynamic-prod:/etc/traefik/dynamic
@@ -172,8 +172,8 @@ services:
         registry['enable'] = false
         gitlab_pages['enable'] = false
     ports:
-      - "8929:80"
-      - "2229:22"
+      - "127.0.0.1:8929:80"
+      - "127.0.0.1:2229:22"
     volumes:
       - gitlab-config:/etc/gitlab
       - gitlab-logs:/var/log/gitlab

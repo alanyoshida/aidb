@@ -263,3 +263,14 @@ Quando o teste de conexão falha, a mensagem mostrada MUST ser genérica e MUST 
 #### Scenario: Porta fechada
 - **WHEN** o teste de conexão falha com conexão recusada
 - **THEN** a tela mostra a mensagem genérica e o log do portal traz o erro do driver
+
+### Requirement: DSN com partes codificadas e host validado
+O portal MUST codificar usuário, senha e nome do banco ao montar o DSN de uma conexão Postgres ou MySQL, de modo que nenhum deles altere host, porta, caminho ou parâmetros da URL. O host dessas conexões MUST ser um nome ou um endereço IPv4, sem usuário, porta ou caminho. Os proxies do sidecar MUST decodificar usuário, senha e banco.
+
+#### Scenario: Senha com delimitadores de URL
+- **WHEN** a senha de uma conexão contém `@`, `/`, `?` e `#`
+- **THEN** o DSN continua apontando para o host e o banco cadastrados, e o proxy autentica com a senha original
+
+#### Scenario: Host com outro destino embutido
+- **WHEN** alguém cadastra uma conexão com host `a@b`
+- **THEN** o cadastro falha dizendo que o host é inválido, sem tentar conectar

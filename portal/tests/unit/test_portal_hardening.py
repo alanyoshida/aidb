@@ -251,3 +251,26 @@ def test_token_do_broker_vale_so_no_cabecalho():
 
     assert broker_token(request(query=b"token=segredo")) == ""
     assert broker_token(request(headers=[(b"x-aidb-broker-token", b"segredo")])) == "segredo"
+
+
+# --- atributos da interface com texto variável (pentest A-23) ---
+
+def test_testid_guarda_o_texto_inteiro_como_valor():
+    from nicegui import ui
+
+    from appaiforge.ui.common import testid
+
+    hostile = 'user-card:a@b.c" href=javascript:alert(1) x="'
+    element = testid(ui.element("div"), hostile)
+    assert dict(element.props) == {"data-testid": hostile}
+
+
+def test_nenhuma_tela_monta_testid_de_dado_por_fstring():
+    import pathlib
+    import re
+
+    ui_dir = pathlib.Path(__file__).resolve().parents[2] / "appaiforge" / "ui"
+    risky = re.compile(r"""props\(f["']data-testid=[\w-]*:?\{(email|name|provider|c\[|item\[|g\[|version\[)""")
+    offenders = [f"{p.name}:{i}" for p in ui_dir.glob("*.py")
+                 for i, line in enumerate(p.read_text().splitlines(), 1) if risky.search(line)]
+    assert offenders == []

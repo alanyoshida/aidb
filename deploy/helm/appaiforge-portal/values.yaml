@@ -184,6 +184,12 @@ routing:
 # precisa e valem para os dois modos.
 traefik:
   enabled: true
+  # painel e API de inspeção do Traefik desligados: mostram o mapa de rotas e serviços sem login
+  api:
+    dashboard: false
+  ingressRoute:
+    dashboard:
+      enabled: false
   providers:
     kubernetesIngress:
       enabled: false

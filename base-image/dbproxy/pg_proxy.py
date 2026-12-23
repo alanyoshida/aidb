@@ -39,7 +39,7 @@ import os
 import secrets
 import struct
 import sys
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gate_policy import decide  # noqa: E402  (decisão por listener e modo)
@@ -75,9 +75,10 @@ class UpstreamConfig:
         return cls(
             host=p.hostname or "127.0.0.1",
             port=p.port or 5432,
-            user=p.username or "",
-            password=p.password or "",
-            database=(p.path or "").lstrip("/"),
+            # o portal codifica usuário, senha e banco ao montar o DSN
+            user=unquote(p.username or ""),
+            password=unquote(p.password or ""),
+            database=unquote((p.path or "").lstrip("/")),
         )
 
 

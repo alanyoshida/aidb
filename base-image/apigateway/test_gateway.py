@@ -530,3 +530,65 @@ def test_rotas_lidas_do_ambiente(monkeypatch):
     [route] = routes_from_env()
     assert (route.alias, route.host, route.port, route.prefix, route.max_rpm) == ("openai", "api.openai.com", 443, "/v1", 5)
     assert SECRET not in repr(route.netloc)
+
+
+# ---------- conexão no IP conferido (pentest A-15) ----------
+
+async def _pin_loopback(host, port, allow_private):
+    return "127.0.0.1"
+
+
+def test_conecta_no_ip_conferido_e_valida_o_certificado_pelo_nome():
+    async def scenario():
+        async with Harness(destination_check=_pin_loopback) as h:
+            up_port = h.up_server.sockets[0].getsockname()[1]
+            h.gateway.routes["openai"] = Route(
+                alias="openai", secret_name="OpenAI", base_url=f"https://localhost:{up_port}/v1",
+                header_name="Authorization", header_value=HEADER_VALUE, max_rpm=600)
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 200
+            assert h.upstream.requests[0]["host"] == f"localhost:{up_port}"  # o nome segue no Host
+    run(scenario())
+
+
+def test_certificado_de_outro_nome_e_recusado_mesmo_no_ip_conferido():
+    async def scenario():
+        async with Harness(destination_check=_pin_loopback) as h:
+            up_port = h.up_server.sockets[0].getsockname()[1]
+            h.gateway.routes["openai"] = Route(
+                alias="openai", secret_name="OpenAI", base_url=f"https://api.exemplo.test:{up_port}/v1",
+                header_name="Authorization", header_value=HEADER_VALUE, max_rpm=600)
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 502 and h.upstream.requests == []
+    run(scenario())
+
+
+def test_pin_target():
+    from gateway import pin_target
+
+    assert pin_target("https://api.x.test/v1/a?b=1", "api.x.test", "203.0.113.7") == (
+        "https://203.0.113.7/v1/a?b=1", {"sni_hostname": "api.x.test"})
+    assert pin_target("https://api.x.test:8443/v1", "api.x.test", "2001:db8::1") == (
+        "https://[2001:db8::1]:8443/v1", {"sni_hostname": "api.x.test"})
+    assert pin_target("https://203.0.113.7/v1", "203.0.113.7", "203.0.113.7") == ("https://203.0.113.7/v1", {})
+    assert pin_target("https://api.x.test/v1", "api.x.test", None) == ("https://api.x.test/v1", {})
+
+
+def test_check_destination_devolve_o_ip_conferido():
+    assert run(check_destination("93.184.216.34", 443, False)) == "93.184.216.34"
+
+
+def test_nomes_diferentes_no_mesmo_ip_nao_dividem_conexao():
+    """Com a conexão presa ao IP, o segundo nome não pode aproveitar o TLS validado para o primeiro."""
+    async def scenario():
+        async with Harness(destination_check=_pin_loopback) as h:
+            up_port = h.up_server.sockets[0].getsockname()[1]
+            common = {"secret_name": "OpenAI", "header_name": "Authorization", "header_value": HEADER_VALUE,
+                      "max_rpm": 600}
+            h.gateway.routes["openai"] = Route(alias="openai", base_url=f"https://localhost:{up_port}/v1", **common)
+            h.gateway.routes["outra"] = Route(alias="outra", base_url=f"https://api.exemplo.test:{up_port}/v1", **common)
+            h.gateway.buckets["outra"] = h.gateway.buckets["openai"]
+            assert (await h.client.get("/openai/eco")).status_code == 200   # abre e mantém a conexão
+            r = await h.client.get("/outra/eco")
+            assert r.status_code == 502 and len(h.upstream.requests) == 1    # certificado não vale para o nome
+    run(scenario())

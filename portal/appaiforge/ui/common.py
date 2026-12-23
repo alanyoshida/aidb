@@ -51,6 +51,16 @@ _NOTIFY_ICON = {
 }
 
 
+def testid(element, value: str):
+    """Põe `data-testid` no elemento sem passar pelo interpretador de `.props("...")`.
+
+    Texto vindo de usuário, do agente ou do banco (e-mail, nome de grupo, de conexão, de comando)
+    dentro de `.props(f"...")` podia abrir outro atributo: um espaço ou aspas encerram o valor
+    (pentest A-23). Atribuindo direto, o texto inteiro é o valor."""
+    element.props["data-testid"] = str(value)
+    return element
+
+
 def notify(message: str, kind: str = "info") -> None:
     """Notificação nas cores do tema.
 

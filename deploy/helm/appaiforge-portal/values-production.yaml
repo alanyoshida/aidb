@@ -22,6 +22,12 @@ auth:
   breakglass:
     email: "admin@exemplo.com"
 
+# Sem limite, um vazamento de memória do portal derruba os vizinhos do nó. Ponto de partida;
+# ajuste pelo uso real.
+resources:
+  requests: { cpu: 200m, memory: 512Mi }
+  limits: { memory: 2Gi }
+
 image:
   # imagem do portal no seu registro, na versão que vai instalar
   repository: appaiforge/portal

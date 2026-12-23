@@ -3,6 +3,7 @@ Renderiza com `helm template`; pula se o helm não estiver instalado, salvo na C
 onde a falta do helm é falha (change add-ci-workflow, D4)."""
 
 import os
+import pathlib
 import shutil
 import subprocess
 
@@ -611,3 +612,15 @@ def test_segredo_informado_e_respeitado():
     secret = next(d for d in _docs("--set", "secrets.secretKey=minha-chave")
                   if d["kind"] == "Secret" and "secretKey" in d.get("stringData", {}))
     assert secret["stringData"]["secretKey"] == "minha-chave"
+
+
+def test_painel_do_traefik_vem_desligado():
+    """Pentest I-03: o painel mostra o mapa de rotas e serviços sem login."""
+    out = _render().stdout
+    assert "--api.dashboard=false" in out and "--api.dashboard=true" not in out
+
+
+def test_piloto_nao_abre_o_entrypoint_de_metricas_do_traefik():
+    pilot = pathlib.Path(__file__).resolve().parents[3] / "deploy" / "pilot-k8s" / "traefik-values.yaml"
+    out = _render("-f", str(pilot)).stdout
+    assert "entryPoints.metrics" not in out and "--metrics.prometheus" not in out

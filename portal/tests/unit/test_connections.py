@@ -393,3 +393,42 @@ def test_connection_string_scheme_por_tipo(kind, expected_start):
 
     conn = DbConnection(kind=kind, host="h", port=5432, database="d", username="u")
     assert connections.connection_string(conn, "pw").startswith(expected_start)
+
+
+# --- DSN com cada parte codificada e host validado (pentest A-31) ---
+
+def test_senha_nao_troca_o_destino_do_dsn():
+    from urllib.parse import unquote, urlparse
+
+    from appaiforge.models import DbConnection
+
+    conn = DbConnection(kind="postgres", host="banco.interno", port=5432, database="vendas", username="app")
+    senha = "x@169.254.169.254:80/outro?sslmode=disable#"
+    parsed = urlparse(connections.connection_string(conn, senha))
+    assert (parsed.hostname, parsed.port, parsed.path) == ("banco.interno", 5432, "/vendas")
+    assert unquote(parsed.password) == senha and parsed.query == "" and parsed.fragment == ""
+
+
+def test_usuario_e_banco_tambem_vao_codificados():
+    from urllib.parse import unquote, urlparse
+
+    from appaiforge.models import DbConnection
+
+    conn = DbConnection(kind="mysql", host="h", port=3306, database="a/b?c", username="u@x:y")
+    parsed = urlparse(connections.connection_string(conn, "p:w"))
+    assert parsed.hostname == "h" and unquote(parsed.username) == "u@x:y"
+    assert parsed.password == "p:w"  # `:` na senha segue cru: os proxies antigos leem igual
+    assert unquote(parsed.path) == "/a/b?c" and parsed.query == ""
+
+
+def test_senha_comum_nao_muda_de_forma():
+    from appaiforge.models import DbConnection
+
+    conn = DbConnection(kind="postgres", host="h", port=5432, database="d", username="u")
+    assert connections.connection_string(conn, "Abc!123$x-_.~") == "postgresql://u:Abc!123$x-_.~@h:5432/d"
+
+
+@pytest.mark.parametrize("host", ["a@b", "h/x", "h:5433", "h?x=1", "h#f", "", " ", "h h", "-h"])
+def test_host_com_delimitador_de_url_e_recusado(host):
+    with pytest.raises(connections.ConnectionFailed, match="host"):
+        connections.test_connection("postgres", host, 5432, "d", "u", "p")

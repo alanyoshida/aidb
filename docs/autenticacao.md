@@ -108,3 +108,8 @@ Realm importado de [`deploy/keycloak/aidb-realm.json`](../deploy/keycloak/aidb-r
 `e2e-admin`, `e2e-editor`, `e2e-dba` (editor e DB Manager), `e2e-financeiro`, `e2e-vendas`,
 `e2e-semrole`, senha `e2e-senha`; console
 admin `admin`/`admin`). Não rode junto com a suíte `tests/e2e` (stack 8081).
+
+**Esse realm é só para teste.** Ele aceita HTTP (`sslRequired: none`), tem senhas fixas e o console
+`admin`/`admin`, e a stack publica as portas só em `127.0.0.1`. Não o use como ponto de partida de
+um Keycloak de verdade: num realm real, exija TLS (`sslRequired: external` ou `all`), crie o cliente
+com segredo próprio e sem usuários de exemplo, e restrinja os redirects ao endereço do portal.

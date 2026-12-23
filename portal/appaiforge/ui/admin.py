@@ -13,7 +13,7 @@ from ..db import session_scope
 from ..models import System, User
 from ..services import audit, branding, catalog, directory, images, provider_keys
 from ..services.systems import NotPermitted
-from .common import ADMIN_GROUP, get_current_user, redirect_to_login, notify, render_header
+from .common import ADMIN_GROUP, get_current_user, redirect_to_login, notify, render_header, testid
 from .external_secrets_admin import render_external_secrets_panel
 from .searchable_list import render_searchable_list
 from .status import render_dot
@@ -65,7 +65,7 @@ def _users_panel(user: User) -> None:
         with users_box:
             for row in directory.list_users_overview():
                 email, utype, active = row["email"], row["type"], row["active"]
-                with ui.card().classes("w-full").props(f"data-testid=user-card:{email}"):
+                with testid(ui.card().classes("w-full"), f"user-card:{email}"):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon("person").classes("text-gray-500")
                         ui.label(email).classes("font-semibold")
@@ -205,7 +205,7 @@ def _groups_panel(user: User) -> None:
                 ui.label("Nenhum grupo ainda.").classes("text-gray-500 text-sm")
                 return
             for name, emails, slugs in groups:
-                with ui.card().classes("w-full").props(f"data-testid=group-card:{name}"):
+                with testid(ui.card().classes("w-full"), f"group-card:{name}"):
                     ui.label(name).classes("font-semibold")
                     if not oidc_mode:
                         ui.label(f"membros: {', '.join(emails) or '—'}").classes("text-sm text-gray-600")
@@ -408,7 +408,7 @@ def _llm_keys_panel(user: User) -> None:
                 provider = item["provider"]
                 definition = catalog.get_provider(provider) or {}
                 models = definition.get("models") or []
-                with ui.card().classes("w-full max-w-3xl").props(f"data-testid=key-card:{provider}"):
+                with testid(ui.card().classes("w-full max-w-3xl"), f"key-card:{provider}"):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon("vpn_key").classes("text-gray-500")
                         ui.label(item["label"]).classes("font-semibold")
