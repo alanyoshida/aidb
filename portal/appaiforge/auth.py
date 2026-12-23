@@ -25,7 +25,7 @@ from .config import get_settings
 from .db import session_scope
 from .models import Session as DbSession
 from .models import User, UserType, utcnow
-from .security import hash_password, password_needs_rehash, verify_password
+from .security import hash_password, legacy_cost_hash, password_needs_rehash, verify_password
 
 COOKIE_NAME = "appaiforge_session"
 
@@ -147,6 +147,27 @@ def _dummy_hash() -> str:
     return _DUMMY_HASH
 
 
+_LEGACY_DUMMY_HASH: str | None = None
+
+
+def _legacy_dummy_hash() -> str:
+    global _LEGACY_DUMMY_HASH
+    if _LEGACY_DUMMY_HASH is None:
+        _LEGACY_DUMMY_HASH = legacy_cost_hash(secrets.token_urlsafe(32))
+    return _LEGACY_DUMMY_HASH
+
+
+def _even_out_refusal(password: str, stored: str) -> None:
+    """Completa o trabalho de um login recusado para ele custar sempre o mesmo: uma derivação no
+    custo atual e uma no custo antigo.
+
+    Enquanto há contas com hash antigo, conferir a senha delas é ~10x mais rápido que conferir
+    contra o hash de descarte de um e-mail inexistente, e a resposta rápida revelaria que a conta
+    existe e ainda não entrou depois da atualização. A conferência já feita cobriu um dos dois
+    custos; aqui vai o outro, contra um hash de descarte."""
+    verify_password(password, _dummy_hash() if password_needs_rehash(stored) else _legacy_dummy_hash())
+
+
 def authenticate(email: str, password: str) -> str:
     """Valida credenciais locais e cria sessão; devolve o token do cookie.
 
@@ -174,6 +195,7 @@ def authenticate(email: str, password: str) -> str:
             and (user.break_glass or not is_oidc())
         )
         if not ok:
+            _even_out_refusal(password, stored)
             _log.info("tentativa de login falhou", extra={"email": normalized_email, "result": "falha"})
             raise LoginRejected()
         # Custo do hash subiu: regrava com a senha que acabou de ser conferida. O break-glass fica de

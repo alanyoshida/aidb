@@ -51,6 +51,21 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+# Custo dos hashes gravados antes da subida para N=2^17.
+_LEGACY_SCRYPT_N = 2**14
+
+
+def legacy_cost_hash(password: str) -> str:
+    """Hash no custo antigo. Só serve para o login gastar o mesmo trabalho em toda recusa
+    (`auth.authenticate`); nenhuma senha de verdade é gravada assim."""
+    salt = os.urandom(16)
+    dk = _scrypt(password, salt, _LEGACY_SCRYPT_N, _SCRYPT_R, _SCRYPT_P, 32)
+    return "scrypt${}${}${}${}${}".format(
+        _LEGACY_SCRYPT_N, _SCRYPT_R, _SCRYPT_P,
+        base64.b64encode(salt).decode(), base64.b64encode(dk).decode(),
+    )
+
+
 def password_needs_rehash(stored: str) -> bool:
     """O hash foi gerado com custo menor que o atual (ou não é um hash deste formato)."""
     try:
