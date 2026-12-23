@@ -18,3 +18,5 @@ O Landlock de rede decide por porta, sem olhar o endereço, e só confere TCP.
   fica em colunas próprias.
 - **D6. Sem limite de CPU no chart**: ele atrasaria o portal com o nó ocioso.
 - **D7. Sem política de conteúdo nas apps geradas**: cada uma carrega recursos diferentes.
+- **D8. Saída pelo IdP sem redirecionar o formulário.** O navegador aplica `form-action` a toda a cadeia
+  de redirecionamentos de um formulário. A rota de saída devolve uma página que navega até o IdP.

@@ -20,5 +20,5 @@
 
 ## 4. Verificação e documentação
 
-- [ ] 4.1 Suítes unitária, de integração e E2E
+- [x] 4.1 Suítes unitária, de integração e E2E
 - [x] 4.2 Documentação

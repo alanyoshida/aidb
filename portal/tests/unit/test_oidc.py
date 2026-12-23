@@ -7,6 +7,8 @@ emissor, audiência, nonce, PKCE e rotação de refresh token.
 
 import base64
 import hashlib
+import html
+import re
 import threading
 import time
 from datetime import timedelta
@@ -321,13 +323,16 @@ def test_idp_fora_do_ar_dentro_e_alem_da_tolerancia(idp, client):
 
 # --- 4.4 logout federado ----------------------------------------------------
 
-def test_logout_redireciona_ao_idp_com_id_token_hint(idp, client):
+def test_logout_leva_ao_idp_com_id_token_hint(idp, client):
     token = _logged(client, idp, _profile())
     client.cookies.set(auth.COOKIE_NAME, token)
     r = client.post("/auth/logout", follow_redirects=False)
-    loc = urlsplit(r.headers["location"])
-    q = parse_qs(loc.query)
-    assert r.headers["location"].startswith(ISSUER + "/protocol/openid-connect/logout?")
+    # sem redirecionamento: a CSP (`form-action 'self'`) barraria o formulário de sair rumo ao IdP
+    assert r.status_code == 200 and "location" not in r.headers
+    assert auth.COOKIE_NAME in r.headers["set-cookie"]
+    url = html.unescape(re.search(r'http-equiv="refresh" content="0;url=([^"]+)"', r.text).group(1))
+    q = parse_qs(urlsplit(url).query)
+    assert url.startswith(ISSUER + "/protocol/openid-connect/logout?")
     assert q["post_logout_redirect_uri"] == [PUBLIC + "/login"] and q["id_token_hint"][0]
     assert auth.resolve_principal(token) is None
 

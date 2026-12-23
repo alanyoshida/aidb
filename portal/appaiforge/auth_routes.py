@@ -6,13 +6,14 @@ Login e logout são rotas FastAPI — não handlers NiceGUI — para poder devol
 """
 
 import asyncio
+import html
 import time
 from collections import defaultdict, deque
 from threading import Lock
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import auth, telemetry
 from .config import get_settings
@@ -150,7 +151,7 @@ async def login_local(request: Request) -> JSONResponse:
 
 
 @router.post("/auth/logout")
-def logout(request: Request) -> RedirectResponse:
+def logout(request: Request) -> Response:
     """Encerra a sessão do portal; sessões oidc seguem para o logout do IdP (D2).
 
     Só POST (pentest A-24): por GET, um link ou uma imagem em outra página encerrava a sessão de
@@ -158,11 +159,22 @@ def logout(request: Request) -> RedirectResponse:
     outro site."""
     token = request.cookies.get(auth.COOKIE_NAME)
     id_token_enc = auth.end_session(token)
-    target = "/login"
+    idp_url = None
     if id_token_enc:
         from . import oidc
 
-        target = oidc.end_session_url(id_token_enc) or target
-    response = RedirectResponse(target, status_code=303)  # 303: o navegador segue com GET
+        idp_url = oidc.end_session_url(id_token_enc)
+    if idp_url:
+        # Página que navega sozinha, e não um 303: o navegador aplica o `form-action 'self'` da CSP a
+        # todos os redirecionamentos de um formulário, e o IdP (ou outro atrás dele) fica fora.
+        url = html.escape(idp_url, quote=True)
+        response: Response = HTMLResponse(
+            f'<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Saindo</title>'
+            f'<meta http-equiv="refresh" content="0;url={url}"></head>'
+            f'<body><a href="{url}">Continuar a saída</a></body></html>',
+            headers={"Cache-Control": "no-store"},
+        )
+    else:
+        response = RedirectResponse("/login", status_code=303)  # 303: o navegador segue com GET
     clear_session_cookie(response)
     return response

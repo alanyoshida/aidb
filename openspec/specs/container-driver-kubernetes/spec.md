@@ -338,3 +338,14 @@ O driver Kubernetes SHALL aplicar a política de rede do sistema antes de criar 
 #### Scenario: Política desligada na instalação
 - **WHEN** a política de rede está desligada na configuração do portal
 - **THEN** o driver não cria política para os sistemas e apaga, na reconciliação, a que existir
+
+### Requirement: Credenciais do Pod de sistema guardadas em Secret
+O driver Kubernetes SHALL guardar num Secret por sistema as credenciais que os containers do Pod recebem por variável de ambiente (conexões de banco, credencial do provedor de LLM, segredo de identidade, tokens internos), referenciando-o no Pod, sem o valor no spec. O portal SHALL escrever esse Secret sem precisar de permissão para ler Secrets, e SHALL apagá-lo junto com o Pod no arquivamento.
+
+#### Scenario: Leitura do spec do Pod
+- **WHEN** alguém com permissão só de ler Pods consulta o Pod de um sistema com conexão de banco
+- **THEN** nenhuma credencial aparece no spec, só a referência ao Secret
+
+#### Scenario: Sistema arquivado
+- **WHEN** um sistema é arquivado
+- **THEN** o Secret dele é apagado
