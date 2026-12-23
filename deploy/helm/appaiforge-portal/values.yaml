@@ -22,11 +22,11 @@ service:
   type: ClusterIP
   port: 8080
 
-# Sem limite de CPU: ele só atrasaria o portal com o nó ocioso. O de memória cobre o uso normal mais
-# quatro logins ao mesmo tempo, que é o máximo que o portal atende (cada um usa ~128 MiB).
+# Sem limite de CPU: ele só atrasaria o portal com o nó ocioso. O de memória tem folga sobre o
+# pico medido: 1 GiB com 16 logins simultâneos (o portal confere quatro senhas por vez, ~128 MiB cada).
 resources:
   requests: { cpu: 100m, memory: 256Mi }
-  limits: { memory: 1Gi }
+  limits: { memory: 2Gi }
 
 nodeSelector: {}
 tolerations: []

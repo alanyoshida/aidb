@@ -469,6 +469,8 @@ def test_troca_de_modo_nos_dois_sentidos_sem_recriar_pod(system, monkeypatch):
     """Requirement 'Troca de modo de roteamento sem reprovisionamento': a passada de
     reconciliação que o portal faz ao subir (`reconcile()`, change portal-reconcile-loop) migra a
     rota para o modo novo e apaga a do outro, nos dois sentidos, sem recriar o Pod."""
+    import subprocess
+
     from appaiforge.edge import publish_app, system_container_name
     from appaiforge.models import SystemStatus
     from appaiforge.provisioning import provision_system, reconcile
@@ -483,17 +485,23 @@ def test_troca_de_modo_nos_dois_sentidos_sem_recriar_pod(system, monkeypatch):
     publish_app(system)
     set_status(system.id, SystemStatus.active, "")
     uid = _k8s_api().read_namespaced_pod(name, "appaiforge-test").metadata.uid
-    assert _route_objects(name) == {f"ingressroutes/{name}", f"middlewares/{name}-strip", f"middlewares/{name}-auth"}
+    assert _route_objects(name) == {f"ingressroutes/{name}", f"middlewares/{name}-strip", f"middlewares/{name}-auth",
+                                    f"middlewares/{name}-headers"}
 
     for mode, expected in (
-        ("gateway", {f"httproutes/{name}", f"middlewares/{name}-auth"}),
-        ("ingressroute", {f"ingressroutes/{name}", f"middlewares/{name}-strip", f"middlewares/{name}-auth"}),
+        ("gateway", {f"httproutes/{name}", f"middlewares/{name}-auth", f"middlewares/{name}-headers"}),
+        ("ingressroute", {f"ingressroutes/{name}", f"middlewares/{name}-strip", f"middlewares/{name}-auth",
+                          f"middlewares/{name}-headers"}),
     ):
         _use_mode(monkeypatch, mode)
         reconcile()
         assert _route_objects(name) == expected, mode
         code, location = _get(f"/apps/{system.slug}/", until=_is_login_redirect)
         assert _is_login_redirect(code, location), (mode, code, location)
+        headers = subprocess.run(["curl", "-s", "-o", "/dev/null", "-D", "-", f"{_EDGE}/apps/{system.slug}/"],
+                                 capture_output=True, text=True, timeout=15).stdout.lower()
+        for header in ("x-content-type-options: nosniff", "x-frame-options: sameorigin", "referrer-policy: same-origin"):
+            assert header in headers, (mode, header, headers)
         assert _k8s_api().read_namespaced_pod(name, "appaiforge-test").metadata.uid == uid, mode
 
 

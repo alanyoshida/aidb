@@ -379,8 +379,8 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
 ## Senhas e sessões
 
 - **Hash de senha.** scrypt com N=2^17, r=8, p=1: cada conferência usa cerca de 128 MiB e meio
-  segundo. O portal faz no máximo quatro ao mesmo tempo, fora do laço de eventos, então reserve
-  ao menos 512 MiB de folga no limite de memória do portal. Os hashes antigos (N=2^14) continuam
+  segundo. O portal faz no máximo quatro ao mesmo tempo, fora do laço de eventos. Com 16 logins
+  simultâneos, o portal chegou a 1 GiB; o chart o limita a 2 GiB. Não ponha menos de 1,5 GiB. Os hashes antigos (N=2^14) continuam
   valendo e são regravados no próximo login de cada conta. O hash do admin de emergência vem do
   ambiente e não é regravado: gere um novo com `appaiforge hash-password` quando puder.
   Toda recusa de login faz o mesmo trabalho (uma derivação no custo atual e uma no antigo), para o

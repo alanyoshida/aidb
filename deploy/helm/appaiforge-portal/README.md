@@ -68,6 +68,7 @@ admin semeado em dev.
 | Valor | Default | O quê |
 |---|---|---|
 | `image.repository` / `image.tag` | `appaiforge/portal` / `1.19.1` (chart do GHCR: `ghcr.io/alanyoshida/appaiforge/portal`) | imagem do portal |
+| `resources` | pedido de 100m de CPU e 256Mi; limite de 2Gi de memória, sem limite de CPU | recursos do portal; `postgres`, observabilidade e Traefik têm os seus, também com padrão |
 | `portal.harnessMode` | `fake` | `fake` = sem LLM real (dev/E2E); `opencode` = chat real |
 | `portal.baseImage` | `appaiforge/base:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/base:<versão>`) | imagem dos Pods de sistema |
 | `portal.claudeCodeImage` | `appaiforge/claude-code:1.19.1` (padrão do portal; chart do GHCR: `ghcr.io/alanyoshida/appaiforge/claude-code:<versão>`) | imagem dos sistemas com o perfil de agente `claude-code` |
