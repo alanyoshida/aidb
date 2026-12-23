@@ -25,7 +25,10 @@ FROM_PROVIDER = "from_provider"
 PROFILES: dict[str, dict] = {
     "opencode": {
         "agent": "opencode",
-        "command": ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"],
+        # Só em loopback, na porta interna (change authenticate-agent-harness-api, D2): quem
+        # atende a porta do harness é o proxy autenticador do supervisor, que confere o token do
+        # sistema e repassa para cá.
+        "command": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4097"],
         "cwd": "/opencode-config",
         # Imagem de container do agente: a imagem base da plataforma
         # (`settings.base_image`, padrão appaiforge/base:<versão do portal>), resolvida em get_profile.
@@ -38,6 +41,14 @@ PROFILES: dict[str, dict] = {
         "config_format": "opencode-json",
         "credential_env": FROM_PROVIDER,
         "harness_port": 4096,
+        # Autenticação da API do agente: `supervisor-proxy` = o supervisor atende `harness_port`,
+        # confere o token e repassa a `harness_backend_port`. O opencode tem autenticação própria
+        # (`OPENCODE_SERVER_PASSWORD`, Basic), mas ela compara sem tempo constante e a senha fica
+        # no ambiente que o bash do agente herda; por isso ela só guarda o trecho de loopback,
+        # com uma senha que o supervisor gera a cada boot e entrega por `backend_password_env`.
+        "harness_auth": "supervisor-proxy",
+        "harness_backend_port": 4097,
+        "backend_password_env": "OPENCODE_SERVER_PASSWORD",
         # Protocolo que o HarnessPort do portal usa para falar com este
         # agente (agent_queue.HARNESS_IMPLEMENTATIONS) — igual ao único
         # protocolo que existia antes desta mudança.
@@ -125,6 +136,9 @@ PROFILES: dict[str, dict] = {
         # introduziria uma segunda convenção de header sem necessidade.
         "credential_env": "ANTHROPIC_API_KEY",
         "harness_port": 8091,
+        # O shim é código próprio e confere o token ele mesmo: o supervisor entrega o token só a
+        # ele, por variável de ambiente no spawn (change authenticate-agent-harness-api, D3).
+        "harness_auth": "token-env",
         "harness_protocol": "claude-code-headless",
         # Achado real (strace -f, task 1.4): além de ~/.claude/** (sessões,
         # config, plugins, transcritos) e ~/.claude.json (config global,

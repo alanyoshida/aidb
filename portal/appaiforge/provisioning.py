@@ -498,7 +498,12 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
     da lista estática do perfil. `bind_tcp_ports` é só a porta do próprio
     harness — o agente confinado nunca precisa escutar em outra (etapa 5,
     change agent-network-perimeter). `wait_tcp_ports` são as portas MCP que o
-    supervisor espera ficarem prontas antes de subir o agente."""
+    supervisor espera ficarem prontas antes de subir o agente.
+
+    `harness_auth` e os dois campos que o acompanham dizem ao supervisor como a API do agente é
+    autenticada (change authenticate-agent-harness-api); o token em si nunca entra aqui, vai pela
+    env do container. Com o proxy do supervisor na frente, o agente escuta na porta interna, e é
+    ela (não a do harness) que entra em `bind_tcp_ports`."""
     from .agent_profiles import get_profile, resolve_credential_env
 
     profile = get_profile(system.agent_profile)
@@ -520,11 +525,14 @@ def write_agent_profile(system: System, config_dir: str, manifest: list[dict]) -
         "config_format": profile["config_format"],
         "credential_env": resolve_credential_env(profile, system.provider),
         "harness_port": profile["harness_port"],
+        "harness_auth": profile["harness_auth"],
+        "harness_backend_port": profile.get("harness_backend_port"),
+        "backend_password_env": profile.get("backend_password_env"),
         "readable_paths": profile["readable_paths"],
         "writable_paths": profile["writable_paths"],
         "writable_files": profile.get("writable_files", []),
         "connect_tcp_ports": connect_tcp_ports,
-        "bind_tcp_ports": [profile["harness_port"]],
+        "bind_tcp_ports": [profile.get("harness_backend_port") or profile["harness_port"]],
         # o supervisor espera estes endpoints aceitarem conexão antes de subir o agente (D8)
         "wait_tcp_ports": mcp_ports,
     }
@@ -550,6 +558,7 @@ def provision_system(system: System) -> str:
     próprio diretório de config (settings.configs_dir/<slug>); como esse diretório chega até a
     unidade de execução (bind mount, PVC etc.) é responsabilidade do driver.
     """
+    from . import harness_auth
     from .agent_profiles import UnknownProfile, get_profile
     from .drivers import get_driver
     from .services.systems import KIND_AGENT, KIND_DEPLOY_ONLY, AgentNotAllowedHere, is_production
@@ -610,6 +619,10 @@ def provision_system(system: System) -> str:
         # exec do agente (capability agent-sandbox, etapa 2). O modo já está
         # fixado desde a criação do sistema; o supervisor só confia nele.
         "AIDB_EXECUTION_MODE": system.execution_mode.value,
+        # Token de serviço da API do agente (change authenticate-agent-harness-api): o supervisor
+        # o retira do próprio ambiente antes de subir qualquer filho, então nem a app gerada nem
+        # o agente atrás do proxy o herdam. Sistema só implantação não tem agente nem token.
+        **({} if deploy_only else {harness_auth.TOKEN_ENV: harness_auth.harness_token(system.slug) or ""}),
         # Convenção universal que pip/npm/uv/o cliente HTTP do agente já
         # respeitam (change agent-https-forward-proxy, D4) — 443/80 saíram
         # do Landlock estático (agent_profiles.py), então ferramenta que

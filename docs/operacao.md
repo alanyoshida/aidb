@@ -287,6 +287,53 @@ spec:
 - **CRDs.** O Argo CD renderiza o chart com `helm template` e aplica o resultado, incluindo os CRDs de `crds/` (os do Traefik e os da Gateway API), salvo com `helm.skipCrds: true`. Ao contrário do `helm upgrade`, ele aplica os CRDs novos quando uma versão do portal traz outro Traefik. Os passos manuais de "CRDs ao atualizar o Traefik" ([seção 7](#7-roteamento-no-kubernetes)) não são necessários. Esses CRDs são grandes demais para o apply do lado do cliente, por isso o `ServerSideApply=true` no exemplo.
 - **Migrações.** Rodam no initContainer do portal (`portal.migrateOnStart`), como no `helm upgrade`.
 
+## Trocar a chave mestra
+
+`APPAIFORGE_SECRET_KEY` é a chave mestra: dela saem a chave que cifra os segredos do banco (senhas de conexão, chaves de provedor de LLM, segredos externos, chave e token do repositório, segredo do webhook, tokens do IdP) e a que assina o token de inferência dos sistemas. Cada uso tem chave própria, derivada da mestra.
+
+O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIOUS`). A atual cifra e assina; as anteriores só leem. Por isso a troca não perde dados nem derruba agentes, desde que siga esta ordem:
+
+1. **Faça backup do banco** ([seção 6](#6-backup)).
+2. **Gere a chave nova e mova a atual para as anteriores.** O valor que estava em `APPAIFORGE_SECRET_KEY` vai para `APPAIFORGE_SECRET_KEY_PREVIOUS`, e a chave nova (`openssl rand -hex 32`) entra em `APPAIFORGE_SECRET_KEY`.
+   - **Compose:** edite `deploy/production.env` e recrie o portal com `docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env up -d`.
+   - **Helm:** atualize o Secret externo com `secretKey` (nova) e `secretKeyPrevious` (a de antes) e reinicie o portal com `kubectl -n <namespace> rollout restart deployment/<Deployment do portal>`.
+   - No compose de desenvolvimento, o broker lê as mesmas variáveis: recrie o broker junto.
+
+   A partir daqui tudo o que existia é lido pela chave anterior e tudo o que é gravado usa a nova.
+3. **Recifre os segredos.** Primeiro a simulação, depois de verdade:
+
+   ```bash
+   docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env exec portal appaiforge reencrypt-secrets --dry-run
+   ```
+
+   ```bash
+   docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env exec portal appaiforge reencrypt-secrets
+   ```
+
+   No Kubernetes, o mesmo comando com `kubectl -n <namespace> exec deploy/<Deployment do portal> -- appaiforge reencrypt-secrets`.
+
+   O comando mostra, por tabela e coluna, quantos valores recifrou, quantos já estavam na chave atual e quantos são ilegíveis. Pode ser repetido à vontade: o que já está na chave atual não é tocado. Se houver ilegíveis, ele termina com erro e aponta onde estão (nunca o valor): são valores cifrados com uma chave que não está no chaveiro. Não remova nenhuma chave anterior antes de resolver. Se a chave certa for conhecida, acrescente-a a `APPAIFORGE_SECRET_KEY_PREVIOUS` e rode de novo; senão, cadastre o segredo outra vez pela tela.
+4. **Recrie os containers dos sistemas com agente.** O token de inferência é entregue ao container na criação, então os que já rodavam continuam com o token da chave anterior, que vale enquanto ela estiver no chaveiro. Para cada sistema, use Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência" (emite o token novo e recria o container, interrompendo uma execução em andamento), ou remova o container ou o Pod e espere a reconciliação recriá-lo. Um portal de produção não tem agente: pule este passo.
+5. **Remova a chave anterior.** Esvazie `APPAIFORGE_SECRET_KEY_PREVIOUS` e reinicie o portal (e o broker). Confira no log que nenhuma conexão ficou degradada com "credencial não decifra com a chave atual".
+
+**Voltar atrás** em qualquer ponto: ponha a chave de antes em `APPAIFORGE_SECRET_KEY` e a nova em `APPAIFORGE_SECRET_KEY_PREVIOUS`. Nenhum passo apaga dado.
+
+**Se a chave vazou**, os passos são os mesmos, sem intervalo entre eles: enquanto a chave vazada estiver nas anteriores, um token de inferência forjado com ela ainda é aceito. Troque também, na origem, os segredos que ela protegia (senhas dos bancos, chaves dos provedores de LLM, tokens do GitLab, segredos externos): recifrar não desfaz uma cópia que já foi lida.
+
+**Se a chave foi trocada sem este procedimento** e segredos ficaram ilegíveis, nada foi perdido: ponha a chave de antes em `APPAIFORGE_SECRET_KEY_PREVIOUS`, reinicie e siga do passo 3.
+
+### Encerrar o esquema antigo de chave
+
+As versões até a 1.18 cifravam os segredos e assinavam o token de inferência com a chave mestra sem derivação por uso. Ao atualizar, nada precisa ser feito: o portal continua lendo o que essas versões gravaram e aceitando os tokens que elas entregaram, e passa a gravar e emitir só no esquema novo.
+
+Para deixar de aceitar o esquema antigo:
+
+1. Rode `appaiforge reencrypt-secrets` (passo 3 acima) até não haver nada a recifrar nem ilegíveis.
+2. Recrie os containers dos sistemas com agente (passo 4 acima).
+3. Defina `APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY=false` (no chart, `portal.secretKeyAcceptLegacy=false`) e reinicie portal e broker.
+
+Depois de recifrar, a versão anterior do portal não lê mais os segredos: voltar para ela passa a exigir o backup do banco feito antes. Só recifre quando não pretender mais voltar de versão.
+
 ## Observabilidade (Elastic APM)
 
 Portal e broker exportam traços, métricas e logs por OTLP sempre para o Collector, nunca direto para um backend ([ADR 0025](adr/0025-telemetria-otel-agnostica-de-backend.md), [ADR 0033](adr/0033-auto-instrumentacao-do-portal-e-elastic-apm.md)). Sem as variáveis `APPAIFORGE_OTEL_*`, nada é exportado e nada muda. Variáveis em [configuração](configuracao.md).

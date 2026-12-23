@@ -187,6 +187,10 @@ class System(Base):
         Enum(ExecutionMode, name="execution_mode"), default=ExecutionMode.reduced
     )
     identity_secret: Mapped[str] = mapped_column(String(64))
+    # Token de serviço da API do agente deste sistema (change authenticate-agent-harness-api, D1):
+    # cifrado, gerado na primeira leitura por `harness_auth.harness_token`. O portal o envia em
+    # toda chamada ao harness; o container o recebe por env e o supervisor o guarda.
+    harness_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Tipo do sistema (change add-deploy-only-system, D1): `agent` (com agente e chat) ou
     # `deploy_only` (só implanta versões aprovadas de um repositório). Fixado na criação.
     kind: Mapped[str] = mapped_column(String(20), default="agent", server_default="agent")

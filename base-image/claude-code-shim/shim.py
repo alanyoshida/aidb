@@ -21,6 +21,14 @@ precisar saber a diferença):
                                     interpreta o shape; o shim não interpreta
                                     nada do CONTEÚDO do evento.
 
+Autenticação (change `authenticate-agent-harness-api`): toda rota exige
+`Authorization: Bearer <token>`, onde o token é o token de serviço do sistema,
+entregue só a este processo pelo supervisor em `AIDB_HARNESS_TOKEN`. Sem token
+ou com token errado a resposta é 401, antes de qualquer roteamento. O shim
+recusa subir sem token, não o repassa à CLI e tira o próprio ambiente do
+`/proc` (`PR_SET_DUMPABLE=0`), porque a CLI e as ferramentas dela rodam com o
+mesmo uid.
+
 Achados do spike real (tasks.md, task 1.1-1.4 — ver FINDINGS.md do spike):
   - cada content block de um turno chega como um evento "assistant" PRÓPRIO
     (não um "assistant" só com vários blocks dentro de "content").
@@ -37,6 +45,8 @@ Achados do spike real (tasks.md, task 1.1-1.4 — ver FINDINGS.md do spike):
 
 from __future__ import annotations
 
+import ctypes
+import hmac
 import json
 import os
 import signal
@@ -59,6 +69,28 @@ SETTINGS_PATH = os.environ.get("CLAUDE_CODE_SETTINGS_PATH", "/claude-code-config
 # nenhum --mcp-config simplesmente desliga toda ferramenta MCP, sem erro).
 MCP_CONFIG_PATH = os.environ.get("CLAUDE_CODE_MCP_CONFIG_PATH", "/claude-code-config/mcp-servers.json")
 WORKSPACE_DIR = "/workspace"
+
+# Precisa bater com `harness_auth.TOKEN_ENV` do supervisor e do portal.
+TOKEN_ENV = "AIDB_HARNESS_TOKEN"
+_PR_SET_DUMPABLE = 4
+
+
+def bearer_matches(header: str | None, token: str) -> bool:
+    """`header` é `Bearer <token>` com o token certo? Comparação em tempo
+    constante; token vazio nunca casa."""
+    supplied = ""
+    if header and header[:7].lower() == "bearer ":
+        supplied = header[7:].strip()
+    return bool(token) and hmac.compare_digest(supplied.encode(), token.encode())
+
+
+def set_non_dumpable() -> bool:
+    """`prctl(PR_SET_DUMPABLE, 0)`: `/proc/<pid>/environ` deste processo deixa
+    de ser legível pela CLI e pelas ferramentas dela (mesmo uid)."""
+    try:
+        return ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
 
 # Desliga telemetria/auto-update da CLI (D4 do design) em vez de abrir a
 # allow-list do proxy HTTPS de saída pros hosts que ela normalmente usa.
@@ -98,8 +130,10 @@ def build_claude_args(
 
 
 def build_claude_env(base_env: dict) -> dict:
-    """Env do subprocesso: env do container + telemetria/auto-update desligados."""
+    """Env do subprocesso: env do container + telemetria/auto-update desligados,
+    sem o token do harness (a CLI e as ferramentas dela nunca o recebem)."""
     env = dict(base_env)
+    env.pop(TOKEN_ENV, None)
     env.update(_TELEMETRY_OFF_ENV)
     return env
 
@@ -242,6 +276,7 @@ def run_prompt(state: ShimState, session_id: str, session: SessionState, prompt:
 
 class Handler(BaseHTTPRequestHandler):
     state: ShimState  # setado em main() via subclasse dinâmica
+    token: str = ""  # idem; vazio recusa tudo (bearer_matches)
 
     def log_message(self, fmt, *args):  # silencia o log padrão no stderr
         sys.stderr.write("[claude-code-shim] " + (fmt % args) + "\n")
@@ -264,7 +299,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _authorized(self) -> bool:
+        """Confere o token antes de qualquer roteamento; responde 401 se faltar."""
+        if bearer_matches(self.headers.get("Authorization"), self.token):
+            return True
+        data = json.dumps({"error": "token do harness ausente ou inválido"}).encode()
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", "Bearer")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return False
+
     def do_POST(self):
+        if not self._authorized():
+            return
         path = self.path.rstrip("/")
         if path == "/session":
             session_id = self.state.create_session()
@@ -306,6 +356,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "rota desconhecida"})
 
     def do_GET(self):
+        if not self._authorized():
+            return
         if self.path.rstrip("/") != "/event":
             self._send_json(404, {"error": "rota desconhecida"})
             return
@@ -329,14 +381,22 @@ class Handler(BaseHTTPRequestHandler):
             self.state.bus.unsubscribe(q)
 
 
-def make_handler(state: ShimState):
-    return type("BoundHandler", (Handler,), {"state": state})
+def make_handler(state: ShimState, token: str):
+    return type("BoundHandler", (Handler,), {"state": state, "token": token})
 
 
 def main() -> None:
     port = int(os.environ.get("CLAUDE_CODE_SHIM_PORT", "8091"))
+    # O token sai do ambiente deste processo antes de qualquer subprocesso da
+    # CLI existir; sem token o shim não sobe (nunca serve a API aberta).
+    token = os.environ.pop(TOKEN_ENV, "")
+    if not token:
+        print(f"[claude-code-shim] {TOKEN_ENV} ausente; recusando subir sem autenticação", file=sys.stderr)
+        sys.exit(1)
+    if not set_non_dumpable():
+        print("[claude-code-shim] PR_SET_DUMPABLE=0 recusado", file=sys.stderr)
     state = ShimState()
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(state))
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(state, token))
     print(f"[claude-code-shim] listening on 0.0.0.0:{port}", file=sys.stderr)
     server.serve_forever()
 

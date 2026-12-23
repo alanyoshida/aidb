@@ -40,3 +40,20 @@ def editor(clean_db):
     from appaiforge.models import UserType
 
     return auth.create_user("telemetry@t.local", "pw", UserType.editor.value)
+
+
+@pytest.fixture()
+def keys(monkeypatch):
+    """Troca a chave mestra, as anteriores e a aceitação do esquema antigo durante o teste
+    (change chaveiro-da-chave-mestra)."""
+    from appaiforge.config import get_settings
+
+    def _set(current: str, previous: str = "", accept_legacy: bool = True) -> None:
+        monkeypatch.setenv("APPAIFORGE_SECRET_KEY", current)
+        monkeypatch.setenv("APPAIFORGE_SECRET_KEY_PREVIOUS", previous)
+        monkeypatch.setenv("APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY", "true" if accept_legacy else "false")
+        get_settings.cache_clear()
+
+    yield _set
+    monkeypatch.undo()
+    get_settings.cache_clear()

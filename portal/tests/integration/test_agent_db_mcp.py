@@ -106,7 +106,14 @@ def _wait_profile_with_mcp(slug: str, alias: str, system_id: str, deadline_s: fl
 def _assert_opencode_mcp_connected(container, alias: str, deadline_s: float = 60) -> None:
     """O opencode real, sob o supervisor e com o HTTP_PROXY do container, vê o MCP conectado
     (`curl localhost:4096/mcp` da task 7.1)."""
-    script = "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:4096/mcp', timeout=5).read().decode())"
+    # a API do agente exige o token do sistema (change authenticate-agent-harness-api); um
+    # processo criado por exec herda a env do container, onde o portal o entregou
+    script = (
+        "import os, urllib.request; "
+        "r = urllib.request.Request('http://127.0.0.1:4096/mcp', "
+        "headers={'Authorization': 'Bearer ' + os.environ['AIDB_HARNESS_TOKEN']}); "
+        "print(urllib.request.urlopen(r, timeout=5).read().decode())"
+    )
     deadline = time.time() + deadline_s
     last = None
     while time.time() < deadline:

@@ -77,6 +77,8 @@ admin semeado em dev.
 | `portal.dbGate.mode` | `enforce` | `enforce` recusa bloqueada/confirmável na hora; `shadow` só audita |
 | `rbac.clusterScoped` | `true` | concede o `ClusterRole` de `namespaces` (get/create) usado por `ensure_ready()`; desligue para criar o namespace dos sistemas manualmente e não conceder isso ao `ServiceAccount` do portal |
 | `secrets.existingSecret` | `""` | nome de um `Secret` já criado fora do Helm (chaves `secretKey`, `dbGateProxyServiceToken`, `postgresPassword`) — use em produção em vez dos defaults de dev em `secrets.*` |
+| `secrets.secretKeyPrevious` | `""` | chaves mestras anteriores, separadas por vírgula, durante uma troca de `secretKey` (com `existingSecret`, a chave opcional `secretKeyPrevious` do Secret externo) — ver [Trocar a chave mestra](../../../docs/operacao.md#trocar-a-chave-mestra) |
+| `portal.secretKeyAcceptLegacy` | `true` | aceita ler segredos e tokens de inferência do esquema de chave das versões até a 1.18; `false` depois de recifrar e de os Pods de sistema terem sido recriados |
 | `portal.installationRole` | `development` | `production` só aceita sistemas só implantação; exige `portal.seedDemoAdmin=false` e `secrets.existingSecret` (o chart recusa renderizar sem eles) |
 | `portal.webhookBaseUrl` | `""` | endereço do portal como o GitLab o vê, mostrado em Ajustes técnicos → Repositório e implantação automática para o webhook (vazio = `auth.publicBaseUrl`) |
 | `portal.deploy.pollInterval` / `.healthTimeout` / `.healthInterval` | `60` / `90` / `2` | consulta de tags novas e checagens de saúde da implantação (só com papel `production`) |
@@ -86,6 +88,10 @@ admin semeado em dev.
 | `gateway.listenerPorts.web` / `.websecure` | `8000` / `8443` | portas dos listeners do `Gateway` deste chart (modo `gateway` com `traefik.enabled`); têm de ser as portas dos entrypoints do Traefik (`traefik.ports.*.port`) |
 | `gateway.existing.name` / `.namespace` | `""` / `""` | `Gateway` já existente, obrigatório no modo `gateway` com `traefik.enabled=false` |
 | `portalRoute.enabled` / `.host` / `.entryPoints` / `.tlsSecretName` | `false` / `""` / `[web]` / `""` | rota do próprio portal, necessária para o webhook do GitLab. Modo `ingressroute`: `IngressRoute` com prioridade 1, `entryPoints` e `tls.secretName`. Modo `gateway`: `HTTPRoute` no `Gateway`, com o TLS no listener HTTPS do `Gateway` deste chart. Nos dois, as rotas `/apps/<slug>` continuam ganhando |
+| `networkPolicy.enabled` | `true` | isolamento de rede: o portal cria uma `NetworkPolicy` por sistema e o chart cria a que nega tudo a Pods de sistema sem política e a do Postgres do portal. Um portal de produção não aceita `false`. Ver [Isolamento de rede](#isolamento-de-rede) |
+| `networkPolicy.ingressController.namespace` / `.podLabels` / `.cidrs` | namespace da release / `app.kubernetes.io/name: traefik` / `[]` | controlador de entrada liberado na porta da app de cada sistema; com `traefik.enabled=false` e namespace vazio, casa em qualquer namespace pelos rótulos; `cidrs` é para um controlador com `hostNetwork` |
+| `networkPolicy.dns.namespace` / `.podLabels` / `.cidrs` | `kube-system` / `k8s-app: kube-dns` / `[]` | DNS do cluster, único destino UDP dos sistemas; `cidrs` é para o NodeLocal DNSCache |
+| `networkPolicy.egressExceptCidrs` | `[169.254.0.0/16]` | faixas negadas na saída TCP dos sistemas |
 | `postgres.persistence.size` / `.storageClassName` | `1Gi` / default da classe do cluster | PVC do Postgres do portal (sempre criado — a spec `container-driver-kubernetes` exige persistência dos dados operacionais) |
 
 Veja [`values.yaml`](values.yaml) para a lista completa, comentada.
@@ -145,6 +151,27 @@ Traefik e `gateway.existing` apontando para um `Gateway` dele.
 antes do Traefik no chart, aplique-os antes (`kubectl apply --server-side -f
 deploy/helm/appaiforge-portal/crds/`), ou o upgrade falha por falta do kind `GatewayClass`. Ao trocar a versão do Traefik, atualize-os à mão
 (ver [`docs/operacao.md`](../../../docs/operacao.md)).
+
+## Isolamento de rede
+
+Com `networkPolicy.enabled=true` (padrão):
+
+- o portal cria uma `NetworkPolicy` para cada sistema, antes do Pod, e a reaplica na reconciliação. A `Role` do portal ganha `create`, `update` e `delete` em `networkpolicies`, no namespace dos sistemas;
+- o chart cria `<fullname>-systems-default-deny` no namespace dos sistemas, que nega entrada e saída a todo Pod com `appaiforge.managed=true`. A política de cada sistema soma as liberações dele;
+- o chart cria `<fullname>-postgres`, que deixa só os Pods do portal chegarem à 5432 do Postgres.
+
+Só tem efeito num cluster cujo CNI aplica `NetworkPolicy`. Num cluster que não aplica, os objetos são aceitos e nada é filtrado.
+
+Ajustes comuns:
+
+- **Traefik de fora do chart** (`traefik.enabled=false`): informe `networkPolicy.ingressController.namespace` e, se os rótulos dos Pods dele forem outros, `podLabels`.
+- **Traefik com `hostNetwork`:** a faixa dos nós em `networkPolicy.ingressController.cidrs`.
+- **NodeLocal DNSCache:** o endereço dele em `networkPolicy.dns.cidrs`.
+- **Negar o resto do cluster:** as faixas de Pods e de Services em `networkPolicy.egressExceptCidrs`, se nenhum banco ou proxy de pacotes dos sistemas ficar nelas.
+
+Num `helm upgrade` de uma versão sem isto, as apps dos sistemas ficam inacessíveis entre o upgrade e a primeira reconciliação do portal novo, logo depois da subida.
+
+Regras completas e o que continua aberto em [`docs/seguranca.md`](../../../docs/seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster).
 
 ## Teardown
 

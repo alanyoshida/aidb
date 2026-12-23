@@ -47,9 +47,19 @@ COMMAND_PROJECT_HINT = (
 )
 
 
+UNAUTHORIZED_MESSAGE = (
+    "o agente recusou a credencial do portal (HTTP 401). Reprovisione o sistema para "
+    "realinhar o token de serviço do agente."
+)
+
+
 class OpencodeHarness(HarnessPort):
-    def __init__(self, resolve_base_url: Callable[[dict], str], timeout: float = 30.0):
+    def __init__(self, resolve_base_url: Callable[[dict], str], timeout: float = 30.0,
+                 resolve_auth: Callable[[dict], dict[str, str]] | None = None):
         self.resolve_base_url = resolve_base_url
+        # Cabeçalhos de autenticação por sistema (change authenticate-agent-harness-api): a API do
+        # agente só atende quem apresenta o token do sistema, então TODA chamada abaixo os leva.
+        self.resolve_auth = resolve_auth or (lambda system: {})
         self.timeout = timeout
         self._aborting: set[str] = set()
         # messageID -> role ("user"/"assistant"), populado por `message.updated` —
@@ -68,7 +78,8 @@ class OpencodeHarness(HarnessPort):
 
     def create_session(self, system: dict) -> str:
         base = self.resolve_base_url(system)
-        resp = httpx.post(f"{base}/session", json={"title": system.get("slug", "sistema")}, timeout=self.timeout)
+        resp = httpx.post(f"{base}/session", json={"title": system.get("slug", "sistema")},
+                          headers=self.resolve_auth(system), timeout=self.timeout)
         resp.raise_for_status()
         return resp.json()["id"]
 
@@ -76,7 +87,7 @@ class OpencodeHarness(HarnessPort):
         self._aborting.add(session_id)
         try:
             base = self.resolve_base_url(system)
-            httpx.post(f"{base}/session/{session_id}/abort", timeout=self.timeout)
+            httpx.post(f"{base}/session/{session_id}/abort", headers=self.resolve_auth(system), timeout=self.timeout)
         except httpx.HTTPError:
             pass
 
@@ -92,6 +103,7 @@ class OpencodeHarness(HarnessPort):
             resp = httpx.post(
                 f"{base}/session/{session_id}/permissions/{request_id}",
                 json={"response": "once" if approve else "reject"},
+                headers=self.resolve_auth(system),
                 timeout=self.timeout,
             )
             resp.raise_for_status()
@@ -109,6 +121,7 @@ class OpencodeHarness(HarnessPort):
             resp = httpx.post(
                 f"{base}/question/{request_id}/reply",
                 json={"answers": [[label]]},
+                headers=self.resolve_auth(system),
                 timeout=self.timeout,
             )
             resp.raise_for_status()
@@ -118,7 +131,7 @@ class OpencodeHarness(HarnessPort):
     def reject_question(self, system: dict, session_id: str, request_id: str) -> None:
         try:
             base = self.resolve_base_url(system)
-            resp = httpx.post(f"{base}/question/{request_id}/reject", timeout=self.timeout)
+            resp = httpx.post(f"{base}/question/{request_id}/reject", headers=self.resolve_auth(system), timeout=self.timeout)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             log.warning("falha ao rejeitar pergunta do agente (%s): %s", request_id, exc)
@@ -131,7 +144,7 @@ class OpencodeHarness(HarnessPort):
         """`GET /command` do opencode serve (confirmado na 1.19.5 — design D5)."""
         base = self.resolve_base_url(system)
         try:
-            resp = httpx.get(f"{base}/command", timeout=self.COMMAND_LIST_TIMEOUT)
+            resp = httpx.get(f"{base}/command", headers=self.resolve_auth(system), timeout=self.COMMAND_LIST_TIMEOUT)
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPError, ValueError):
@@ -167,6 +180,7 @@ class OpencodeHarness(HarnessPort):
     def run(self, system: dict, session_id: str, prompt: str, on_event) -> None:
         on_event(RunEvent("run_started", meta={"session_id": session_id}))
         base = self.resolve_base_url(system)
+        headers = self.resolve_auth(system)
         # Sem o modelo explícito o opencode cai no default dele, que é escolhido
         # pelo catálogo e pode nem servir para chat (já veio um de imagem),
         # respondendo sem nenhum texto. O provedor/modelo do sistema manda.
@@ -184,7 +198,8 @@ class OpencodeHarness(HarnessPort):
             # desconhecido) emite o erro e o "idle" em milissegundos, e com o prompt
             # disparado antes da conexão esses eventos se perdiam e a execução ficava
             # "rodando" para sempre, mantida viva pelo heartbeat do opencode.
-            resp = httpx.post(f"{base}/session/{session_id}/prompt_async", json=payload, timeout=self.timeout)
+            resp = httpx.post(f"{base}/session/{session_id}/prompt_async", json=payload, headers=headers,
+                              timeout=self.timeout)
             if resp.status_code == 404:
                 raise SessionExpiredError(f"sessão opencode {session_id!r} não existe mais")
             if resp.status_code >= 400:
@@ -192,7 +207,7 @@ class OpencodeHarness(HarnessPort):
             return None
 
         self._pending_prompt[session_id] = prompt.strip()
-        self._stream_events(base, session_id, on_event, on_connected=send_prompt)
+        self._stream_events(base, session_id, on_event, on_connected=send_prompt, headers=headers)
 
     def _run_command(self, system: dict, session_id: str, prompt: str,
                      command: tuple[str, str, str], provider_id: str, on_event) -> None:
@@ -201,6 +216,7 @@ class OpencodeHarness(HarnessPort):
         só responde ao fim da execução, então é disparado em segundo plano com o stream de
         eventos já conectado (nenhum evento do começo se perde)."""
         base = self.resolve_base_url(system)
+        headers = self.resolve_auth(system)
         name, args, template = command
         # O opencode do sistema roda em /opencode-config (fora do workspace) e o CLI do OpenSpec
         # procura a raiz a partir do diretório atual: sem isto o agente não acha o projeto e
@@ -213,7 +229,7 @@ class OpencodeHarness(HarnessPort):
 
         def fire() -> None:
             try:
-                r = httpx.post(f"{base}/session/{session_id}/command", json=payload, timeout=None)
+                r = httpx.post(f"{base}/session/{session_id}/command", json=payload, headers=headers, timeout=None)
                 outcome["status"] = r.status_code
                 outcome["body"] = r.text[:300]
             except httpx.HTTPError as exc:
@@ -233,14 +249,21 @@ class OpencodeHarness(HarnessPort):
                 return f"o agente recusou o comando /{name}: {detail}"
             return None
 
-        self._stream_events(base, session_id, on_event, on_connected=started)
+        self._stream_events(base, session_id, on_event, on_connected=started, headers=headers)
 
-    def _stream_events(self, base: str, session_id: str, on_event, on_connected=None) -> None:
+    def _stream_events(self, base: str, session_id: str, on_event, on_connected=None,
+                       headers: dict[str, str] | None = None) -> None:
         try:
             # Prazo de leitura: o opencode manda server.heartbeat a cada poucos segundos, então
             # 120s sem nenhuma linha significa conexão morta (ex.: container recriado no meio da
             # execução). Sem prazo, a thread da fila do sistema ficava presa para sempre.
-            with httpx.stream("GET", f"{base}/event", timeout=httpx.Timeout(self.timeout, read=self.EVENT_READ_TIMEOUT)) as sse:
+            with httpx.stream("GET", f"{base}/event", headers=headers or {},
+                              timeout=httpx.Timeout(self.timeout, read=self.EVENT_READ_TIMEOUT)) as sse:
+                if sse.status_code == 401:
+                    # sem isto o stream de um 401 só não teria linhas "data:" e a execução
+                    # terminaria muda; o editor precisa saber que o agente recusou o portal
+                    on_event(RunEvent("run_error", text=UNAUTHORIZED_MESSAGE))
+                    return
                 if on_connected is not None:
                     failure = on_connected(sse)
                     if failure:

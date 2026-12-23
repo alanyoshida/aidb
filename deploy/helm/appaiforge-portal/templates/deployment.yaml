@@ -91,6 +91,15 @@ spec:
                 secretKeyRef:
                   name: {{ include "appaiforge-portal.secretName" . }}
                   key: secretKey
+            # Troca da chave mestra: chaves anteriores (só leem). Opcional no Secret externo.
+            - name: APPAIFORGE_SECRET_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "appaiforge-portal.secretName" . }}
+                  key: secretKeyPrevious
+                  optional: true
+            - name: APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY
+              value: {{ .Values.portal.secretKeyAcceptLegacy | quote }}
             - name: APPAIFORGE_PROVISIONING_DRIVER
               value: {{ .Values.portal.provisioningDriver | quote }}
             - name: APPAIFORGE_K8S_NAMESPACE
@@ -111,6 +120,31 @@ spec:
             - name: APPAIFORGE_K8S_ROUTE_HOSTNAME
               value: {{ required "portalRoute.host é obrigatório com portalRoute.enabled=true" .Values.portalRoute.host | quote }}
             {{- end }}
+            {{- end }}
+            # Política de rede por sistema (change isolate-system-pod-network): quem o driver
+            # libera na NetworkPolicy de cada Pod de sistema.
+            {{- if .Values.networkPolicy.enabled }}
+            - name: APPAIFORGE_K8S_PORTAL_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: APPAIFORGE_K8S_PORTAL_POD_LABELS
+              value: {{ include "appaiforge-portal.labelList" (include "appaiforge-portal.portalPodLabels" . | fromYaml) | quote }}
+            - name: APPAIFORGE_K8S_INGRESS_NAMESPACE
+              value: {{ include "appaiforge-portal.ingressControllerNamespace" . | quote }}
+            - name: APPAIFORGE_K8S_INGRESS_POD_LABELS
+              value: {{ include "appaiforge-portal.labelList" .Values.networkPolicy.ingressController.podLabels | quote }}
+            - name: APPAIFORGE_K8S_INGRESS_CIDRS
+              value: {{ join "," .Values.networkPolicy.ingressController.cidrs | quote }}
+            - name: APPAIFORGE_K8S_DNS_NAMESPACE
+              value: {{ .Values.networkPolicy.dns.namespace | quote }}
+            - name: APPAIFORGE_K8S_DNS_POD_LABELS
+              value: {{ include "appaiforge-portal.labelList" .Values.networkPolicy.dns.podLabels | quote }}
+            - name: APPAIFORGE_K8S_DNS_CIDRS
+              value: {{ join "," .Values.networkPolicy.dns.cidrs | quote }}
+            - name: APPAIFORGE_K8S_EGRESS_EXCEPT_CIDRS
+              value: {{ join "," .Values.networkPolicy.egressExceptCidrs | quote }}
+            {{- else }}
+            - name: APPAIFORGE_K8S_NETWORK_POLICY_ENABLED
+              value: "false"
             {{- end }}
             # Nenhum APPAIFORGE_K8S_KUBECONFIG_CONTEXT aqui de propósito: rodando
             # dentro do cluster, _load_kube_config() usa a identidade do próprio

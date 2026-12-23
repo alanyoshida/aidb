@@ -20,9 +20,11 @@ misconfigurations:
     paths:
       - deploy/helm/appaiforge-portal/templates/rbac.yaml
     statement: >-
-      O portal publica a rota de cada sistema (IngressRoute ou HTTPRoute) e a NetworkPolicy que
-      isola o Pod dele. A permissão fica num Role, só no namespace dos sistemas, e o comentário de
-      cada regra em rbac.yaml diz quem a usa.
+      O portal publica a rota de cada sistema (Service, IngressRoute ou HTTPRoute) e, desde a
+      change isolate-system-pod-network, cria a NetworkPolicy que isola o Pod dele
+      (kubernetes_driver.system_network_policy), com create, update e delete em networkpolicies.
+      A permissão fica num Role, só no namespace dos sistemas, e o comentário de cada regra em
+      rbac.yaml diz quem a usa.
   - id: KSV-0041
     paths:
       - deploy/helm/appaiforge-portal/charts/traefik/templates/rbac/clusterrole.yaml

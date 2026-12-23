@@ -101,8 +101,11 @@ def _wait_shim_ready(base_url: str, timeout: float = 30.0) -> None:
     last_exc = None
     while time.time() < deadline:
         try:
-            httpx.post(f"{base_url}/session", timeout=2.0).raise_for_status()
-            return
+            # 401 também prova que o shim subiu: sem o token do sistema ele recusa toda rota
+            # (change authenticate-agent-harness-api); aqui só interessa a porta respondendo
+            if httpx.post(f"{base_url}/session", timeout=2.0).status_code in (200, 401):
+                return
+            raise RuntimeError("resposta inesperada do shim")
         except Exception as exc:  # noqa: BLE001 — só pra decidir tentar de novo
             last_exc = exc
             time.sleep(0.5)
@@ -152,7 +155,8 @@ def test_sistema_claude_code_ponta_a_ponta_com_checkpoint(claude_code_e2e_system
     # dessa rede — então troca `_harness_url` por resolução direta por IP,
     # exatamente o mesmo papel que o nome de container cumpre em produção.
     monkeypatch.setattr(agent_queue_module, "_harness_url", lambda _sys: base_url)
-    queue = AgentQueue(OpencodeHarness(agent_queue_module._harness_url))
+    queue = AgentQueue(OpencodeHarness(agent_queue_module._harness_url,
+                                           resolve_auth=agent_queue_module._harness_auth))
 
     run = queue.enqueue(system.id, editor.id, "registre que terminamos o teste", chat_session_id=None)
     status, summary = _wait_run(queue, run.id)

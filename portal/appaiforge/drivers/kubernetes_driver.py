@@ -119,6 +119,9 @@ class KubernetesProvisioningDriver:
         api = _api()
 
         _delete_pod_if_exists(api, namespace, name)
+        # Antes do Pod: ele nunca roda sem a política de rede dele (change
+        # isolate-system-pod-network, D1).
+        _apply_network_policy(system, settings)
         _ensure_workspace_pvc(api, namespace, system.slug, settings.container_disk_gb)
         _ensure_gitdir_pvc(api, namespace, system.slug)
         _upsert_config_map(api, namespace, system.slug, settings.configs_dir)
@@ -140,6 +143,9 @@ class KubernetesProvisioningDriver:
             ),
             spec=k8s.V1PodSpec(
                 restart_policy="Always",
+                # nada no Pod de um sistema fala com a API do cluster: sem token montado, um
+                # agente ou app comprometido não tem credencial para tentar
+                automount_service_account_token=False,
                 image_pull_secrets=_image_pull_secrets(settings),
                 security_context=_pod_security_context(system.execution_mode),
                 containers=containers,
@@ -181,6 +187,7 @@ class KubernetesProvisioningDriver:
         except ApiException as exc:
             if exc.status != 404:
                 raise
+        _delete_network_policy(namespace, name)  # depois do Pod, que nunca fica sem ela
         # o PVC do workspace NÃO é removido aqui — mesma semântica do driver Docker, que
         # preserva o bind mount do workspace ao parar/remover o container (spec
         # container-lifecycle, "Arquivamento preserva workspace"). Exclusão definitiva do
@@ -211,6 +218,14 @@ class KubernetesProvisioningDriver:
         if drift:
             log.warning("Pod %s diverge da configuração (%s); recriado pela reconciliação", name, drift)
             raise ComputeUnitNotFound(slug)
+        # A política de rede é reaplicada a cada passada (change isolate-system-pod-network, D1):
+        # cobre o Pod criado antes dela existir, a política apagada ou editada por fora e a
+        # mudança de conexões de banco ou de configuração, sem recriar o Pod.
+        from ..services.systems import get_system
+
+        system = get_system(system_id)
+        if system is not None:
+            _apply_network_policy(system, settings)
         # Os sidecars vivem no MESMO Pod que o container do agente — não há "sidecar sumiu mas o
         # Pod continua" como existe no driver Docker (containers independentes). Se o Pod existe,
         # os três containers existem; divergência de container individual dentro do Pod (ex.: um
@@ -253,7 +268,10 @@ class KubernetesProvisioningDriver:
         (`name`, igual ao hostname que `_harness_url` já monta). Tipo `ClusterIP` (padrão, sem
         `type=`) não é roteável de fora do cluster — só a porta da app é publicada no
         `IngressRoute` abaixo, então a requirement "harness inacessível de fora do cluster"
-        continua valendo sem nenhuma mudança adicional."""
+        continua valendo sem nenhuma mudança adicional. Sistema só implantação não tem agente:
+        o `Service` dele não publica porta de harness (change authenticate-agent-harness-api, D6).
+        Para os demais a porta fica, é por ela que o portal fala com o agente, e quem a alcança
+        sem o token do sistema recebe 401."""
         from .. import provisioning as _p
         from ..agent_profiles import get_profile
 
@@ -261,17 +279,17 @@ class KubernetesProvisioningDriver:
         namespace = settings.k8s_namespace
         name = _p.system_container_name(system.slug)
         slug = system.slug
-        harness_port = get_profile(system.agent_profile)["harness_port"]
+        ports = [k8s.V1ServicePort(name="app", port=settings.app_port, target_port=settings.app_port)]
+        if getattr(system, "kind", "agent") != "deploy_only":
+            harness_port = get_profile(system.agent_profile)["harness_port"]
+            ports.append(k8s.V1ServicePort(name="harness", port=harness_port, target_port=harness_port))
         api = _api()
 
         service = k8s.V1Service(
             metadata=k8s.V1ObjectMeta(name=name),
             spec=k8s.V1ServiceSpec(
                 selector={"appaiforge.slug": slug},
-                ports=[
-                    k8s.V1ServicePort(name="app", port=settings.app_port, target_port=settings.app_port),
-                    k8s.V1ServicePort(name="harness", port=harness_port, target_port=harness_port),
-                ],
+                ports=ports,
             ),
         )
         try:
@@ -374,6 +392,151 @@ class KubernetesProvisioningDriver:
         except Exception:  # noqa: BLE001 - container reiniciando, exec recusado: não está saudável
             return False
         return code == 0
+
+
+# ---------------------------------------------------------------------------------------------
+# Política de rede por sistema (change isolate-system-pod-network). Um Pod de sistema roda código
+# gerado por LLM e um agente exposto a prompt injection: sem política, ele fala com qualquer
+# endereço do cluster e da internet, em TCP e em UDP.
+# ---------------------------------------------------------------------------------------------
+
+_NAMESPACE_NAME_LABEL = "kubernetes.io/metadata.name"
+
+
+def _csv(value: str) -> list[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def _labels(value: str) -> dict[str, str]:
+    """`chave=valor,chave=valor` -> dict; entradas sem `=` são ignoradas."""
+    return dict(item.split("=", 1) for item in _csv(value) if "=" in item)
+
+
+def _pod_peer(namespace: str, labels: dict[str, str]) -> dict:
+    """Pods com `labels` no namespace dado; namespace vazio = em qualquer namespace."""
+    selector = {"matchLabels": {_NAMESPACE_NAME_LABEL: namespace}} if namespace else {}
+    return {"namespaceSelector": selector, "podSelector": {"matchLabels": labels}}
+
+
+def _peers(namespace: str, labels: dict[str, str], cidrs: list[str]) -> list[dict]:
+    peers = [_pod_peer(namespace, labels)] if labels else []
+    return peers + [{"ipBlock": {"cidr": cidr}} for cidr in cidrs]
+
+
+def _tcp(port: int) -> dict:
+    return {"protocol": "TCP", "port": port}
+
+
+def system_network_policy(
+    namespace: str, name: str, slug: str, *, app_port: int, harness_port: int,
+    egress_tcp_ports: list[int], settings,
+) -> dict:
+    """NetworkPolicy do Pod de um sistema: nega toda entrada e toda saída, menos (D2 a D4):
+
+    - entrada: o controlador de entrada (Traefik) só na porta da app; o portal na porta da app e
+      na do harness;
+    - saída: DNS (UDP e TCP 53) só para o DNS do cluster; o portal, só TCP; e TCP, nas portas que
+      o sistema usa (`egress_tcp_ports`), para fora das faixas em `k8s_egress_except_cidrs`.
+
+    Nenhuma regra de saída libera UDP além do DNS. Um par (portal, controlador de entrada) sem
+    rótulos configurados não gera regra: fica negado."""
+    ingress: list[dict] = []
+    controller = _peers(settings.k8s_ingress_namespace, _labels(settings.k8s_ingress_pod_labels),
+                        _csv(settings.k8s_ingress_cidrs))
+    if controller:
+        ingress.append({"from": controller, "ports": [_tcp(app_port)]})
+    portal_labels = _labels(settings.k8s_portal_pod_labels)
+    portal = [_pod_peer(settings.k8s_portal_namespace, portal_labels)] if portal_labels else []
+    if portal:
+        ingress.append({"from": portal, "ports": [_tcp(port) for port in sorted({app_port, harness_port})]})
+
+    egress: list[dict] = []
+    dns = _peers(settings.k8s_dns_namespace, _labels(settings.k8s_dns_pod_labels),
+                 _csv(settings.k8s_dns_cidrs))
+    if dns:
+        egress.append({"to": dns, "ports": [{"protocol": "UDP", "port": 53}, _tcp(53)]})
+    if portal:
+        egress.append({"to": portal, "ports": [{"protocol": "TCP"}]})
+    if egress_tcp_ports:
+        block: dict = {"cidr": "0.0.0.0/0"}
+        blocked = _csv(settings.k8s_egress_except_cidrs)
+        if blocked:
+            block["except"] = blocked
+        egress.append({"to": [{"ipBlock": block}], "ports": [_tcp(port) for port in sorted(set(egress_tcp_ports))]})
+
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "labels": {"appaiforge.slug": slug, "appaiforge.managed": "true"},
+        },
+        "spec": {
+            "podSelector": {"matchLabels": {"appaiforge.slug": slug}},
+            "policyTypes": ["Ingress", "Egress"],
+            "ingress": ingress,
+            "egress": egress,
+        },
+    }
+
+
+def _egress_tcp_ports(system: System, settings) -> list[int]:
+    """Portas TCP de saída que o Pod do sistema usa (D4): as dos destinos do proxy HTTP(S) de
+    saída (nenhuma com a internet desligada), a de cada banco ativo (443 no BigQuery, que é
+    HTTPS) e a do broker de inferência quando ligado. Sem segredo: só host e porta do catálogo."""
+    from .. import provisioning as _p
+    from ..services.connections import active_connections
+    from ..services.network_policy import final_https_allowlist
+
+    ports = {int(port) for _host, port in final_https_allowlist(system)}
+    for conn in active_connections(system.id):
+        port = 443 if conn.kind == "bigquery" else conn.port
+        if port:
+            ports.add(int(port))
+    if settings.inference_broker_enabled and getattr(system, "kind", "agent") != "deploy_only":
+        ports.add(_p._broker_connect_port())
+    return sorted(ports)
+
+
+def _networking_api() -> k8s.NetworkingV1Api:
+    _load_kube_config()
+    return k8s.NetworkingV1Api()
+
+
+def _apply_network_policy(system: System, settings) -> None:
+    """Cria ou substitui no lugar a NetworkPolicy do sistema. Com `k8s_network_policy_enabled`
+    desligado, apaga a que existir: o desligamento vale também para os sistemas já criados."""
+    from .. import provisioning as _p
+    from ..agent_profiles import get_profile
+
+    namespace = settings.k8s_namespace
+    name = _p.system_container_name(system.slug)
+    if not settings.k8s_network_policy_enabled:
+        _delete_network_policy(namespace, name)
+        return
+    body = system_network_policy(
+        namespace, name, system.slug,
+        app_port=settings.app_port,
+        harness_port=get_profile(system.agent_profile)["harness_port"],
+        egress_tcp_ports=_egress_tcp_ports(system, settings),
+        settings=settings,
+    )
+    api = _networking_api()
+    try:
+        api.replace_namespaced_network_policy(name, namespace, body)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+        api.create_namespaced_network_policy(namespace, body)
+
+
+def _delete_network_policy(namespace: str, name: str) -> None:
+    try:
+        _networking_api().delete_namespaced_network_policy(name, namespace)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
 
 
 def _routing_mode(settings) -> str:

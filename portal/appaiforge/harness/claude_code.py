@@ -47,8 +47,12 @@ _TOOL_KIND = {
 
 
 class ClaudeCodeHarness(HarnessPort):
-    def __init__(self, resolve_base_url: Callable[[dict], str], timeout: float = 30.0):
+    def __init__(self, resolve_base_url: Callable[[dict], str], timeout: float = 30.0,
+                 resolve_auth: Callable[[dict], dict[str, str]] | None = None):
         self.resolve_base_url = resolve_base_url
+        # Cabeçalhos de autenticação por sistema (change authenticate-agent-harness-api): o shim
+        # recusa com 401 toda chamada sem o token do sistema.
+        self.resolve_auth = resolve_auth or (lambda system: {})
         self.timeout = timeout
         self._aborting: set[str] = set()
         # toolu_id -> nome da ferramenta, populado pelo evento "assistant"
@@ -58,7 +62,7 @@ class ClaudeCodeHarness(HarnessPort):
 
     def create_session(self, system: dict) -> str:
         base = self.resolve_base_url(system)
-        resp = httpx.post(f"{base}/session", timeout=self.timeout)
+        resp = httpx.post(f"{base}/session", headers=self.resolve_auth(system), timeout=self.timeout)
         resp.raise_for_status()
         return resp.json()["id"]
 
@@ -66,7 +70,7 @@ class ClaudeCodeHarness(HarnessPort):
         self._aborting.add(session_id)
         try:
             base = self.resolve_base_url(system)
-            httpx.post(f"{base}/session/{session_id}/abort", timeout=self.timeout)
+            httpx.post(f"{base}/session/{session_id}/abort", headers=self.resolve_auth(system), timeout=self.timeout)
         except httpx.HTTPError:
             pass
 
@@ -96,13 +100,15 @@ class ClaudeCodeHarness(HarnessPort):
         payload: dict = {"prompt": prompt}
         if system.get("model"):
             payload["model"] = system["model"]
-        resp = httpx.post(f"{base}/session/{session_id}/prompt", json=payload, timeout=self.timeout)
+        headers = self.resolve_auth(system)
+        resp = httpx.post(f"{base}/session/{session_id}/prompt", json=payload, headers=headers, timeout=self.timeout)
         if resp.status_code == 404:
             raise SessionExpiredError(f"sessão claude-code {session_id!r} não existe mais")
         resp.raise_for_status()
 
         try:
-            with httpx.stream("GET", f"{base}/event", timeout=None) as sse:
+            with httpx.stream("GET", f"{base}/event", headers=headers, timeout=None) as sse:
+                sse.raise_for_status()
                 for line in sse.iter_lines():
                     if not line.startswith("data: "):
                         continue

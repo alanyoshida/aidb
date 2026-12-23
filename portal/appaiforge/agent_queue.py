@@ -796,6 +796,14 @@ def _harness_url(system: dict) -> str:
     return f"http://{system_container_name(system['slug'])}:{port}"
 
 
+def _harness_auth(system: dict) -> dict[str, str]:
+    """Token de serviço do sistema, exigido pela API do agente em toda chamada (change
+    authenticate-agent-harness-api)."""
+    from .harness_auth import auth_headers
+
+    return auth_headers(system)
+
+
 # Despacho de HarnessPort por `profile["harness_protocol"]` (change
 # generalize-agent-runtime-plumbing) - cada fábrica constrói sua instância
 # uma vez (AgentQueue a guarda em cache por protocolo, nunca por sistema:
@@ -804,8 +812,8 @@ def _harness_url(system: dict) -> str:
 # etapa 7) é o segundo protocolo registrado — critério de sucesso negativo
 # do roadmap: zero mudança neste dispatch alem desta linha nova.
 HARNESS_IMPLEMENTATIONS = {
-    "opencode-http": lambda: OpencodeHarness(_harness_url),
-    "claude-code-headless": lambda: ClaudeCodeHarness(_harness_url),
+    "opencode-http": lambda: OpencodeHarness(_harness_url, resolve_auth=_harness_auth),
+    "claude-code-headless": lambda: ClaudeCodeHarness(_harness_url, resolve_auth=_harness_auth),
 }
 
 
@@ -816,6 +824,6 @@ def get_queue() -> AgentQueue:
         if settings.harness_mode == "fake":
             harness = FakeHarness(settings.workspaces_dir)
         else:
-            harness = OpencodeHarness(_harness_url)
+            harness = OpencodeHarness(_harness_url, resolve_auth=_harness_auth)
         _queue = AgentQueue(harness)
     return _queue

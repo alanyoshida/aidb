@@ -101,3 +101,18 @@ O AGENTS.md materializado no workspace SHALL ter uma seção gerada com as conex
 #### Scenario: Sistema sem conexão ativa
 - **WHEN** o AGENTS.md de um sistema sem conexão ativa é materializado
 - **THEN** a seção informa que não há banco disponível e que o dono precisa ativar uma conexão no portal
+
+### Requirement: Leitura do MCP é leitura pura
+`read_query` e a escrita recusada no modo `read_only` SHALL tratar como não leitura qualquer `SELECT` com efeito colateral: escrita em CTE ou subquery, `SELECT … INTO`, trava de linhas (`FOR UPDATE`), funções de sequência (`nextval`, `setval`), funções de sessão (`set_config`, travas consultivas) e as funções bloqueadas pelo gate.
+
+#### Scenario: CTE de escrita por read_query
+- **WHEN** o agente envia `WITH d AS (DELETE FROM clientes) SELECT 1` por `read_query`
+- **THEN** a ferramenta recusa e nada é executado
+
+#### Scenario: Função com efeito colateral numa conexão read_only
+- **WHEN** o agente envia `SELECT pg_terminate_backend(pid) FROM pg_stat_activity` numa conexão `read_only`
+- **THEN** a ferramenta recusa
+
+#### Scenario: Consulta comum segue aceita
+- **WHEN** o agente envia `WITH r AS (SELECT id FROM clientes) SELECT * FROM r` por `read_query`
+- **THEN** a consulta é executada

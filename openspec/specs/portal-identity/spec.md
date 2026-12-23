@@ -274,3 +274,28 @@ Toda ação de gestão de uma app SHALL ter a permissão de quem a pede conferid
 #### Scenario: Envio automático continua
 - **WHEN** uma execução do agente pedida pelo dono termina numa app com repositório ativo
 - **THEN** a versão é registrada e enviada ao repositório sem exigir permissão de admin
+
+### Requirement: Login não revela contas pelo tempo de resposta
+O login local SHALL calcular o hash da senha também quando o e-mail não corresponde a nenhuma conta, de modo que o tempo de resposta não distinga conta existente de inexistente.
+
+#### Scenario: E-mail inexistente
+- **WHEN** alguém tenta entrar com um e-mail que não existe
+- **THEN** o portal calcula um hash de descarte antes de recusar, com a mesma mensagem genérica
+
+### Requirement: Respostas do portal endurecidas
+Toda resposta do portal SHALL levar `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` e `Referrer-Policy: same-origin`, e `Strict-Transport-Security` quando o endereço público é HTTPS. O portal SHALL NOT publicar a documentação automática da API (`/docs`, `/redoc`, `/openapi.json`).
+
+#### Scenario: Página de login
+- **WHEN** um visitante sem sessão abre `/login`
+- **THEN** a resposta traz os três cabeçalhos
+
+#### Scenario: Documentação da API
+- **WHEN** alguém acessa `/openapi.json`
+- **THEN** o portal responde 404
+
+### Requirement: Conversa só abre para o dono
+A tela de chat SHALL conferir que a conversa pertence ao sistema aberto e ao usuário da sessão ao trocar de conversa e ao renomear, mesmo quando o identificador chega pelo navegador.
+
+#### Scenario: Identificador de conversa de outro usuário
+- **WHEN** o navegador envia o identificador de uma conversa de outro usuário
+- **THEN** a tela não carrega o histórico nem altera o título

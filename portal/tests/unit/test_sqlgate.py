@@ -307,3 +307,174 @@ def test_comandos_de_sessao_e_inspecao_continuam_normais(sql):
 def test_ddl_mysql_nao_modelada_nao_conta_como_aditiva():
     assert not sqlgate.is_additive_ddl("ALTER TABLE p MODIFY COLUMN x BIGINT")
     assert not sqlgate.is_additive_ddl("CREATE TABLE `p` (id INT)")
+
+
+# --- regressão do pentest da 1.18.0 (achados A-01 a A-05) -------------------------------------
+# Todo payload abaixo era `normal` na 1.18.0, e vários contavam como leitura.
+
+@pytest.mark.parametrize("sql", [
+    "WITH d AS (DELETE FROM clientes) SELECT 1",
+    "WITH d AS (UPDATE salarios SET valor = 0) SELECT 1",
+    "WITH a AS (WITH b AS (DELETE FROM c) SELECT 1) SELECT 1",
+    "SELECT * FROM (WITH d AS (DELETE FROM c RETURNING *) SELECT * FROM d) x",
+    "INSERT INTO a WITH d AS (DELETE FROM c RETURNING *) SELECT * FROM d",
+])
+def test_escrita_ampla_em_cte_vale_pela_classe_dela(sql):
+    assert _cls(sql) is Confirmable, sql
+    assert sqlgate.is_write(sql) is True
+    assert sqlgate.is_read_only(sql)[0] is False
+
+
+@pytest.mark.parametrize("sql", [
+    "WITH d AS (DELETE FROM clientes WHERE id = 1 RETURNING *) SELECT * FROM d",
+    "WITH d AS (INSERT INTO a (id) VALUES (1) RETURNING id) SELECT * FROM d",
+])
+def test_escrita_por_chave_em_cte_e_normal_mas_nunca_leitura(sql):
+    assert _cls(sql) is Normal, sql
+    assert sqlgate.is_write(sql) is True
+    assert sqlgate.is_read_only(sql)[0] is False
+
+
+@pytest.mark.parametrize("sql", [
+    "DELETE FROM clientes WHERE id = 1 /*!50000 OR 1=1 */",
+    "UPDATE clientes SET nome = 'x' WHERE id = 1 /*!50000 OR id > 0 */",
+    "DELETE FROM clientes WHERE id = 1 /*! OR id IN (SELECT id FROM clientes) */",
+    "SELECT 1 /*!50000 ; DROP TABLE clientes */",
+    "DELETE FROM clientes WHERE id = 1 /*M! OR 1=1 */",
+    "DELETE /*!50000 FROM */ clientes",
+])
+def test_comentario_executavel_do_mysql_e_bloqueado(sql):
+    result = sqlgate.classify(sql)
+    assert isinstance(result, Blocked), sql
+    assert "comentário executável" in result.reason
+    assert sqlgate.is_write(sql) is True
+    assert sqlgate.is_read_only(sql)[0] is False
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1 /* comentário comum */",
+    "SELECT /*+ INDEX(t idx) */ * FROM t",
+    "DELETE FROM clientes WHERE id = 1 -- por chave",
+])
+def test_comentario_comum_nao_muda_a_classe(sql):
+    assert _cls(sql) is Normal, sql
+
+
+@pytest.mark.parametrize("sql", [
+    "COPY clientes TO PROGRAM '/bin/sh -c id'",
+    "COPY clientes FROM PROGRAM 'curl http://x'",
+    "COPY (SELECT * FROM segredos) TO '/tmp/x'",
+    "COPY clientes FROM '/tmp/x'",
+])
+def test_copy_de_arquivo_ou_programa_e_bloqueado(sql):
+    assert _cls(sql) is Blocked, sql
+
+
+def test_copy_pelo_fluxo_do_cliente():
+    assert _cls("COPY pedidos FROM STDIN") is Confirmable
+    assert _cls("COPY pedidos FROM STDIN WITH (FORMAT csv)") is Confirmable
+    assert _cls("COPY pedidos TO STDOUT") is Normal
+    assert _cls("COPY (SELECT pg_read_file('/etc/passwd')) TO STDOUT") is Blocked
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT pg_read_file('/etc/passwd')",
+    "SELECT pg_catalog.pg_read_file('/etc/passwd')",
+    'SELECT "pg_read_file"(\'/etc/passwd\')',
+    "SELECT PG_READ_BINARY_FILE('/etc/passwd')",
+    "SELECT * FROM pg_ls_dir('.')",
+    "SELECT lo_export(12345, '/tmp/x')",
+    "SELECT lo_import('/etc/passwd')",
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity",
+    "SELECT pg_cancel_backend(1)",
+    "SELECT pg_sleep(99999)",
+    "SELECT pg_reload_conf()",
+    "SELECT dblink_exec('dbname=x', 'DROP TABLE clientes')",
+    "SELECT * FROM dblink('dbname=x', 'select 1') AS t(a int)",
+    "SELECT query_to_xml('delete from x', true, true, '')",
+    "SELECT load_file('/etc/passwd')",
+    "SELECT sleep(1000)",
+    "SELECT benchmark(1000000, md5('a'))",
+    "UPDATE t SET a = pg_read_file('/etc/passwd') WHERE id = 1",
+])
+def test_funcao_que_alcanca_o_servidor_e_bloqueada(sql):
+    assert _cls(sql) is Blocked, sql
+    assert sqlgate.is_read_only(sql)[0] is False
+
+
+def test_funcoes_de_sequencia():
+    assert _cls("SELECT setval('t_id_seq', 999999)") is Confirmable
+    assert _cls("SELECT nextval('t_id_seq')") is Normal
+    for sql in ("SELECT setval('t_id_seq', 999999)", "SELECT nextval('t_id_seq')"):
+        assert sqlgate.is_write(sql) is True
+        assert sqlgate.is_read_only(sql)[0] is False
+    assert sqlgate.is_read_only("SELECT currval('t_id_seq')")[0] is True
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT set_config('search_path', 'x', false)",
+    "SELECT pg_advisory_lock(1)",
+    "SELECT pg_advisory_unlock_all()",
+    "SELECT * FROM clientes FOR UPDATE",
+])
+def test_efeito_de_sessao_nao_e_leitura_pura_mas_segue_normal(sql):
+    assert _cls(sql) is Normal, sql
+    assert sqlgate.is_write(sql) is False
+    assert sqlgate.is_read_only(sql)[0] is False
+
+
+def test_select_into_e_bloqueado():
+    assert _cls("SELECT * INTO copia FROM clientes") is Blocked
+    assert sqlgate.is_read_only("SELECT * INTO copia FROM clientes")[0] is False
+
+
+@pytest.mark.parametrize("sql", [
+    "SET GLOBAL max_connections = 10000",
+    "SET PERSIST max_connections = 10000",
+    "SET @@GLOBAL.max_connections = 10000",
+    "SET @@global.max_connections = 10000",
+    "SET x = 1, GLOBAL y = 2",
+    "SET PASSWORD FOR 'dba'@'%' = 'x'",
+    "SET PASSWORD = 'x'",
+    "SET ROLE admin",
+    "SET SESSION AUTHORIZATION postgres",
+    "SET session_replication_role = replica",
+])
+def test_set_fora_do_escopo_da_sessao_e_bloqueado(sql):
+    assert _cls(sql) is Blocked, sql
+    assert sqlgate.is_write(sql) is True
+
+
+@pytest.mark.parametrize("sql", [
+    "SET search_path TO public",
+    "SET SESSION sql_mode = 'ANSI'",
+    "SET autocommit = 0",
+    "SET LOCAL statement_timeout = 0",
+    "SET TIME ZONE 'UTC'",
+    "SET application_name = 'global password role'",
+    "SET client_encoding TO 'UTF8'",
+])
+def test_set_de_sessao_continua_normal(sql):
+    assert _cls(sql) is Normal, sql
+    assert sqlgate.is_write(sql) is False
+
+
+def test_merge_e_insert_overwrite():
+    assert _cls("MERGE ds.t USING src ON t.id = src.id WHEN MATCHED THEN DELETE") is Confirmable
+    assert _cls("MERGE INTO t USING src ON t.id = src.id WHEN MATCHED THEN UPDATE SET a = src.a") is Confirmable
+    assert _cls("MERGE INTO t USING src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id) VALUES (src.id)") is Normal
+    assert _cls("INSERT OVERWRITE ds.t SELECT 1") is Confirmable
+    assert _cls("INSERT INTO a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 1") is Normal
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM clientes",
+    "WITH r AS (SELECT id FROM clientes) SELECT * FROM r",
+    "SELECT 1 UNION SELECT 2",
+    "SELECT count(*), max(criado_em) FROM pedidos WHERE cliente_id = 3 GROUP BY 1",
+    "SELECT pg_size_pretty(pg_total_relation_size('clientes'))",
+    "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef",
+])
+def test_leitura_pura_continua_leitura(sql):
+    assert sqlgate.is_read_only(sql) == (True, "")
+    assert _cls(sql) is Normal

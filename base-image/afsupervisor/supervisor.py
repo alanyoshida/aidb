@@ -15,11 +15,14 @@ a classe Supervisor orquestra subprocessos via ProcessRunner (fake nos testes).
 
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
 import sys
 import time
+
+from . import harness_auth
 
 
 def load_agent_profile(path: str | None) -> dict | None:
@@ -269,7 +272,8 @@ class Supervisor:
     def __init__(self, runner: ProcessRunner | None = None,
                  workspace: str = "/workspace", app_port: int = 8080,
                  root_path: str | None = None, agent_profile: dict | None = None,
-                 execution_mode: str = "legacy", system_kind: str = "agent", port_waiter=None):
+                 execution_mode: str = "legacy", system_kind: str = "agent", port_waiter=None,
+                 harness_token: str = "", proxy_starter=None):
         self.runner = runner or ProcessRunner()
         self.workspace = workspace
         self.app_dir = os.path.join(workspace, "app")
@@ -281,6 +285,12 @@ class Supervisor:
         # aprovadas — nenhum agente, nenhum OpenSpec no workspace, só a app.
         self.system_kind = system_kind
         self.port_waiter = port_waiter or wait_tcp_ports
+        # Token de serviço da API do agente (change authenticate-agent-harness-api): fica só
+        # neste processo. `main()` já o tirou de `os.environ`; `_child_env` garante de novo que
+        # nenhum filho o herda por engano.
+        self.harness_token = harness_token
+        self.proxy_starter = proxy_starter or harness_auth.start_proxy
+        self.harness_proxy = None
         self.harness_pid: int | None = None
         self.harness_failed = False
         self.app_pid: int | None = None
@@ -348,6 +358,16 @@ class Supervisor:
         print(f"[afsupervisor] openspec {action} ok", file=sys.stderr)
         return action
 
+    def _child_env(self) -> dict:
+        """Ambiente dos filhos: o do supervisor sem o token do harness."""
+        return {k: v for k, v in os.environ.items() if k != harness_auth.TOKEN_ENV}
+
+    def _harness_ports(self) -> list[int]:
+        """Portas da API do agente neste container: a do harness e, com o proxy do supervisor
+        na frente, a interna do agente."""
+        profile = self.agent_profile or {}
+        return [p for p in (profile.get("harness_port"), profile.get("harness_backend_port")) if p]
+
     def start_harness(self) -> None:
         if self.agent_profile is None:
             self.harness_failed = True
@@ -357,6 +377,28 @@ class Supervisor:
                 file=sys.stderr,
             )
             return
+        # A API do agente nunca sobe aberta (change authenticate-agent-harness-api, D4): sem
+        # token, ou com um perfil que não diz como autenticar (portal anterior a esta mudança),
+        # o agente não sobe. Mesmo contrato de perfil ausente.
+        auth = self.agent_profile.get("harness_auth")
+        if auth not in ("supervisor-proxy", "token-env") or not self.harness_token:
+            self.harness_failed = True
+            reason = (
+                f"token do harness ausente ({harness_auth.TOKEN_ENV})" if auth in ("supervisor-proxy", "token-env")
+                else f"perfil sem forma de autenticação válida (harness_auth={auth!r})"
+            )
+            print(f"[afsupervisor] {reason}; harness não iniciado", file=sys.stderr)
+            return
+        env = self._child_env()
+        backend_password = None
+        if auth == "token-env":
+            # o agente confere o token ele mesmo (shim do claude-code): só ele o recebe
+            env[harness_auth.TOKEN_ENV] = self.harness_token
+        else:
+            # senha interna entre o proxy e o agente, nova a cada boot e diferente do token: é a
+            # única credencial que o agente (e o bash dele) enxerga, e só serve em loopback
+            backend_password = secrets.token_urlsafe(32)
+            env[self.agent_profile["backend_password_env"]] = backend_password
         wait_ports = self.agent_profile.get("wait_tcp_ports") or []
         if wait_ports:
             missing = self.port_waiter(wait_ports)
@@ -377,7 +419,7 @@ class Supervisor:
             confine = lambda: sandbox.apply_sandbox(self.agent_profile, sandbox.DEFAULT_DENY_SYSCALLS)  # noqa: E731
         try:
             self.harness_pid = self.runner.spawn(
-                self.agent_profile["command"], cwd=self.agent_profile["cwd"], preexec_fn=confine,
+                self.agent_profile["command"], env=env, cwd=self.agent_profile["cwd"], preexec_fn=confine,
             )
         except Exception as exc:
             # modo sandboxed promete confinamento; nunca sobe o agente menos
@@ -391,19 +433,44 @@ class Supervisor:
                 f"[afsupervisor] confinamento sandboxed falhou ({exc}); harness não iniciado",
                 file=sys.stderr,
             )
+            return
+        if backend_password is not None:
+            # Depois do spawn do agente, nunca antes: o `preexec_fn` do confinamento roda entre
+            # fork e exec, e isso só é seguro enquanto o supervisor não tem threads.
+            try:
+                self.harness_proxy = self.proxy_starter(
+                    self.harness_token, self.agent_profile["harness_port"],
+                    self.agent_profile["harness_backend_port"], backend_password,
+                )
+            except Exception as exc:  # noqa: BLE001 - sem proxy o agente fica inalcançável, não aberto
+                self.harness_failed = True
+                print(f"[afsupervisor] proxy autenticador do harness não subiu ({exc!r})", file=sys.stderr)
 
     def app_python(self) -> str:
         """Python da app: venv criado pelo agente (uv) quando existir, senão o do sistema."""
         venv_python = os.path.join(self.app_dir, ".venv", "bin", "python")
         return venv_python if os.path.isfile(venv_python) else sys.executable
 
+    def app_command(self) -> list[str]:
+        """Comando da app gerada. No modo `sandboxed`, com agente no container, a app sobe pelo
+        lançador que nega conexão às portas da API do agente (change
+        authenticate-agent-harness-api, D5): sem isso a app, no mesmo namespace de rede, falaria
+        com o agente por loopback. `-P` impede que um pacote `afsupervisor` plantado no diretório
+        da app (o cwd) tome o lugar do lançador."""
+        command = [self.app_python(), "main.py"]
+        ports = self._harness_ports()
+        if self.execution_mode != "sandboxed" or not ports:
+            return command
+        return [sys.executable, "-P", "-m", "afsupervisor.appconfine",
+                ",".join(str(p) for p in ports), "--", *command]
+
     def start_app(self) -> None:
         if self.app_pid is not None:
             self.runner.kill(self.app_pid)
             self.app_pid = None
         if app_entry_exists(self.app_dir):
-            env = {**os.environ, "PORT": str(self.app_port), "APP_ROOT_PATH": self.root_path}
-            self.app_pid = self.runner.spawn([self.app_python(), "main.py"], env=env, cwd=self.app_dir)
+            env = {**self._child_env(), "PORT": str(self.app_port), "APP_ROOT_PATH": self.root_path}
+            self.app_pid = self.runner.spawn(self.app_command(), env=env, cwd=self.app_dir)
             self._signature = dir_signature(self.app_dir)
             self.is_placeholder = False
         else:
@@ -463,12 +530,19 @@ class Supervisor:
 
 
 def main() -> None:
+    # Antes de qualquer filho existir: o token sai do ambiente que os filhos herdam, e o
+    # ambiente inicial deste processo (que o `/proc` ainda mostraria) deixa de ser legível por
+    # outros processos do container (change authenticate-agent-harness-api, D4).
+    harness_token = os.environ.pop(harness_auth.TOKEN_ENV, "")
+    if not harness_auth.set_non_dumpable():
+        print("[afsupervisor] PR_SET_DUMPABLE=0 recusado: o ambiente do supervisor segue legível "
+              "por processos do mesmo usuário", file=sys.stderr)
     port = int(os.environ.get("APP_PORT", "8080"))
     profile = load_agent_profile(os.environ.get("AIDB_AGENT_PROFILE"))
     execution_mode = os.environ.get("AIDB_EXECUTION_MODE", "legacy")
     system_kind = os.environ.get("AIDB_SYSTEM_KIND", "agent")
     Supervisor(app_port=port, agent_profile=profile, execution_mode=execution_mode,
-               system_kind=system_kind).run_forever()
+               system_kind=system_kind, harness_token=harness_token).run_forever()
 
 
 if __name__ == "__main__":

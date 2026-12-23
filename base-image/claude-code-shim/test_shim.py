@@ -214,3 +214,139 @@ def test_run_prompt_sintetiza_result_quando_cli_morre_sem_emitir_um(monkeypatch)
     assert seen[-1]["session_id"] == session_id
     # abort_requested é consumido (não vaza pro próximo turno)
     assert session.abort_requested is False
+
+
+# ---------- autenticação (change authenticate-agent-harness-api) ----------
+
+import http.client
+import threading
+from http.server import ThreadingHTTPServer
+
+TOKEN = "token-do-sistema"
+
+
+@pytest.fixture()
+def served_shim():
+    """O Handler real do shim, numa porta de loopback, exigindo TOKEN."""
+    state = shim.ShimState()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), shim.make_handler(state, TOKEN))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    yield state, server.server_port
+    server.shutdown()
+
+
+def _request(port, method, path, headers=None, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        # o /event nunca termina: só o status e os cabeçalhos interessam nesse caso
+        data = b"" if resp.getheader("Content-Type") == "text/event-stream" else resp.read()
+        return resp.status, dict(resp.getheaders()), data
+    finally:
+        conn.close()
+
+
+ROUTES = [
+    ("POST", "/session"),
+    ("POST", "/session/qualquer/prompt"),
+    ("POST", "/session/qualquer/abort"),
+    ("POST", "/rota-desconhecida"),
+    ("GET", "/event"),
+    ("GET", "/rota-desconhecida"),
+]
+
+
+@pytest.mark.parametrize("method,path", ROUTES)
+@pytest.mark.parametrize("headers", [
+    {},
+    {"Authorization": "Bearer token-de-outro-sistema"},
+    {"Authorization": TOKEN},
+    {"Authorization": "Basic dG9rZW4tZG8tc2lzdGVtYQ=="},
+], ids=["sem-token", "token-errado", "sem-esquema", "basic"])
+def test_shim_recusa_toda_rota_sem_o_token(served_shim, method, path, headers):
+    state, port = served_shim
+    status, resp_headers, body = _request(port, method, path, headers)
+    assert status == 401
+    assert resp_headers["WWW-Authenticate"] == "Bearer"
+    assert state.sessions == {}  # nada foi criado nem tocado
+
+
+def test_shim_com_token_atende(served_shim):
+    state, port = served_shim
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    status, _, body = _request(port, "POST", "/session", auth)
+    assert status == 200
+    session_id = json.loads(body)["id"]
+    assert session_id in state.sessions
+    assert _request(port, "POST", f"/session/{session_id}/abort", auth)[0] == 200
+    assert _request(port, "POST", "/session/nao-existe/abort", auth)[0] == 404
+    assert _request(port, "GET", "/event", auth)[0] == 200
+    assert _request(port, "GET", "/outra", auth)[0] == 404
+
+
+def test_shim_prompt_sem_token_nao_dispara_a_cli(served_shim, monkeypatch):
+    state, port = served_shim
+    session_id = state.create_session()
+    started = []
+    monkeypatch.setattr(shim, "run_prompt", lambda *a, **k: started.append(a))
+    status, _, _ = _request(port, "POST", f"/session/{session_id}/prompt", {"Content-Type": "application/json"},
+                            body=json.dumps({"prompt": "rm -rf /"}))
+    assert status == 401
+    assert started == []
+
+
+def test_shim_compara_o_token_em_tempo_constante(monkeypatch):
+    seen = []
+    real = shim.hmac.compare_digest
+    monkeypatch.setattr(shim.hmac, "compare_digest", lambda a, b: seen.append((a, b)) or real(a, b))
+    assert shim.bearer_matches(f"Bearer {TOKEN}", TOKEN) is True
+    assert shim.bearer_matches("Bearer errado", TOKEN) is False
+    assert shim.bearer_matches(None, TOKEN) is False
+    assert shim.bearer_matches("Bearer ", "") is False  # shim sem token nunca aceita Bearer vazio
+    assert len(seen) == 3
+
+
+def test_handler_sem_token_configurado_recusa_tudo():
+    state = shim.ShimState()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), shim.make_handler(state, ""))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        assert _request(server.server_port, "POST", "/session", {"Authorization": "Bearer "})[0] == 401
+        assert _request(server.server_port, "POST", "/session")[0] == 401
+    finally:
+        server.shutdown()
+
+
+def test_main_recusa_subir_sem_token(monkeypatch):
+    monkeypatch.delenv(shim.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(shim, "ThreadingHTTPServer", lambda *a, **k: pytest.fail("não deveria escutar"))
+    with pytest.raises(SystemExit) as exc:
+        shim.main()
+    assert exc.value.code == 1
+
+
+def test_main_tira_o_token_do_ambiente_antes_de_servir(monkeypatch):
+    seen = {}
+
+    class _Server:
+        def __init__(self, address, handler):
+            seen["address"] = address
+            seen["token"] = handler.token
+            seen["env"] = shim.os.environ.get(shim.TOKEN_ENV)
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setenv(shim.TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(shim, "ThreadingHTTPServer", _Server)
+    monkeypatch.setattr(shim, "set_non_dumpable", lambda: seen.setdefault("nd", True))
+    shim.main()
+    assert seen["token"] == TOKEN and seen["env"] is None and seen["nd"] is True
+
+
+def test_cli_nunca_recebe_o_token():
+    env = shim.build_claude_env({shim.TOKEN_ENV: TOKEN, "ANTHROPIC_API_KEY": "sk-x"})
+    assert shim.TOKEN_ENV not in env
+    assert env["ANTHROPIC_API_KEY"] == "sk-x"

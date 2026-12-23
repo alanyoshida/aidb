@@ -5,13 +5,20 @@
 | Variável | Padrão | O quê |
 |---|---|---|
 | `DATABASE_URL` | postgres do compose | metadados do portal |
-| `SECRET_KEY` | — | **obrigatória em produção** (deriva a cifra de segredos) |
+| `SECRET_KEY` | — | **obrigatória em produção**. Chave mestra: dela saem, por derivação, a chave que cifra os segredos do banco e a que assina o token de inferência. Gere com `openssl rand -hex 32`; a força dela é a única proteção dos segredos contra quem tiver uma cópia do banco |
+| `SECRET_KEY_PREVIOUS` | — | chaves mestras anteriores, separadas por vírgula, a mais recente primeiro. Só leem segredos e validam tokens feitos com elas; nada novo é gravado com elas. Use durante a [troca da chave mestra](operacao.md#trocar-a-chave-mestra) e esvazie ao terminar. Uma chave com vírgula não pode entrar na lista |
+| `SECRET_KEY_ACCEPT_LEGACY` | `true` | aceita ler segredos e tokens de inferência feitos pelas versões até a 1.18, que usavam a chave mestra sem derivação por uso. `false` encerra esse esquema; só desligue depois de [recifrar e recriar os containers](operacao.md#encerrar-o-esquema-antigo-de-chave) |
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
 | `BASE_IMAGE` | `appaiforge/base:1.18.1` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
 | `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.18.1` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
+| `K8S_NETWORK_POLICY_ENABLED` | `true` | driver Kubernetes: cria uma `NetworkPolicy` por sistema; `false` apaga as que existirem na reconciliação (no chart, `networkPolicy.enabled`). Ver [isolamento de rede](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster) |
+| `K8S_PORTAL_NAMESPACE` / `K8S_PORTAL_POD_LABELS` | — | Pods do portal liberados na política de cada sistema; rótulos como `chave=valor,chave=valor` (o chart preenche). Sem rótulos, nenhuma regra para o portal |
+| `K8S_INGRESS_NAMESPACE` / `K8S_INGRESS_POD_LABELS` / `K8S_INGRESS_CIDRS` | — / `app.kubernetes.io/name=traefik` / — | controlador de entrada que alcança a porta da app; namespace vazio = qualquer um; os CIDRs são para um controlador com `hostNetwork` (no chart, `networkPolicy.ingressController.*`) |
+| `K8S_DNS_NAMESPACE` / `K8S_DNS_POD_LABELS` / `K8S_DNS_CIDRS` | `kube-system` / `k8s-app=kube-dns` / — | DNS do cluster, único destino UDP dos sistemas; os CIDRs são para o NodeLocal DNSCache (no chart, `networkPolicy.dns.*`) |
+| `K8S_EGRESS_EXCEPT_CIDRS` | `169.254.0.0/16` | faixas negadas na saída TCP dos sistemas, separadas por vírgula (no chart, `networkPolicy.egressExceptCidrs`) |
 | `CONTAINER_CPUS` / `CONTAINER_MEM_MB` / `CONTAINER_DISK_GB` | 2 / 2048 / 10 | limites por sistema (ADR 0013) |
 | `CONTAINER_PIDS_LIMIT` | 512 | teto de processos por container (ADR 0018) |
 | `MAX_SYSTEMS` | 10 | teto de sistemas simultâneos |

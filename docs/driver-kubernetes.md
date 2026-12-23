@@ -68,6 +68,20 @@ operação de checkpoint nesse sistema falha com a mensagem "não tem o containe
 sistema preserva os dois PVCs; a exclusão definitiva remove os dois (o `Role` do chart precisa do
 verbo `delete` em `persistentvolumeclaims`).
 
+## Rede
+
+Cada sistema tem uma `NetworkPolicy` com o nome do Pod, criada antes dele e reaplicada pela
+reconciliação: entrada só do Traefik (porta da app) e do portal (app e harness); saída só para o
+DNS do cluster, o portal e as portas TCP que o sistema usa. O chart cria mais duas: uma nega tudo
+a Pods de sistema sem política própria, a outra deixa só o portal falar com o Postgres dele. Só
+tem efeito num cluster cujo CNI aplica `NetworkPolicy`; no `kind`, da versão 0.24.0 em diante.
+Regras, valores e o que continua aberto em
+[Isolamento de rede dos sistemas no cluster](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster).
+
+No `kind` de validação, o Traefik roda com `hostNetwork` e chega aos Pods com o IP do nó, que
+não casa com seletor de Pod: se as apps pararem de responder pelo Traefik, informe a faixa dos
+nós em `networkPolicy.ingressController.cidrs`.
+
 ## Roteamento
 
 A rota de cada app (`/apps/{slug}`) segue o modo de roteamento da instalação
