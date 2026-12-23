@@ -144,11 +144,11 @@ def test_lancador_recusa_argumentos_invalidos(argv, monkeypatch):
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root pode ter CAP_SYS_PTRACE, que ignora a proteção")
 def test_processo_nao_dumpable_esconde_o_ambiente_de_processos_do_mesmo_usuario():
-    """`set_non_dumpable` é o que protege o token no ambiente inicial do supervisor e do shim."""
+    """`set_non_dumpable` é o que esconde o ambiente e a memória do supervisor e do shim."""
     code = ("import sys, time; sys.path.insert(0, %r); from afsupervisor import harness_auth; "
             "print(harness_auth.set_non_dumpable(), flush=True); time.sleep(60)" % BASE_IMAGE_DIR)
     proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
-                            env={**os.environ, "AIDB_HARNESS_TOKEN": "segredo"})
+                            env={**os.environ, "AIDB_SEGREDO_DE_TESTE": "segredo"})
     try:
         assert proc.stdout.readline().strip() == "True"
         with pytest.raises(PermissionError):

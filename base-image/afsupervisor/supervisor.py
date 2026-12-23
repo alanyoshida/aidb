@@ -273,7 +273,7 @@ class Supervisor:
                  workspace: str = "/workspace", app_port: int = 8080,
                  root_path: str | None = None, agent_profile: dict | None = None,
                  execution_mode: str = "legacy", system_kind: str = "agent", port_waiter=None,
-                 harness_token: str = "", proxy_starter=None):
+                 harness_token_digest: str = "", proxy_starter=None):
         self.runner = runner or ProcessRunner()
         self.workspace = workspace
         self.app_dir = os.path.join(workspace, "app")
@@ -285,10 +285,10 @@ class Supervisor:
         # aprovadas — nenhum agente, nenhum OpenSpec no workspace, só a app.
         self.system_kind = system_kind
         self.port_waiter = port_waiter or wait_tcp_ports
-        # Token de serviço da API do agente (change authenticate-agent-harness-api): fica só
-        # neste processo. `main()` já o tirou de `os.environ`; `_child_env` garante de novo que
-        # nenhum filho o herda por engano.
-        self.harness_token = harness_token
+        # Resumo SHA-256 do token de serviço da API do agente (changes
+        # authenticate-agent-harness-api e keep-harness-token-out-of-container): o token em si
+        # nunca chega ao container. O resumo só confere; malformado vale como ausente.
+        self.harness_token_digest = harness_auth.normalize_digest(harness_token_digest)
         self.proxy_starter = proxy_starter or harness_auth.start_proxy
         self.harness_proxy = None
         self.harness_pid: int | None = None
@@ -360,7 +360,7 @@ class Supervisor:
 
     def _child_env(self) -> dict:
         """Ambiente dos filhos: o do supervisor sem o token do harness."""
-        return {k: v for k, v in os.environ.items() if k != harness_auth.TOKEN_ENV}
+        return {k: v for k, v in os.environ.items() if k != harness_auth.TOKEN_DIGEST_ENV}
 
     def _harness_ports(self) -> list[int]:
         """Portas da API do agente neste container: a do harness e, com o proxy do supervisor
@@ -377,14 +377,15 @@ class Supervisor:
                 file=sys.stderr,
             )
             return
-        # A API do agente nunca sobe aberta (change authenticate-agent-harness-api, D4): sem
-        # token, ou com um perfil que não diz como autenticar (portal anterior a esta mudança),
-        # o agente não sobe. Mesmo contrato de perfil ausente.
+        # A API do agente nunca sobe aberta (change authenticate-agent-harness-api, D4): sem o
+        # resumo do token, ou com um perfil que não diz como autenticar (portal anterior a esta
+        # mudança), o agente não sobe. Mesmo contrato de perfil ausente.
         auth = self.agent_profile.get("harness_auth")
-        if auth not in ("supervisor-proxy", "token-env") or not self.harness_token:
+        if auth not in ("supervisor-proxy", "token-env") or not self.harness_token_digest:
             self.harness_failed = True
             reason = (
-                f"token do harness ausente ({harness_auth.TOKEN_ENV})" if auth in ("supervisor-proxy", "token-env")
+                f"resumo do token do harness ausente ou malformado ({harness_auth.TOKEN_DIGEST_ENV})"
+                if auth in ("supervisor-proxy", "token-env")
                 else f"perfil sem forma de autenticação válida (harness_auth={auth!r})"
             )
             print(f"[afsupervisor] {reason}; harness não iniciado", file=sys.stderr)
@@ -392,8 +393,8 @@ class Supervisor:
         env = self._child_env()
         backend_password = None
         if auth == "token-env":
-            # o agente confere o token ele mesmo (shim do claude-code): só ele o recebe
-            env[harness_auth.TOKEN_ENV] = self.harness_token
+            # o agente confere o token ele mesmo (shim do claude-code): só ele recebe o resumo
+            env[harness_auth.TOKEN_DIGEST_ENV] = self.harness_token_digest
         else:
             # senha interna entre o proxy e o agente, nova a cada boot e diferente do token: é a
             # única credencial que o agente (e o bash dele) enxerga, e só serve em loopback
@@ -439,7 +440,7 @@ class Supervisor:
             # fork e exec, e isso só é seguro enquanto o supervisor não tem threads.
             try:
                 self.harness_proxy = self.proxy_starter(
-                    self.harness_token, self.agent_profile["harness_port"],
+                    self.harness_token_digest, self.agent_profile["harness_port"],
                     self.agent_profile["harness_backend_port"], backend_password,
                 )
             except Exception as exc:  # noqa: BLE001 - sem proxy o agente fica inalcançável, não aberto
@@ -530,19 +531,20 @@ class Supervisor:
 
 
 def main() -> None:
-    # Antes de qualquer filho existir: o token sai do ambiente que os filhos herdam, e o
-    # ambiente inicial deste processo (que o `/proc` ainda mostraria) deixa de ser legível por
-    # outros processos do container (change authenticate-agent-harness-api, D4).
-    harness_token = os.environ.pop(harness_auth.TOKEN_ENV, "")
+    # O container recebe só o resumo SHA-256 do token (change
+    # keep-harness-token-out-of-container): não é segredo, mas só interessa a quem confere, então
+    # sai do ambiente que os filhos herdam. `PR_SET_DUMPABLE=0` continua valendo pela senha
+    # interna do agente, que vive na memória deste processo (authenticate-agent-harness-api, D4).
+    harness_token_digest = os.environ.pop(harness_auth.TOKEN_DIGEST_ENV, "")
     if not harness_auth.set_non_dumpable():
-        print("[afsupervisor] PR_SET_DUMPABLE=0 recusado: o ambiente do supervisor segue legível "
+        print("[afsupervisor] PR_SET_DUMPABLE=0 recusado: a memória do supervisor segue legível "
               "por processos do mesmo usuário", file=sys.stderr)
     port = int(os.environ.get("APP_PORT", "8080"))
     profile = load_agent_profile(os.environ.get("AIDB_AGENT_PROFILE"))
     execution_mode = os.environ.get("AIDB_EXECUTION_MODE", "legacy")
     system_kind = os.environ.get("AIDB_SYSTEM_KIND", "agent")
     Supervisor(app_port=port, agent_profile=profile, execution_mode=execution_mode,
-               system_kind=system_kind, harness_token=harness_token).run_forever()
+               system_kind=system_kind, harness_token_digest=harness_token_digest).run_forever()
 
 
 if __name__ == "__main__":
