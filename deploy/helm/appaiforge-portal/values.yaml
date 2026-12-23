@@ -269,8 +269,9 @@ networkPolicy:
     namespace: ""
     podLabels:
       app.kubernetes.io/name: traefik
-    # CIDRs de origem para um controlador com hostNetwork, que chega com o IP do nó e não casa
-    # com seletor de Pod (ex.: a faixa dos nós)
+    # CIDRs de origem para um controlador com hostNetwork, que chega com o endereço do nó e não
+    # casa com seletor de Pod. É o endereço que o Pod vê como origem: no kind, o do nó na rede de
+    # Pods (o primeiro da faixa de Pods do nó, ex.: 10.244.0.1/32), não a faixa dos nós
     cidrs: []
   # DNS do cluster: único destino UDP liberado aos sistemas.
   dns:

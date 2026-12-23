@@ -78,9 +78,14 @@ tem efeito num cluster cujo CNI aplica `NetworkPolicy`; no `kind`, da versão 0.
 Regras, valores e o que continua aberto em
 [Isolamento de rede dos sistemas no cluster](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster).
 
-No `kind` de validação, o Traefik roda com `hostNetwork` e chega aos Pods com o IP do nó, que
-não casa com seletor de Pod: se as apps pararem de responder pelo Traefik, informe a faixa dos
-nós em `networkPolicy.ingressController.cidrs`.
+No `kind` de validação, o Traefik roda com `hostNetwork` e chega aos Pods com o endereço do nó
+na rede de Pods, que não casa com seletor de Pod. Sem esse endereço em
+`networkPolicy.ingressController.cidrs`, as apps não respondem pelo Traefik (a requisição fica
+pendurada até estourar o tempo). O valor é o primeiro endereço da faixa de Pods de cada nó:
+
+```bash
+kubectl get nodes -o jsonpath='{range .items[*]}{.spec.podCIDR}{"\n"}{end}'   # 10.244.0.0/24 -> 10.244.0.1/32
+```
 
 ## Roteamento
 

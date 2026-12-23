@@ -144,11 +144,28 @@ def _tls_context(tls_mode: str, tls_ca: str | None) -> ssl.SSLContext | None:
     return ctx
 
 
+class _CachingSha2Auth:
+    """Autenticação `caching_sha2_password` (padrão do MySQL 8) sem TLS. No pymysql 1.2 a troca
+    completa, com a senha cifrada pela chave RSA do servidor, termina sem devolver o pacote final
+    e o laço do driver quebra. Como plugin, devolver `None` encerra o laço; uma recusa do servidor
+    já levantou erro antes disso."""
+
+    def __init__(self, connection) -> None:
+        self._connection = connection
+
+    def authenticate(self, packet):
+        from pymysql import _auth
+
+        return _auth.caching_sha2_password_auth(self._connection, packet)
+
+
 def _mysql_tls_kwargs(tls_mode: str, tls_ca: str | None) -> dict:
     """Sem TLS é explícito: o driver, sozinho, usaria TLS quando o servidor oferece, e o teste
     passaria numa conexão que o proxy do sistema, em texto puro, não consegue abrir."""
     ctx = _tls_context(tls_mode, tls_ca)
-    return {"ssl_disabled": True} if ctx is None else {"ssl": ctx}
+    if ctx is None:
+        return {"ssl_disabled": True, "auth_plugin_map": {"caching_sha2_password": _CachingSha2Auth}}
+    return {"ssl": ctx}
 
 
 @contextlib.contextmanager

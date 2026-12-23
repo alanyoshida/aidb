@@ -62,6 +62,11 @@ kind load docker-image registro.pilot.test/appaiforge/base:1.4.2 appaiforge/port
    listeners do `Gateway` nessas portas. O modo de roteamento é o padrão (`ingressroute`); para o
    modo `gateway`, acrescente `--set routing.mode=gateway`.
 
+   Com `hostNetwork`, o Traefik chega aos Pods dos sistemas com o endereço do nó na rede de Pods,
+   e a política de rede de cada sistema o barra. Acrescente
+   `--set 'networkPolicy.ingressController.cidrs={10.244.0.1/32}'` (o primeiro endereço de
+   `kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`); sem isso as apps não respondem.
+
 ### Piloto montado antes do Traefik no chart
 
 Até a change `gateway-api-traefik-subchart`, o Traefik era um release `traefik` à parte, que

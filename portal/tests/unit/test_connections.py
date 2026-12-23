@@ -532,3 +532,53 @@ def test_dono_do_sistema_nao_ve_o_tls(people, target):
     connections.grant_connection(view["id"], a.id, "principal", actor=people["dba"])
     owner = connections.list_system_connections(a.id)[0]
     assert "tls_mode" not in owner and "tls_ca" not in owner
+
+
+def test_mysql_sem_tls_conclui_a_autenticacao_completa_do_mysql_8():
+    """`caching_sha2_password` sem TLS: a senha vai cifrada com a chave RSA do servidor. O driver
+    termina essa troca sem devolver o pacote final; pelo plugin do portal, isso encerra a
+    autenticação em vez de quebrar o teste de conexão."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    assert "auth_plugin_map" not in connections._mysql_tls_kwargs("require", None)
+    kwargs = connections._mysql_tls_kwargs("disable", None)
+    assert kwargs["ssl_disabled"] is True
+    handler_class = kwargs["auth_plugin_map"]["caching_sha2_password"]
+
+    class Packet:
+        def __init__(self, data: bytes) -> None:
+            self._data, self._pos = data, 0
+
+        def is_auth_switch_request(self) -> bool:
+            return self._data[:1] == b"\xfe"
+
+        def is_extra_auth_data(self) -> bool:
+            return self._data[:1] == b"\x01"
+
+        def advance(self, n: int) -> None:
+            self._pos += n
+
+        def read_uint8(self) -> int:
+            self._pos += 1
+            return self._data[self._pos - 1]
+
+        def check_error(self) -> None:
+            pass
+
+    class Conn:
+        password, salt, _secure = b"segredo", b"s" * 20, False
+        server_public_key = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        sent: list[bytes] = []
+
+        def write_packet(self, data: bytes) -> None:
+            self.sent.append(data)
+
+        def _read_packet(self) -> Packet:
+            return Packet(b"\x00")  # OK do servidor
+
+    conn = Conn()
+    result = handler_class(conn).authenticate(Packet(b"\x01\x04"))  # 4 = o servidor pede a troca completa
+    assert len(conn.sent) == 1 and len(conn.sent[0]) == 256  # a senha saiu cifrada, não em texto puro
+    assert result is None or result.is_auth_switch_request() is False
