@@ -4,8 +4,10 @@ dois proxies contra servidores falsos com certificado de verdade."""
 import asyncio
 import base64
 import datetime
+import socket
 import ssl
 import struct
+import threading
 
 import pytest
 
@@ -167,38 +169,70 @@ def _mysql_handshake(caps: int) -> bytes:
     )
 
 
-def _mysql_connect(pki, mode, ca="", *, caps=mysql_proxy.SERVER_CAPS | mysql_proxy.CLIENT_SSL):
-    seen = {}
+def _recv_packet(conn) -> tuple[int, bytes]:
+    """Lê um pacote MySQL byte a byte contado: nada do que vem depois sai do socket."""
+    def exactly(n: int) -> bytes:
+        data = b""
+        while len(data) < n:
+            chunk = conn.recv(n - len(data))
+            if not chunk:
+                raise ConnectionError("cliente fechou")
+            data += chunk
+        return data
+    head = exactly(4)
+    return head[3], exactly(head[0] | head[1] << 8 | head[2] << 16)
 
-    async def handle(reader, writer):
+
+def _send_packet(conn, seq: int, payload: bytes) -> None:
+    n = len(payload)
+    conn.sendall(bytes([n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, seq & 0xFF]) + payload)
+
+
+def _mysql_connect(pki, mode, ca="", *, caps=mysql_proxy.SERVER_CAPS | mysql_proxy.CLIENT_SSL):
+    """Servidor falso em socket bloqueante, numa thread: ele lê exatamente o pedido de TLS e deixa
+    o ClientHello no socket. Com streams do asyncio, o ClientHello podia cair no buffer de leitura
+    antes de o servidor subir TLS, e o handshake travava (visto no Python 3.12)."""
+    seen = {}
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+
+    def serve():
         try:
-            mysql_proxy.write_packet(writer, 0, _mysql_handshake(caps))
-            await writer.drain()
-            seq, first = await mysql_proxy.read_packet(reader)
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        conn.settimeout(5)
+        try:
+            _send_packet(conn, 0, _mysql_handshake(caps))
+            seq, first = _recv_packet(conn)
             seen["first"] = (seq, first)
             if len(first) == 32:  # pedido de TLS: só capacidades, sem usuário nem senha
-                await writer.start_tls(pki["server_ctx"])
-                seq, first = await mysql_proxy.read_packet(reader)
+                conn = pki["server_ctx"].wrap_socket(conn, server_side=True)
+                seq, first = _recv_packet(conn)
                 seen["login"] = (seq, first)
-            mysql_proxy.write_packet(writer, seq + 1, b"\x00\x00\x00\x00\x00")
-            await writer.drain()
-        except (ssl.SSLError, ConnectionError, asyncio.IncompleteReadError):
+            _send_packet(conn, seq + 1, b"\x00\x00\x00\x00\x00")
+        except (ssl.SSLError, OSError):
             seen["tls_falhou"] = True
         finally:
-            writer.close()
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
 
     async def go():
-        server = await asyncio.start_server(handle, "127.0.0.1", 0)
-        cfg = mysql_proxy.UpstreamConfig("localhost", server.sockets[0].getsockname()[1], "ana", "p", "app",
+        cfg = mysql_proxy.UpstreamConfig("localhost", listener.getsockname()[1], "ana", "p", "app",
                                          tls_mode=mode, tls_ca=ca)
-        try:
-            _reader, writer = await asyncio.wait_for(mysql_proxy.connect_upstream(cfg), 5)
-            cifrada = writer.get_extra_info("ssl_object") is not None
-            writer.close()
-            return cifrada, seen
-        finally:
-            server.close()
-    return _run(go())
+        _reader, writer = await asyncio.wait_for(mysql_proxy.connect_upstream(cfg), 5)
+        cifrada = writer.get_extra_info("ssl_object") is not None
+        writer.close()
+        return cifrada
+
+    try:
+        cifrada = _run(go())
+    finally:
+        thread.join(6)
+        listener.close()
+    return cifrada, seen
 
 
 def test_mysql_require_pede_tls_antes_de_mandar_o_usuario(pki):

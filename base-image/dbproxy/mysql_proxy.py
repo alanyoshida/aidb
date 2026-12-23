@@ -308,7 +308,11 @@ async def upstream_auth(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
 async def connect_upstream(cfg: UpstreamConfig) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     reader, writer = await asyncio.open_connection(cfg.host, cfg.port)
-    await upstream_auth(reader, writer, cfg)
+    try:
+        await upstream_auth(reader, writer, cfg)
+    except BaseException:
+        writer.close()  # handshake ou autenticação falhou: não deixa a conexão com o banco aberta
+        raise
     return reader, writer
 
 
