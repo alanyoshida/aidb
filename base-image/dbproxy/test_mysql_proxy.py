@@ -473,3 +473,9 @@ def test_sintaxe_mysql_que_o_parser_nao_modela_nao_passa_em_read_write(monkeypat
     up, client, _p, quit_pkt = _pump_queries(ctx, sql, monkeypatch=monkeypatch, audited=[])
     assert up == quit_pkt
     assert client[4:5] == b"\xff"
+
+
+def test_upstream_config_decodifica_usuario_senha_e_banco():
+    cfg = UpstreamConfig.from_dsn("mysql://u%40x:p%40ss%2Fw%23:1@banco.interno:3306/a%2Fb")
+    assert (cfg.host, cfg.port, cfg.user, cfg.password, cfg.database) == (
+        "banco.interno", 3306, "u@x", "p@ss/w#:1", "a/b")

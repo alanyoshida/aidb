@@ -23,7 +23,7 @@ from ..models import AgentRun, ChatSession, RunStatus, System, User
 from ..rbac import NotPermitted, can_chat, can_configure_system
 from ..services import git_remote
 from . import theme as _theme
-from .common import notify
+from .common import notify, testid
 from .databases import ConfirmDialog
 
 _telemetry_log = telemetry.get_logger()
@@ -694,11 +694,12 @@ def render_chat(
         with cmd_box:
             for i, c in enumerate(cmd_state["items"]):
                 selected = i == cmd_state["idx"]
-                with ui.row().classes(
+                # o nome do comando vem do agente: vai como valor inteiro, fora do `.props("...")`
+                with testid(ui.row().classes(
                     "w-full items-baseline gap-2 af-cmd-item" + (" af-cmd-item--on" if selected else "")
                 ).props(
-                    f'data-testid=chat-command:{c["name"]} role=option aria-selected={"true" if selected else "false"}'
-                ).on("click", lambda _e, i=i: _choose_cmd(i)):
+                    f'role=option aria-selected={"true" if selected else "false"}'
+                ), f'chat-command:{c["name"]}').on("click", lambda _e, i=i: _choose_cmd(i)):
                     ui.label(f'/{c["name"]}').classes("af-cmd-name")
                     if c["description"]:
                         ui.label(c["description"]).classes("af-cmd-desc")

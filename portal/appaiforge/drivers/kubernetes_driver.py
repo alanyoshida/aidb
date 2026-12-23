@@ -1263,8 +1263,10 @@ def list_workspace_files(system: System, roots: list[str], ignored: set[str]) ->
 def read_workspace_file(system: System, path: str, base: str, max_bytes: int) -> bytes:
     """Até `max_bytes` de `path` (absoluto no Pod), recusando o que, resolvidos os links, cair
     fora de `base`. Volta em base64 para o conteúdo binário passar intacto pelo exec."""
-    script = ('p=$(realpath -e -- "$1") || exit 4; case "$p" in "$2"/*) ;; *) exit 3;; esac; '
-              'head -c "$3" -- "$p" | base64 -w0')
+    # Abre primeiro e confere depois, pelo descritor: entre resolver o caminho e ler, quem escreve
+    # no workspace podia trocar um componente por um link para fora (pentest A-32).
+    script = ('[ -f "$1" ] || exit 4; exec 3<"$1" || exit 4; p=$(readlink "/proc/$$/fd/3") || exit 4; '
+              'case "$p" in "$2"/*) ;; *) exit 3;; esac; head -c "$3" <&3 | base64 -w0')
     code, out, err = _exec(system, GIT_CONTAINER, ["sh", "-c", script, "sh", path, base, str(max_bytes)],
                            timeout=30)
     if code == 3:

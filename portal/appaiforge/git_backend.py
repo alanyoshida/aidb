@@ -198,14 +198,16 @@ class DockerGitBackend:
 
     def import_bundle(self, system: System, data: bytes, refspec: str) -> None:
         """Busca um pacote no repositório do sistema, só para a referência de `refspec`, validando
-        os objetos recebidos. O pacote vai para um arquivo temporário legível pelo uid do git."""
+        os objetos recebidos. O pacote vai para um arquivo temporário que só o uid do git lê."""
         import tempfile
 
         fd, path = tempfile.mkstemp(prefix="aidb-", suffix=".bundle")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-            os.chmod(path, 0o644)
+            # só o dono lê: com 0644 qualquer processo do host lia o pacote em /tmp (pentest A-36)
+            os.chmod(path, 0o600)
+            self._chown(path, system)
             self._run_bytes(system, ["fetch", "-q", path, refspec], extra=BUNDLE_FETCH_OPTIONS)
         finally:
             os.unlink(path)

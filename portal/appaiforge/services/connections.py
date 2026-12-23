@@ -15,6 +15,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import psycopg
 from cryptography.fernet import InvalidToken
@@ -74,6 +75,9 @@ class NeedsConfirmation(Exception):
 
 
 _SCHEMES = {"postgres": "postgresql", "mysql": "mysql"}
+# nome de host ou IPv4: nada que mude a leitura da URL do DSN (`@`, `/`, `:`, `?`, `#`)
+_HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
+_USERINFO_SAFE = "!$&'()*+,;=-._~"
 
 
 def connection_string(conn: DbConnection, password: str) -> str:
@@ -81,7 +85,13 @@ def connection_string(conn: DbConnection, password: str) -> str:
         b64 = base64.urlsafe_b64encode(password.encode()).decode()
         return f"bigquery://{conn.host}/{conn.database}?credentials_base64={b64}"
     scheme = _SCHEMES.get(conn.kind, "postgresql")
-    return f"{scheme}://{conn.username}:{password}@{conn.host}:{conn.port}/{conn.database}"
+    # Cada parte vai codificada (pentest A-31): sem isso, uma senha como `x@outro-host:5432/db#`
+    # trocava o destino da conexão, passando ao largo da validação de host. `:` fica cru na senha
+    # e os delimitadores de sub-componente nos dois, que a URL aceita ali sem ambiguidade.
+    user = quote(conn.username or "", safe=_USERINFO_SAFE)
+    secret = quote(password or "", safe=_USERINFO_SAFE + ":")
+    database = quote(conn.database or "", safe=_USERINFO_SAFE)
+    return f"{scheme}://{user}:{secret}@{conn.host}:{conn.port}/{database}"
 
 
 def test_connection(kind: str, host: str, port: int, database: str, username: str, password: str) -> None:
@@ -91,6 +101,9 @@ def test_connection(kind: str, host: str, port: int, database: str, username: st
         return
     from ..net_guard import DestinationBlocked, check_destination
 
+    if not _HOST_RE.fullmatch((host or "").strip()):
+        raise ConnectionFailed("não foi possível conectar: o host deve ser um nome ou endereço IPv4, sem "
+                               "usuário, porta ou caminho")
     try:
         check_destination(host, port)
     except DestinationBlocked as exc:

@@ -646,3 +646,9 @@ def test_fastpath_em_sombra_passa_e_e_auditado(monkeypatch):
     assert bytes(up_writer.buf) == call + terminate
     assert bytes(client_writer.buf) == b""
     assert audited == [("FunctionCall (fastpath) do protocolo", None)]
+
+
+def test_upstream_config_decodifica_usuario_senha_e_banco():
+    cfg = UpstreamConfig.from_dsn("postgresql://u%40x:p%40ss%2Fw%23:1@banco.interno:5432/a%2Fb")
+    assert (cfg.host, cfg.port, cfg.user, cfg.password, cfg.database) == (
+        "banco.interno", 5432, "u@x", "p@ss/w#:1", "a/b")

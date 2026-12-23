@@ -1,7 +1,8 @@
 # CI do AIDB (change add-ci-workflow). Decisões em
 # openspec/changes/archive/*-add-ci-workflow/design.md:
 # - push em qualquer branch e PR só de fork (D1): uma PR deste repositório não roda duas vezes;
-# - testes, specs, chart e gitleaks bloqueiam; trivy só gera relatório na aba Security (D6, D7);
+# - testes, specs, chart e gitleaks bloqueiam; trivy só gera relatório na aba Security (D6, D7),
+#   em todo push e uma vez por semana;
 # - as três imagens são construídas e checadas em todo push, e nenhuma com segredo segue (D10);
 # - só uma release (ou o disparo manual de uma release antiga) publica no GHCR (D8).
 name: ci
@@ -12,6 +13,9 @@ on:
   pull_request:
   release:
     types: [published]
+  # toda segunda: CVE novo em imagem que ninguém mexeu também aparece na aba Security
+  schedule:
+    - cron: "23 6 * * 1"
   workflow_dispatch:
     inputs:
       tag:
@@ -144,7 +148,7 @@ jobs:
 
   trivy-repo:
     # dependências, configuração e segredos do repositório, só relatório (D7)
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -161,7 +165,7 @@ jobs:
           trivy "${opts[@]}" --format sarif --output trivy-repo.sarif .
           trivy "${opts[@]}" --format table --severity HIGH,CRITICAL .
       - name: Enviar à aba Security
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'schedule'
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy-repo.sarif
@@ -169,7 +173,7 @@ jobs:
 
   imagens:
     # build e checagem das três imagens em todo push, sem publicar (D2, D10)
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -211,7 +215,7 @@ jobs:
           trivy image --quiet --scanners vuln --exit-code 0 --format sarif --output "/out/trivy-$NAME.sarif" "$IMAGE"
           trivy image --quiet --scanners vuln --exit-code 0 --format table --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE"
       - name: Enviar à aba Security
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'schedule'
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy-${{ matrix.name }}.sarif

@@ -269,5 +269,25 @@ def _read_local(system: System, rel_path: str) -> bytes:
     if target != base and not target.startswith(base + os.sep):
         raise ValueError(f"caminho fora do projeto: {rel_path!r}")
 
-    with open(target, "rb") as f:
-        return f.read(MAX_FILE_SIZE)
+    return _read_within(target, base)
+
+
+def _read_within(target: str, base: str) -> bytes:
+    """Lê `target` conferindo o arquivo que foi de fato aberto. Entre resolver o caminho e abrir,
+    quem escreve no workspace podia trocar um componente por um link para fora (pentest A-32):
+    aqui o caminho real é lido do descritor já aberto, que não muda mais."""
+    import stat
+
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        opened = os.path.realpath(f"/proc/self/fd/{fd}")
+        if opened != base and not opened.startswith(base + os.sep):
+            raise ValueError(f"caminho fora do projeto: {target!r}")
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"não é um arquivo: {target!r}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return f.read(MAX_FILE_SIZE)
+    finally:
+        if fd >= 0:
+            os.close(fd)

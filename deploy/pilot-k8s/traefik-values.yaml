@@ -23,13 +23,19 @@ traefik:
     rollingUpdate:
       maxUnavailable: 1
       maxSurge: 0
+  service:
+    enabled: false
+  # Com hostNetwork, o entrypoint de métricas (9100) escutaria na interface do nó, sem credencial
+  # e com o mapa de rotas. Desligado no piloto; métricas saem por OTLP quando a observabilidade
+  # do chart está ligada.
+  metrics:
+    prometheus: null
   ports:
     web:
       port: 80
     websecure:
       port: 443
-  service:
-    enabled: false
+    metrics: null
 
 # Modo gateway: os listeners do Gateway do chart precisam estar nas portas dos entrypoints acima.
 gateway:

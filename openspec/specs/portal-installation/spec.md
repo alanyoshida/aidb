@@ -474,3 +474,17 @@ Os endpoints `/internal/*` do portal, exceto o forwardAuth em `/internal/edge/`,
 #### Scenario: Sidecar
 - **WHEN** o sidecar chama o mesmo endpoint direto no portal
 - **THEN** o endpoint atende normalmente
+
+### Requirement: Painel do Traefik desligado no chart
+O chart MUST instalar o Traefik com o painel e a rota do painel desligados.
+
+#### Scenario: Instalação padrão
+- **WHEN** o chart é renderizado com os valores padrão
+- **THEN** o Traefik recebe `--api.dashboard=false`
+
+### Requirement: Token do gateway de segredos obrigatório no compose de produção
+O compose de produção MUST recusar subir sem `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`.
+
+#### Scenario: Variável ausente
+- **WHEN** o compose de produção é iniciado sem a variável
+- **THEN** o `docker compose` falha com a mensagem que diz como gerá-la

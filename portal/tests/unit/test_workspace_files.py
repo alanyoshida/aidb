@@ -194,3 +194,46 @@ def test_kubernetes_le_pelo_pod_com_a_mesma_arvore(system, monkeypatch):
     with pytest.raises(ValueError):
         workspace_files.read_file(system, "../openspec/config.yaml")
     assert len(reads) == 1, "caminho fora da pasta é recusado antes do exec"
+
+
+# --- leitura confere o arquivo que foi de fato aberto (pentest A-32) ---
+
+def test_link_para_fora_do_projeto_e_recusado(system, tmp_path):
+    secret = tmp_path / "fora.txt"
+    secret.write_bytes(b"segredo")
+    base = workspace_files.project_dir(system)
+    os.makedirs(base, exist_ok=True)
+    os.symlink(secret, os.path.join(base, "link.txt"))
+    with pytest.raises((ValueError, OSError)):
+        workspace_files.read_file(system, "link.txt")
+
+
+def test_read_within_recusa_link_trocado_depois_da_resolucao(tmp_path):
+    """O caminho já passou pela resolução; o último componente vira um link para fora."""
+    base = tmp_path / "app"
+    base.mkdir()
+    outside = tmp_path / "fora.txt"
+    outside.write_bytes(b"segredo")
+    os.symlink(outside, base / "a.txt")
+    with pytest.raises(OSError):
+        workspace_files._read_within(str(base / "a.txt"), str(base))
+
+
+def test_read_within_recusa_diretorio_trocado_por_link(tmp_path):
+    base = tmp_path / "app"
+    base.mkdir()
+    outside = tmp_path / "fora"
+    outside.mkdir()
+    (outside / "a.txt").write_bytes(b"segredo")
+    os.symlink(outside, base / "sub")
+    with pytest.raises(ValueError):
+        workspace_files._read_within(str(base / "sub" / "a.txt"), str(base))
+
+
+def test_read_within_le_arquivo_do_projeto_e_recusa_o_que_nao_e_arquivo(tmp_path):
+    base = tmp_path / "app"
+    (base / "d").mkdir(parents=True)
+    (base / "a.txt").write_bytes(b"oi")
+    assert workspace_files._read_within(str(base / "a.txt"), str(base)) == b"oi"
+    with pytest.raises(OSError):
+        workspace_files._read_within(str(base / "d"), str(base))

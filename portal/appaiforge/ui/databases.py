@@ -8,7 +8,7 @@ from nicegui import ui
 
 from ..rbac import can_manage_catalog
 from ..services import connections
-from .common import DATABASES_GROUP, get_current_user, notify, redirect_to_login, render_header
+from .common import DATABASES_GROUP, get_current_user, notify, redirect_to_login, render_header, testid
 from .sidebar import render_admin_pages
 from .status import render_dot, tone_for_color
 
@@ -238,7 +238,7 @@ def _catalog_panel(user) -> None:
         if not grants:
             ui.label("Ainda não autorizada para nenhum sistema.").classes("text-sm text-gray-500")
         for g in grants:
-            with ui.row().classes("w-full items-center gap-2 py-1").props(f"data-testid=grant-row:{g['slug']}"):
+            with testid(ui.row().classes("w-full items-center gap-2 py-1"), f"grant-row:{g['slug']}"):
                 with ui.column().classes("gap-1 grow min-w-0"):
                     ui.label(f"{g['system_name']} ({g['slug']})").classes("text-sm font-medium")
                     state = "ligada" if g["active"] else "desligada pelo dono"
@@ -290,7 +290,7 @@ def _catalog_panel(user) -> None:
                     "text-gray-500 text-sm"
                 ).props("data-testid=catalog-empty")
             for c in items:
-                with ui.card().classes("w-full").props(f"data-testid=catalog-conn:{c['name']}"):
+                with testid(ui.card().classes("w-full"), f"catalog-conn:{c['name']}"):
                     with ui.row().classes("w-full items-center gap-2"):
                         ui.label(c["name"]).classes("font-semibold")
                         kind_label(c["kind"])
@@ -470,7 +470,7 @@ def _degraded_panel() -> None:
                 )
                 return
             for item in items:
-                with ui.card().classes("w-full").props(f"data-testid=degraded-conn:{item['name']}"):
+                with testid(ui.card().classes("w-full"), f"degraded-conn:{item['name']}"):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon("warning").classes("text-red-600")
                         ui.label(item["name"]).classes("font-semibold")

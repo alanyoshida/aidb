@@ -354,6 +354,23 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
 - A rota de `/apps/<slug>` casa o caminho por segmento: `/apps/pets` não atende `/apps/pets-prod`.
 - Aprovar um pedido do gate, interromper uma execução e administrar usuários e grupos conferem a permissão no banco na hora da ação. Quem foi desativado ou rebaixado com a tela aberta deixa de conseguir agir.
 
+## Dados que viram endereço, atributo ou caminho
+
+- **DSN das conexões.** Usuário, senha e nome do banco entram codificados na URL que o portal
+  entrega ao sidecar, e o host só pode ser um nome ou um IPv4. Antes, uma senha contendo `@` e `/`
+  trocava o destino da conexão, ao largo da validação de host. Os proxies decodificam do outro lado,
+  então portal e imagem base precisam ser da mesma versão: com uma imagem base antiga, uma senha que
+  contenha `%`, `@`, `/`, `?`, `#` ou espaço chega ao banco codificada e a autenticação falha.
+- **Gateway de segredos.** A conexão é aberta no IP que passou pela checagem de destino, com o
+  certificado validado pelo nome. Antes, o cliente HTTP resolvia o nome de novo, e um DNS que
+  respondesse outra coisa na segunda consulta escapava da checagem. Há um conjunto de conexões por
+  nome de destino, para dois nomes no mesmo IP nunca dividirem a conexão.
+- **Arquivos do workspace.** A leitura confere o arquivo que foi de fato aberto, pelo descritor, e
+  não o caminho resolvido antes. Trocar um componente por um link simbólico entre as duas etapas
+  não leva mais a leitura para fora do projeto.
+- **Atributos da interface.** E-mail, nome de grupo, de conexão e de comando do agente entram como
+  valor inteiro do atributo, sem passar pelo interpretador de atributos do NiceGUI.
+
 ## Segredos e senha padrão
 
 - **Produção** não sobe com segredo de exemplo nem com `PUBLIC_BASE_URL` fora de `https://`.

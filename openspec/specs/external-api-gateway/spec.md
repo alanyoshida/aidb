@@ -121,3 +121,14 @@ O gateway SHALL ser provisionado e reconciliado pelo driver Docker junto com o s
 #### Scenario: Driver sem suporte
 - **WHEN** o dono tenta ativar um segredo num portal que usa um driver sem suporte ao gateway
 - **THEN** o portal recusa a ativação e informa que o driver não oferece o gateway
+
+### Requirement: Conexão no endereço conferido
+O gateway MUST abrir a conexão no mesmo IP que passou pela checagem de destino, sem resolver o nome outra vez, e MUST validar o certificado pelo nome do destino. Conexões abertas para um nome MUST NOT ser reaproveitadas para outro nome, mesmo no mesmo IP.
+
+#### Scenario: Certificado de outro nome no IP conferido
+- **WHEN** o IP conferido apresenta um certificado que não vale para o nome do destino
+- **THEN** a chamada falha e o segredo não é enviado
+
+#### Scenario: Dois nomes no mesmo IP
+- **WHEN** há uma conexão aberta para um nome e chega uma chamada para outro nome que resolve para o mesmo IP
+- **THEN** o gateway abre outra conexão e valida o certificado pelo segundo nome

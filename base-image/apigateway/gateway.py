@@ -135,9 +135,13 @@ def _ip_blocked(ip: ipaddress._BaseAddress, allow_private: bool) -> bool:
     return not ip.is_global
 
 
-async def check_destination(host: str, port: int, allow_private: bool) -> None:
+async def check_destination(host: str, port: int, allow_private: bool) -> str | None:
     """Confere o IP resolvido a cada chamada (D4): um DNS que passe a apontar para dentro não vira
-    ponte para a rede interna."""
+    ponte para a rede interna.
+
+    Devolve o IP conferido, e é nele que o gateway conecta. Se o cliente HTTP resolvesse o nome de
+    novo, um DNS que respondesse outra coisa na segunda consulta escapava da checagem (pentest
+    A-15)."""
     try:
         ips = [ipaddress.ip_address(host)]
     except ValueError:
@@ -149,6 +153,7 @@ async def check_destination(host: str, port: int, allow_private: bool) -> None:
         ips = [ipaddress.ip_address(info[4][0]) for info in infos]
     if not ips or any(_ip_blocked(ip, allow_private) for ip in ips):
         raise GatewayError(502, "o destino resolve para um endereço não permitido", "blocked_destination")
+    return str(ips[0])
 
 
 def make_ssl_context(extra_ca_pem: str = "") -> ssl.SSLContext:
@@ -161,7 +166,18 @@ def make_ssl_context(extra_ca_pem: str = "") -> ssl.SSLContext:
 
 
 Recorder = Callable[[dict], None]
-DestinationCheck = Callable[[str, int, bool], Awaitable[None]]
+DestinationCheck = Callable[[str, int, bool], Awaitable["str | None"]]
+
+
+def pin_target(url: str, host: str, ip: str | None) -> tuple[str, dict]:
+    """URL apontando para o IP já conferido e as extensões que mantêm o TLS preso ao nome: o
+    certificado continua sendo validado contra `host`, não contra o IP."""
+    if not ip or ip == host:
+        return url, {}
+    parts = urlsplit(url)
+    literal = f"[{ip}]" if ":" in ip else ip
+    netloc = literal if parts.port is None else f"{literal}:{parts.port}"
+    return parts._replace(netloc=netloc).geturl(), {"sni_hostname": host}
 
 
 class Gateway:
@@ -188,13 +204,24 @@ class Gateway:
         self.destination_check = destination_check
         self.max_body = max_body
         self.log = log
-        self.client = httpx.AsyncClient(
-            verify=ssl_context or make_ssl_context(), follow_redirects=False, trust_env=False,
-            timeout=httpx.Timeout(connect=connect_timeout, read=idle_timeout, write=idle_timeout, pool=connect_timeout),
-        )
+        self._ssl_context = ssl_context or make_ssl_context()
+        self._timeout = httpx.Timeout(connect=connect_timeout, read=idle_timeout, write=idle_timeout,
+                                      pool=connect_timeout)
+        self._clients: dict[str, httpx.AsyncClient] = {}
+
+    def _client_for(self, host: str) -> httpx.AsyncClient:
+        """Um cliente por nome de destino. A conexão é aberta no IP conferido, e o cliente guarda
+        conexões por endereço: com um cliente só, dois nomes no mesmo IP dividiriam a conexão TLS
+        validada para o primeiro, e o segredo de um iria ao servidor do outro."""
+        client = self._clients.get(host)
+        if client is None:
+            client = self._clients[host] = httpx.AsyncClient(
+                verify=self._ssl_context, follow_redirects=False, trust_env=False, timeout=self._timeout)
+        return client
 
     async def aclose(self) -> None:
-        await self.client.aclose()
+        for client in self._clients.values():
+            await client.aclose()
 
     # -- protocolo -----------------------------------------------------------------------------
 
@@ -244,12 +271,17 @@ class Gateway:
         if wait is not None:
             raise GatewayError(429, "limite de chamadas por minuto atingido", "rate_limited",
                                {"retry-after": str(max(1, int(wait + 0.999)))})
-        await self.destination_check(route.host, route.port, self.allow_private)
+        pinned_ip = await self.destination_check(route.host, route.port, self.allow_private)
 
         upstream_headers, body = self._prepare_request(route, headers, reader, entry)
-        request = self.client.build_request(method, url, headers=upstream_headers, content=body)
+        target, extensions = pin_target(url, route.host, pinned_ip)
+        if extensions:
+            upstream_headers = [*upstream_headers, ("host", route.netloc)]
+        client = self._client_for(route.host)
+        request = client.build_request(method, target, headers=upstream_headers, content=body,
+                                       extensions=extensions)
         try:
-            response = await self.client.send(request, stream=True)
+            response = await client.send(request, stream=True)
         except httpx.TimeoutException:
             raise GatewayError(504, "o destino não respondeu a tempo", "upstream_failure") from None
         except httpx.HTTPError:
