@@ -35,7 +35,7 @@ portal:
   systemImagePullSecrets: []
   # instalação nova: o banco nasce pelas migrações, aplicadas antes de cada subida
   migrateOnStart: true
-  # produção não semeia admin@appaiforge.local / admin123
+  # produção não semeia o admin de demonstração (admin@appaiforge.local)
   seedDemoAdmin: false
   # Vazio: os Pods de sistema ficam no namespace da release (aidb-prod), que é só deste portal.
   # Para separá-los (quotas, NetworkPolicies), use um namespace próprio, criado antes do

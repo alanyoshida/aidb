@@ -594,7 +594,8 @@ def _render_lifecycle(system, user) -> None:
         ui.label("A app está arquivada: fora do ar, com os arquivos guardados.").classes("text-sm")
         ui.button("Excluir definitivamente", icon="delete_forever", on_click=lambda: confirm.ask(
             f"Excluir {system.name}",
-            "A app, os arquivos, as versões e as conversas são apagados. Não há como desfazer.",
+            "A app, os arquivos, as versões e as conversas são apagados. O histórico de auditoria, as decisões "
+            "do gate e o custo ficam registrados. Não há como desfazer.",
             "Excluir definitivamente", delete,
         )).props("color=negative data-testid=delete-system")
         return

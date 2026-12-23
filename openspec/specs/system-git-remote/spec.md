@@ -386,3 +386,10 @@ Num sistema com token de API, o portal SHALL consultar o merge request aberto pe
 #### Scenario: GitLab fora do ar
 - **WHEN** a consulta ao GitLab falha
 - **THEN** o painel mantém o último estado e mostra a hora da última consulta
+
+### Requirement: API do GitLab não é chamada em destinos do próprio portal ou de metadados
+Antes de chamar a API do GitLab de um sistema, o portal MUST recusar um endereço que seja ou resolva para loopback, link-local, não especificado ou multicast, sem enviar o token de API. O corpo de uma resposta de erro MUST NOT ser mostrado na tela.
+
+#### Scenario: Endereço de metadados como API
+- **WHEN** a URL da API de um sistema aponta para `http://169.254.169.254`
+- **THEN** a operação falha como API inacessível e nenhuma requisição com o token é enviada

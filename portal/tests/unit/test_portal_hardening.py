@@ -32,13 +32,14 @@ def settings_env(monkeypatch):
     ({"API_GATEWAY_SERVICE_TOKEN": "troque-este-token"}, "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN"),
 ])
 def test_producao_recusa_segredo_de_exemplo(settings_env, env, citado):
-    settings_env(INSTALLATION_ROLE="production", **{"SECRET_KEY": "x" * 64, **env})
+    settings_env(INSTALLATION_ROLE="production", PUBLIC_BASE_URL="https://aidb.exemplo.com",
+                 **{"SECRET_KEY": "x" * 64, **env})
     with pytest.raises(installation.DefaultSecretInProduction, match=citado):
         installation.check_production_secrets()
 
 
 def test_producao_com_segredos_proprios_sobe(settings_env):
-    settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64,
+    settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64, PUBLIC_BASE_URL="https://aidb.exemplo.com",
                  DB_GATE_PROXY_SERVICE_TOKEN="b" * 64, API_GATEWAY_SERVICE_TOKEN="")
     installation.check_production_secrets()
 
@@ -49,20 +50,31 @@ def test_desenvolvimento_aceita_os_valores_de_exemplo(settings_env):
     installation.check_production_secrets()
 
 
-# --- produção sem TLS avisa no boot ---
+# --- produção sem TLS não sobe ---
 
-def test_producao_sem_https_avisa_no_boot(settings_env, caplog):
-    settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64, PUBLIC_BASE_URL="http://aidb.pilot.test")
+@pytest.mark.parametrize("url", ["http://aidb.pilot.test", "", "aidb.exemplo.com"])
+def test_producao_sem_https_nao_sobe(settings_env, url):
+    settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64, PUBLIC_BASE_URL=url)
+    with pytest.raises(installation.InsecureProductionUrl, match="https://"):
+        installation.check_production_secrets()
+
+
+def test_producao_sem_https_liberada_explicitamente_avisa(settings_env, caplog):
+    settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64, PUBLIC_BASE_URL="http://portal-prod:8080",
+                 ALLOW_INSECURE_PUBLIC_URL="true")
     with caplog.at_level("WARNING"):
         installation.check_production_secrets()
     assert "sem `Secure`" in caplog.text
 
 
-def test_producao_com_https_nao_avisa(settings_env, caplog):
+def test_producao_com_https_sobe(settings_env):
     settings_env(INSTALLATION_ROLE="production", SECRET_KEY="a" * 64, PUBLIC_BASE_URL="https://aidb.exemplo.com")
-    with caplog.at_level("WARNING"):
-        installation.check_production_secrets()
-    assert caplog.text == ""
+    installation.check_production_secrets()
+
+
+def test_desenvolvimento_sem_https_sobe(settings_env):
+    settings_env(INSTALLATION_ROLE="development", PUBLIC_BASE_URL="http://localhost:8080")
+    installation.check_production_secrets()
 
 
 # --- cabeçalhos de segurança e documentação da API ---
@@ -118,3 +130,45 @@ def test_hash_de_descarte_nunca_autentica(clean_db):
         auth.authenticate("nao-existe@t.local", "")
     with pytest.raises(auth.LoginRejected):
         auth.authenticate("", "qualquer")
+
+
+# --- admin de demonstração sem senha fixa (pentest A-09) ---
+
+def _demo_admin():
+    from sqlalchemy import select
+
+    from appaiforge.db import session_scope
+    from appaiforge.models import User
+    from appaiforge.services.directory import DEMO_ADMIN_EMAIL
+
+    with session_scope() as s:
+        user = s.execute(select(User).where(User.email == DEMO_ADMIN_EMAIL)).scalar_one()
+        return user.password_hash
+
+
+def test_admin_de_demonstracao_nasce_com_senha_aleatoria_no_log(clean_db, monkeypatch, caplog):
+    import re
+
+    from appaiforge.security import verify_password
+    from appaiforge.services.directory import seed_demo_admin
+
+    monkeypatch.setenv("APPAIFORGE_SEED_DEMO_ADMIN", "1")
+    monkeypatch.delenv("APPAIFORGE_DEMO_ADMIN_PASSWORD", raising=False)
+    with caplog.at_level("WARNING"):
+        seed_demo_admin()
+    stored = _demo_admin()
+    assert not verify_password("admin123", stored)
+    logged = re.search(r"senha (\S+)\.", caplog.text).group(1)
+    assert verify_password(logged, stored)
+
+
+def test_admin_de_demonstracao_usa_a_senha_informada_sem_logar(clean_db, monkeypatch, caplog):
+    from appaiforge.security import verify_password
+    from appaiforge.services.directory import seed_demo_admin
+
+    monkeypatch.setenv("APPAIFORGE_SEED_DEMO_ADMIN", "1")
+    monkeypatch.setenv("APPAIFORGE_DEMO_ADMIN_PASSWORD", "senha-do-compose")
+    with caplog.at_level("WARNING"):
+        seed_demo_admin()
+    assert verify_password("senha-do-compose", _demo_admin())
+    assert "senha-do-compose" not in caplog.text

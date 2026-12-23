@@ -98,7 +98,8 @@ DEMO_ADMIN_EMAIL = "admin@appaiforge.local"
 
 def seed_demo_admin() -> None:
     """Bootstrap de desenvolvimento: cria o admin padrão com APPAIFORGE_SEED_DEMO_ADMIN=1 quando
-    ainda não há usuário de verdade. Em produção, use `appaiforge create-admin`.
+    ainda não há usuário de verdade. A senha vem de APPAIFORGE_DEMO_ADMIN_PASSWORD; sem ela, é
+    aleatória e sai no log. Em produção, use `appaiforge create-admin`.
 
     O break-glass não conta: o boot o cria antes deste seed, e contá-lo impedia o admin de
     demonstração num banco novo."""
@@ -113,7 +114,19 @@ def seed_demo_admin() -> None:
     with session_scope() as s:
         real_users = s.execute(select(func.count(User.id)).where(User.break_glass.is_(False))).scalar_one()
         if real_users == 0:
-            s.add(User(email=DEMO_ADMIN_EMAIL, password_hash=hash_password("admin123"), type=UserType.admin))
+            # Sem senha fixa no produto (pentest A-09): a de APPAIFORGE_DEMO_ADMIN_PASSWORD, ou uma
+            # aleatória que aparece uma única vez, no log desta subida.
+            password = os.environ.get("APPAIFORGE_DEMO_ADMIN_PASSWORD", "").strip()
+            if not password:
+                import logging
+                import secrets
+
+                password = secrets.token_urlsafe(12)
+                logging.getLogger(__name__).warning(
+                    "admin de demonstração criado: %s, senha %s. Ela não aparece de novo: troque-a "
+                    "ou crie o seu admin.", DEMO_ADMIN_EMAIL, password,
+                )
+            s.add(User(email=DEMO_ADMIN_EMAIL, password_hash=hash_password(password), type=UserType.admin))
 
 
 def is_breakglass_email(email: str) -> bool:
