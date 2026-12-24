@@ -11,8 +11,8 @@
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
-| `BASE_IMAGE` | `appaiforge/base:1.20.0` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
-| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.20.0` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
+| `BASE_IMAGE` | `appaiforge/base:1.20.1` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
+| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.20.1` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
 | `K8S_NETWORK_POLICY_ENABLED` | `true` | driver Kubernetes: cria uma `NetworkPolicy` por sistema; `false` apaga as que existirem na reconciliação (no chart, `networkPolicy.enabled`). Ver [isolamento de rede](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster) |
 | `K8S_PORTAL_NAMESPACE` / `K8S_PORTAL_POD_LABELS` | — | Pods do portal liberados na política de cada sistema; rótulos como `chave=valor,chave=valor` (o chart preenche). Sem rótulos, nenhuma regra para o portal |
