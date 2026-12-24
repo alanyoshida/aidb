@@ -632,6 +632,20 @@ def test_painel_do_traefik_vem_desligado():
     assert "--api.dashboard=false" in out and "--api.dashboard=true" not in out
 
 
+def test_traefik_descarta_cabecalho_com_nome_alternativo():
+    """`X_AIDB_Identity` não pode chegar à app: um servidor WSGI o leria como `X-AIDB-Identity`."""
+    def strategies(*args: str) -> list[str]:
+        containers = _traefik_deployment(_docs(*args))[0]["spec"]["template"]["spec"]["containers"]
+        return [a for a in containers[0]["args"] if "headersstrategy" in a.lower()]
+
+    pilot = pathlib.Path(__file__).resolve().parents[3] / "deploy" / "pilot-k8s" / "traefik-values.yaml"
+    descarta = ["--global.aliasHeadersStrategy=delete"]
+    assert strategies() == descarta
+    assert strategies("-f", str(pilot)) == descarta
+    assert strategies("-f", PROD_VALUES) == descarta
+    assert strategies("--set", "traefik.global.aliasHeadersStrategy=keep") == ["--global.aliasHeadersStrategy=keep"]
+
+
 def test_piloto_nao_abre_o_entrypoint_de_metricas_do_traefik():
     pilot = pathlib.Path(__file__).resolve().parents[3] / "deploy" / "pilot-k8s" / "traefik-values.yaml"
     out = _render("-f", str(pilot)).stdout

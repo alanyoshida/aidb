@@ -90,6 +90,11 @@ drivers):
   sistema (`APP_IDENTITY_SECRET`), audiência `aidb-app:<slug>`, com `sub`, `email`, `user_type` e
   `groups`. Um header enviado pelo cliente é sempre sobrescrito.
 
+No Kubernetes, o Traefik do chart também descarta todo header de requisição com `_` ou `.` no nome (ex.:
+`My_Token`): um servidor WSGI ou PHP leria `X_AIDB_Identity` como `X-AIDB-Identity`. Use `-` nos nomes
+dos headers da app. Para repassá-los, use `traefik.global.aliasHeadersStrategy=keep`. Num Traefik fora do
+chart, configure a mesma opção nele.
+
 A app valida o header em toda requisição (helper `appaiforge/app_template/identity.py`, copiado pelas
 guidelines) e não guarda sessão própria — logout ou perda de acesso no portal valem na requisição
 seguinte. O token do IdP nunca chega à app.

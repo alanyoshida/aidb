@@ -197,6 +197,11 @@ traefik:
   ingressRoute:
     dashboard:
       enabled: false
+  # A borda descarta cabeçalho de requisição com `_`, `.` ou outro caractere que não seja letra,
+  # número ou `-` no nome (ex.: `My_Token`). Servidores WSGI e PHP leriam `X_AIDB_Identity` como
+  # `X-AIDB-Identity`, que só o portal preenche. `keep` volta a repassar esses cabeçalhos.
+  global:
+    aliasHeadersStrategy: delete
   providers:
     kubernetesIngress:
       enabled: false
