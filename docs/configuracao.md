@@ -11,8 +11,8 @@
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
-| `BASE_IMAGE` | `appaiforge/base:1.20.1` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
-| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.20.1` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
+| `BASE_IMAGE` | `appaiforge/base:1.20.2` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
+| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.20.2` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
 | `K8S_NETWORK_POLICY_ENABLED` | `true` | driver Kubernetes: cria uma `NetworkPolicy` por sistema; `false` apaga as que existirem na reconciliação (no chart, `networkPolicy.enabled`). Ver [isolamento de rede](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster) |
 | `K8S_PORTAL_NAMESPACE` / `K8S_PORTAL_POD_LABELS` | — | Pods do portal liberados na política de cada sistema; rótulos como `chave=valor,chave=valor` (o chart preenche). Sem rótulos, nenhuma regra para o portal |
@@ -24,7 +24,7 @@
 | `MAX_SYSTEMS` | 10 | teto de sistemas simultâneos |
 | `INSTALLATION_ROLE` | `development` | papel do portal: `development` aceita sistemas com agente e só implantação; `production` só aceita sistemas só implantação — nenhum agente é criado nem provisionado (ver [Sistema só implantação](guia-de-uso.md#sistema-só-implantação)) |
 | `ALLOW_SHARED_DOCKER_HOST` | `false` | **só para testes**: deixa um portal de produção com driver Docker subir num host que tem containers de outra instalação, só registrando aviso. Sem ela, o portal de produção recusa subir e lista esses containers: produção precisa de host Docker próprio |
-| `ALLOW_INSECURE_PUBLIC_URL` | `false` | **só para testes**: deixa um portal de produção subir com `PUBLIC_BASE_URL` em http. Sem isso ele recusa, porque o cookie de sessão sairia sem `Secure` |
+| `ALLOW_INSECURE_PUBLIC_URL` | `false` | **só para testes**: deixa um portal de produção subir com `PUBLIC_BASE_URL` em http. Sem isso ele recusa, porque o cookie de sessão sairia sem `Secure`. No chart, `auth.allowInsecurePublicUrl` |
 | `DEPLOY_HEALTH_TIMEOUT` | 90 | prazo, em segundos, para a app de uma versão recém-implantada responder em três checagens seguidas; senão volta à anterior |
 | `DEPLOY_HEALTH_INTERVAL` | 2 | intervalo, em segundos, entre essas checagens |
 | `DEPLOY_POLL_INTERVAL` | 60 | intervalo, em segundos, da consulta periódica de tags novas dos sistemas só implantação em modo automático |

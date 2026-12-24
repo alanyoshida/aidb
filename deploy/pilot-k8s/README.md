@@ -26,8 +26,8 @@ kubectl config use-context <seu-contexto>
 docker network connect --alias aidb-prod.pilot.test appaiforge-e2e-gitlab-net aidb-prod-control-plane
 
 # 3. Imagens: a base com um nome de registro, para exercitar portal.baseImage
-docker build -t appaiforge/base:1.20.1 -f base-image/Dockerfile base-image
-docker tag appaiforge/base:1.20.1 registro.pilot.test/appaiforge/base:1.4.2
+docker build -t appaiforge/base:1.20.2 -f base-image/Dockerfile base-image
+docker tag appaiforge/base:1.20.2 registro.pilot.test/appaiforge/base:1.4.2
 docker build -t appaiforge/portal:pilot -f deploy/portal.Dockerfile .
 kind load docker-image registro.pilot.test/appaiforge/base:1.4.2 appaiforge/portal:pilot --name aidb-prod
 ```
@@ -45,6 +45,7 @@ kind load docker-image registro.pilot.test/appaiforge/base:1.4.2 appaiforge/port
    `deploy/pilot-k8s/values-pilot.yaml`, também ignorado, e troque:
    - o host por `aidb-prod.pilot.test`;
    - `auth.publicBaseUrl` por `http://aidb-prod.pilot.test:28080`;
+   - `auth.allowInsecurePublicUrl` por `true` (o piloto não tem TLS; só para testes);
    - `portal.webhookBaseUrl` por `http://aidb-prod.pilot.test`;
    - o e-mail por `admin@pilot.test`.
 
