@@ -2,6 +2,7 @@
 Renderiza com `helm template`; pula se o helm não estiver instalado, salvo na CI (`CI` definido),
 onde a falta do helm é falha (change add-ci-workflow, D4)."""
 
+import re
 import os
 import pathlib
 import shutil
@@ -81,6 +82,17 @@ def test_producao_sem_secret_externo_e_recusada():
 def test_producao_sem_https_e_recusada():
     result = _render("-f", PROD_VALUES, "--set", "auth.publicBaseUrl=http://aidb-prod.pilot.test:28080")
     assert result.returncode != 0 and "https://" in result.stderr
+
+
+def test_producao_em_http_so_com_a_excecao_explicita():
+    http = ("-f", PROD_VALUES, "--set", "auth.publicBaseUrl=http://aidb-prod.pilot.test:28080")
+    result = _render(*http, "--set", "auth.allowInsecurePublicUrl=true")
+    assert result.returncode == 0, result.stderr
+    assert re.search(r'name: APPAIFORGE_ALLOW_INSECURE_PUBLIC_URL\s+value: "true"', result.stdout)
+    # as outras travas de produção continuam valendo
+    for extra in ("portal.seedDemoAdmin=true", "secrets.existingSecret=", "networkPolicy.enabled=false"):
+        assert _render(*http, "--set", "auth.allowInsecurePublicUrl=true", "--set", extra).returncode != 0, extra
+    assert "ALLOW_INSECURE_PUBLIC_URL" not in _render("-f", PROD_VALUES).stdout
 
 
 def test_papel_invalido_e_recusado():

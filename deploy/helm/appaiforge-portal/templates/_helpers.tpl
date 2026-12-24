@@ -105,8 +105,8 @@ semeia o admin de demonstração e lê os segredos de um Secret criado fora do H
 {{- if .Values.portal.seedDemoAdmin -}}
 {{- fail "portal.installationRole=production não pode semear o admin de demonstração: defina portal.seedDemoAdmin=false e use auth.breakglass ou OIDC para o primeiro admin" -}}
 {{- end -}}
-{{- if not (hasPrefix "https://" (lower .Values.auth.publicBaseUrl)) -}}
-{{- fail "portal.installationRole=production exige auth.publicBaseUrl em https://: sem TLS o cookie de sessão sai sem Secure e o portal recusa subir. Ambiente sem TLS usa portal.installationRole=development" -}}
+{{- if not (or .Values.auth.allowInsecurePublicUrl (hasPrefix "https://" (lower .Values.auth.publicBaseUrl))) -}}
+{{- fail "portal.installationRole=production exige auth.publicBaseUrl em https://: sem TLS o cookie de sessão sai sem Secure e o portal recusa subir. Ambiente sem TLS usa portal.installationRole=development ou, só para testes, auth.allowInsecurePublicUrl=true" -}}
 {{- end -}}
 {{- if not .Values.secrets.existingSecret -}}
 {{- fail "portal.installationRole=production exige secrets.existingSecret: crie o Secret fora do Helm (chaves secretKey, dbGateProxyServiceToken, postgresPassword) em vez de usar os valores de dev" -}}

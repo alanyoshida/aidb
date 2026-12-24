@@ -11,7 +11,7 @@ fullnameOverride: "appaiforge-portal"
 
 image:
   repository: appaiforge/portal
-  tag: "1.20.1"
+  tag: "1.20.2"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -78,6 +78,9 @@ auth:
   mode: local
   # URL pública do portal, como o navegador a vê (base do redirect_uri do OIDC).
   publicBaseUrl: ""
+  # SÓ PARA TESTES: deixa um portal de produção subir com publicBaseUrl em http. O cookie de sessão
+  # sai sem `Secure`: quem estiver na rede entre o navegador e o portal pode capturá-lo.
+  allowInsecurePublicUrl: false
   oidc:
     issuer: ""
     clientId: ""
@@ -130,12 +133,12 @@ portal:
   # (vazio = auth.publicBaseUrl).
   webhookBaseUrl: ""
 
-  # Imagem dos Pods de sistema (vazio = padrão do portal, appaiforge/base:1.20.1). Num cluster
+  # Imagem dos Pods de sistema (vazio = padrão do portal, appaiforge/base:1.20.2). Num cluster
   # real, a do seu registro, ex.: registro.exemplo.com/appaiforge/base:1.4.2. Com registro
   # privado, liste o Secret de pull em systemImagePullSecrets.
   baseImage: ""
 
-  # Imagem dos sistemas com o perfil de agente claude-code (vazio = appaiforge/claude-code:1.20.1).
+  # Imagem dos sistemas com o perfil de agente claude-code (vazio = appaiforge/claude-code:1.20.2).
   claudeCodeImage: ""
 
   # Secrets de pull dos Pods de sistema (registro privado). Precisam existir no namespace dos
