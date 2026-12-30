@@ -62,27 +62,27 @@ flowchart TB
     agent -- "MCP (único caminho)" --> dbgate
     app --> dbgate
     dbgate -- "SQL aprovada" --> db
-    agent -- "com broker" --> broker
-    agent -. "sem broker" .-> egress
+    agent --> egress
+    egress -. "com broker" .-> broker
     broker --> llm
-    egress --> llm
+    egress -- "sem broker" --> llm
 ```
 
 - **Portal**: único lugar com credenciais e chaves, cifradas no Postgres dele. Cria, reconcilia e
   arquiva os sistemas pelo driver (Docker ou Kubernetes). O Traefik consulta o portal
   (`forwardAuth`) antes de entregar cada requisição a uma app.
 - **Container do sistema**: o supervisor (PID 1) confina o agente com seccomp e Landlock, de
-  filesystem e de rede; a app gerada roda sem esse confinamento, mas também só fala com o banco
-  pelo gate. O container não vê a senha do banco, e com o broker ligado também não vê a chave do
+  filesystem e de rede; a app gerada roda sem esse confinamento (só não alcança as portas do agente),
+  mas também só fala com o banco pelo gate. O container não vê a senha do banco, e com o broker ligado também não vê a chave do
   LLM.
-- **Gate de SQL**: com PostgreSQL e MySQL, toda SQL do agente e da app passa pelo sidecar, que
-  recusa operações destrutivas antes de chegarem ao banco e manda cada decisão para a auditoria do
+- **Gate de SQL**: toda SQL do agente e da app passa pelo sidecar (proxy no PostgreSQL e no MySQL,
+  gateway da API REST no BigQuery), que recusa operações destrutivas antes de chegarem ao banco e manda cada decisão para a auditoria do
   portal.
 - **Saída**: a internet do agente passa só pelo proxy de saída, com allow-list. Com o broker
-  ligado, a inferência vai direto ao broker, numa porta liberada pelo Landlock.
+  ligado, a inferência também passa pelo proxy, que a encaminha ao broker.
 - Decisões de arquitetura: [`docs/adr/`](docs/adr/README.md) (38 ADRs, formato MADR).
 - Observabilidade (traços, métricas e logs): diagrama em [Observabilidade](#observabilidade).
-- Especificações formais: `openspec/specs/` (41 capacidades); histórico de mudanças em `openspec/changes/archive/`.
+- Especificações formais: `openspec/specs/` (42 capacidades); histórico de mudanças em `openspec/changes/archive/`.
 
 ## Dependências
 
@@ -141,8 +141,8 @@ imagens da mesma versão no GHCR. Instale e atualize com
 
 Cada sistema roda isolado, com várias camadas independentes — uma falha numa não derruba as outras:
 
-- **Confinamento do agente** (3 modos de execução; `sandboxed` por padrão quando o host suporta
-  Landlock, senão cai para `reduced` com aviso): seccomp nega um denylist de syscalls perigosas e
+- **Confinamento do agente** (3 modos de execução; `sandboxed` por padrão. Num host sem
+  Landlock a criação é recusada, a menos que `APPAIFORGE_REQUIRE_SANDBOX=false` aceite o modo `reduced`): seccomp nega um denylist de syscalls perigosas e
   Landlock nega acesso a filesystem/rede fora do declarado no perfil do agente — aplicados pelo
   próprio supervisor (PID 1), irrevogáveis, sem depender de ninguém clicar "Aprovar"
   ([ADR 0018](docs/adr/0018-perfil-de-runtime-do-agente-e-identidade-reduzida.md),

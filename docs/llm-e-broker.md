@@ -26,7 +26,7 @@ curl -s https://api.z.ai/api/coding/paas/v4/chat/completions \
 
 ## Broker de inferência (opcional — etapa 3 do confinamento)
 
-Por padrão, a chave do provedor entra no container do sistema via env var. Com o **broker de inferência** ligado ([ADR 0020](adr/0020-broker-de-inferencia-com-litellm.md)), o container passa a carregar apenas um **token opaco** — o broker valida o token, resolve a execução ativa e injeta a credencial só no caminho de saída, com o [LiteLLM](https://docs.litellm.ai/) como backend de credencial e tradução de dialeto.
+Por padrão, a chave do provedor entra no container do sistema via env var, visível ao agente e não à app gerada. Com o **broker de inferência** ligado ([ADR 0020](adr/0020-broker-de-inferencia-com-litellm.md)), o container passa a carregar apenas um **token opaco** — o broker valida o token, resolve a execução ativa e injeta a credencial só no caminho de saída, com o [LiteLLM](https://docs.litellm.ai/) como backend de credencial e tradução de dialeto.
 
 Para ligar, defina em `deploy/.env`:
 
@@ -55,4 +55,4 @@ Como funciona:
 - **Uso/custo**: o LiteLLM envia tokens e custo por execução para o portal (callback idempotente); a contagem caseira por provedor fica desligada.
 - **Rollback**: desligar a flag e recriar os sistemas volta a injetar a chave do catálogo.
 
-> A revogação por sistema e a rota do broker são **configuradas, não impostas** — fechar o perímetro de rede é a etapa 5 do [roadmap](roadmap-confinamento-do-agente.md).
+> No modo `sandboxed`, a rota é **imposta**: o agente só sai pelo proxy HTTP(S), que com o broker ligado libera o broker e nunca o provedor ([Segurança](seguranca.md#confinamento-do-agente)). Uma ferramenta que ignore `HTTP_PROXY` não chega ao broker. Em `reduced` e `legacy`, a rota é só configurada.

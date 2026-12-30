@@ -2,6 +2,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { Image } from 'astro:assets';
 import { Code } from '@astrojs/starlight/components';
+import Architecture from '../components/Architecture.astro';
 import GateDemo from '../components/GateDemo.astro';
 import { version } from '../generated/version.json';
 
@@ -17,48 +18,66 @@ import temaPastel from '../assets/screens/tema-pastel.png';
 
 const base = import.meta.env.BASE_URL;
 
+// Do que o portal conecta ao que ele registra. Nomes conferidos em portal/appaiforge/services/catalog.py.
+const features = [
+	{ name: 'Bancos de dados', items: 'PostgreSQL, MySQL e BigQuery', text: 'Cadastre cada banco uma vez e escolha o que cada app pode fazer nele: só ler, ler e gravar ou também criar tabelas.' },
+	{ name: 'Modelos de IA', items: 'OpenAI, Anthropic, OpenRouter, GLM e outros', text: 'Conecte o seu modelo com uma API key. Também funciona com qualquer provedor compatível com a API da OpenAI, e cada app pode usar um modelo diferente.' },
+	{ name: 'Auditoria completa', items: 'Cada comando analisado, cada ação de gestão', text: 'Veja quem fez o quê, quando, e quais comandos foram recusados, com busca no próprio portal.' },
+	{ name: 'Monitoramento', items: 'Elastic APM e Grafana', text: 'Acompanhe o portal e cada app nas ferramentas que o seu time já conhece. Os dados saem no padrão OpenTelemetry.' },
+	{ name: 'Login da empresa', items: 'E-mail e senha ou SSO', text: 'Use o login único por OIDC e os grupos da empresa para definir quem abre cada app.' },
+	{ name: 'Código e entrega', items: 'GitLab', text: 'Guarde o código no seu GitLab, revise cada mudança e leve para produção só o que foi aprovado.' },
+];
+
+// O portal envia, abre o merge request e implanta; pipelines e tag são do GitLab (docs/gitlab.md).
+const delivery = [
+	{ name: 'Envio', who: 'Portal', text: 'Cada versão criada na conversa vai para uma branch de trabalho no seu repositório.' },
+	{ name: 'Revisão', who: 'Portal e seu time', text: 'Quem criou a app clica em “Enviar para aprovação”. O portal abre o merge request e mostra o andamento.' },
+	{ name: 'Pipeline', who: 'GitLab', text: 'Rodam os testes e as verificações de segurança que o seu time configurou. Aprovada, a mudança vira uma tag de versão.' },
+	{ name: 'Produção', who: 'Portal de produção', text: 'A versão entra no ar com um clique ou automaticamente. Se a app nova não responder, volta a anterior.' },
+];
+
 const layers = [
 	{
-		name: 'Kernel',
-		what: 'seccomp e Landlock aplicados pelo supervisor antes de o agente começar. Ele só lê e escreve no próprio workspace e só abre conexões nas portas liberadas para o sistema.',
+		name: 'Agente isolado',
+		what: 'O sistema operacional prende o agente na pasta de trabalho da app: ele não lê os arquivos de outros sistemas nem se conecta aonde não foi liberado.',
 		href: 'seguranca/#confinamento-do-agente',
 	},
 	{
-		name: 'Gate de SQL',
-		what: 'Um sidecar no caminho dos dados classifica cada comando do agente e da app. DROP, TRUNCATE e DELETE ou UPDATE sem escopo por chave são recusados na hora.',
+		name: 'Filtro de SQL',
+		what: 'Todo comando do agente e da app é analisado antes de chegar ao banco. Por padrão, apagar tabelas ou alterar dados em massa é recusado na hora.',
 		href: 'seguranca/#gate-de-sql',
 	},
 	{
-		name: 'Segredos',
-		what: 'A senha do banco fica só no sidecar; o container recebe um endereço local sem credencial. Com o broker, nem a chave do LLM chega ao container.',
+		name: 'Senhas e chaves',
+		what: 'O agente e a app usam o banco sem receber a senha dele. Com o broker de inferência, que é opcional, a chave do provedor de IA também fica fora do alcance deles.',
 		href: 'seguranca/#segredos',
 	},
 	{
-		name: 'Rede de saída',
-		what: 'Toda saída HTTP(S) do agente passa por um proxy com allow-list por sistema: o provedor de LLM e os registros de pacote, e nada mais.',
+		name: 'Acesso à internet',
+		what: 'O agente só acessa os endereços liberados para o sistema. Por padrão, são o provedor de IA e os repositórios de pacotes de programação.',
 		href: 'seguranca/#rede-de-saída',
 	},
 	{
-		name: 'Identidade',
-		what: 'Login local ou SSO por OIDC. O portal verifica cada acesso às apps, e a app recebe a identidade num token assinado só para ela.',
+		name: 'Login e permissões',
+		what: 'Entre com e-mail e senha ou com o login único da empresa (SSO). O portal confere, a cada acesso, se a pessoa pode abrir aquela app.',
 		href: 'identidade/login-e-sso/',
 	},
 ];
 
 const gallery = [
-	{ id: 'versoes', label: 'Versões', img: checkpoints, alt: 'Tela da app Loja Exemplo: a conversa com o agente e, ao lado, o painel com bancos de dados, publicação e a lista de versões, cada uma com o botão Restaurar.', text: 'Cada pedido vira uma versão. Voltar a app é um clique, sem apagar as outras.' },
+	{ id: 'versoes', label: 'Versões', img: checkpoints, alt: 'Tela da app Loja Exemplo: a conversa com o agente e, ao lado, o painel com bancos de dados, publicação e a lista de versões, cada uma com o botão Restaurar.', text: 'Cada pedido vira uma versão. Voltar a uma versão anterior leva um clique e não apaga as outras.' },
 	{ id: 'codigo', label: 'Código', img: editor, alt: 'Seção Código dos ajustes técnicos: árvore de arquivos da app gerada e o código do arquivo selecionado, somente leitura.', text: 'O admin vê o código que o agente escreveu, sem sair do portal.' },
-	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Seção Auditoria dos ajustes técnicos: decisões do gate de SQL e ações de gestão em formato de log, com data, classificação, comando, origem e busca.', text: 'Toda decisão do gate e toda ação de gestão ficam registradas, sem segredos.' },
-	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na seção Código.', text: 'Claro, escuro ou pastel, com quatro cores de destaque, todas com contraste AA. Cada usuário escolhe o seu.' },
-	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na tela da app.', text: 'O modo pastel, aqui com o destaque violeta.' },
+	{ id: 'auditoria', label: 'Auditoria', img: auditoria, alt: 'Seção Auditoria dos ajustes técnicos: decisões do gate de SQL e ações de gestão em formato de log, com data, classificação, comando, origem e busca.', text: 'Tudo fica registrado: os comandos analisados pelo filtro de SQL e as ações de gestão. Senhas e chaves nunca aparecem no registro.' },
+	{ id: 'tema', label: 'Tema escuro', img: temaEscuro, alt: 'O portal no tema escuro, com a cor de destaque teal, na seção Código.', text: 'Claro, escuro ou pastel, com quatro cores de destaque e boa leitura em todas. Cada pessoa escolhe o seu.' },
+	{ id: 'pastel', label: 'Tema pastel', img: temaPastel, alt: 'O portal no tema pastel, com a cor de destaque violeta, na tela da app.', text: 'O tema pastel, aqui com a cor de destaque violeta.' },
 ];
 ---
 
 <StarlightPage
 	frontmatter={{
-		title: 'Apps de gestão com IA sobre o seu banco',
+		title: 'Crie apps conectadas ao seu banco de dados com IA',
 		description:
-			'Apps administrativas geradas por um agente de IA sobre o seu banco de dados, com o agente confinado pelo kernel e cada SQL classificada antes de chegar ao banco.',
+			'Peça em português e um agente de IA cria a app conectada ao seu banco de dados. Ele trabalha isolado, não vê a senha do banco e tem cada comando analisado antes de chegar aos dados.',
 		template: 'splash',
 		hero: { title: 'AIDB' },
 		editUrl: false,
@@ -67,11 +86,11 @@ const gallery = [
 	<div class="landing not-content">
 		<section class="flow" aria-labelledby="flow-title">
 			<div class="intro">
-				<h2 id="flow-title">Do pedido à app no ar, sem abrir um projeto de frontend</h2>
+				<h2 id="flow-title">Do pedido ao agente de IA até a aplicação no ar</h2>
 				<p>
-					Um DB Manager autoriza o banco, o editor o liga à app e descreve o que precisa. O agente
-					consulta o schema real, escreve a app em Python e ela fica disponível em
-					<code>/apps/&lt;slug&gt;</code>, para quem tem acesso ao sistema.
+					O fluxo completo de desenvolvimento da sua app, em um só lugar. Você escolhe um banco já
+					autorizado e descreve o que precisa. O agente consulta as tabelas, escreve a app e a coloca no
+					ar, disponível só para quem tem acesso.
 				</p>
 			</div>
 			<div class="pair">
@@ -79,10 +98,10 @@ const gallery = [
 					<Image src={appPainel} alt="App gerada pelo agente: painel da loja com vendas do mês, pedidos por status e os clientes que mais compraram." widths={[800, 1200, 1600]} sizes="(min-width: 72rem) 52rem, 100vw" />
 				</figure>
 				<div class="note">
-					<h3>A app é o entregável</h3>
+					<h3>Você recebe uma app pronta para usar</h3>
 					<p>
-						O pedido foi um parágrafo: painel de vendas, clientes e pedidos. O resultado é uma app
-						NiceGUI completa sobre as tabelas da loja, servida pelo portal com o login de quem abre.
+						O pedido desta loja cabia em um parágrafo: um painel de vendas, os clientes e os pedidos. O
+						resultado é uma app completa, com os dados da loja, que cada pessoa abre com o próprio login.
 					</p>
 					<figure class="shot small">
 						<Image src={appPedidos} alt="Tela de pedidos da app gerada, com filtro por status e os itens de cada pedido." widths={[600, 900]} sizes="22rem" />
@@ -91,69 +110,27 @@ const gallery = [
 			</div>
 		</section>
 
-		<section class="gate-section" aria-labelledby="gate-title">
+		<section class="features" aria-labelledby="features-title">
 			<div class="intro">
-				<h2 id="gate-title">Um <code>DROP</code> nunca chega ao banco</h2>
-				<p>
-					O gate entende o protocolo do PostgreSQL e do MySQL e classifica cada comando antes de
-					repassá-lo. Não há pedido de aprovação para alguém clicar por hábito: o comando destrutivo é
-					recusado na hora e fica na auditoria.
-				</p>
-				<p class="caveat">
-					O gate julga um comando por vez. Apagar linha a linha, cada uma pela chave, passa por ele; para
-					dados que não podem sumir, use um usuário de banco sem permissão de escrita.
-				</p>
-				<a class="more" href={`${base}seguranca/#limites-conhecidos`}>O que o gate não cobre</a>
+				<h2 id="features-title">Conecte o que a sua empresa já usa</h2>
+				<p>Seu banco, seu modelo de IA, seu login, seu GitLab e suas ferramentas de monitoramento.</p>
 			</div>
-			<GateDemo />
-		</section>
-
-		<section class="layers" aria-labelledby="layers-title">
-			<div class="intro">
-				<h2 id="layers-title">Camadas que não dependem do agente se comportar</h2>
-				<p>
-					Cada barreira é aplicada fora do agente: pelo kernel, por um processo no caminho dos dados
-					ou pelo portal. Uma falha numa não abre as outras.
-				</p>
-			</div>
-			<ol class="stack">
+			<dl>
 				{
-					layers.map((l) => (
-						<li>
-							<a href={`${base}${l.href}`}>
-								<span class="name">{l.name}</span>
-								<span class="what">{l.what}</span>
-							</a>
-						</li>
+					features.map((f) => (
+						<div>
+							<dt>{f.name}</dt>
+							<dd class="with">{f.items}</dd>
+							<dd>{f.text}</dd>
+						</div>
 					))
 				}
-			</ol>
-		</section>
-
-		<section class="roles" aria-labelledby="roles-title">
-			<div class="intro">
-				<h2 id="roles-title">Quem gere a credencial não precisa ser quem cria o sistema</h2>
-				<p>
-					O DB Manager cadastra cada banco uma vez e decide para quais sistemas ele vale, com que alias
-					e em que modo de acesso. O dono do sistema só liga e desliga o que foi autorizado, sem ver host,
-					usuário nem senha.
-				</p>
-			</div>
-			<div class="duo">
-				<figure class="shot">
-					<Image src={catalogo} alt="Página Catálogo, do grupo Banco de dados: a conexão Loja (vendas) no catálogo, autorizada para o sistema Loja Exemplo com o alias loja e o modo Leitura e escrita." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
-					<figcaption>Catálogo de bancos, visto pelo DB Manager</figcaption>
-				</figure>
-				<figure class="shot">
-					<Image src={conexoes} alt="Tela da app Loja Exemplo: a conversa com o agente e o painel com o banco Loja (vendas) ligado, em Leitura e escrita, e a publicação." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
-					<figcaption>A mesma conexão na tela da app, vista pelo dono</figcaption>
-				</figure>
-			</div>
+			</dl>
 		</section>
 
 		<section class="gallery" aria-labelledby="gallery-title">
 			<div class="intro">
-				<h2 id="gallery-title">O portal por dentro</h2>
+				<h2 id="gallery-title">Conheça o portal por dentro</h2>
 			</div>
 			<div class="tabs" data-tabs>
 				<div class="tablist" role="tablist" aria-label="Telas do portal">
@@ -178,13 +155,101 @@ const gallery = [
 			</div>
 		</section>
 
+		<section class="roles" aria-labelledby="roles-title">
+			<div class="intro">
+				<h2 id="roles-title">A senha do banco fica só com quem cuida dele</h2>
+				<p>
+					O responsável pelos bancos (DB Manager) cadastra cada um uma única vez e decide quais apps podem
+					usá-lo e o que cada uma pode fazer. Quem cria a app só liga ou desliga os bancos autorizados, sem
+					ver endereço, usuário nem senha.
+				</p>
+			</div>
+			<div class="duo">
+				<figure class="shot">
+					<Image src={catalogo} alt="Página Catálogo, do grupo Banco de dados: a conexão Loja (vendas) no catálogo, autorizada para o sistema Loja Exemplo com o alias loja e o modo Leitura e escrita." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
+					<figcaption>O catálogo de bancos, visto pelo responsável</figcaption>
+				</figure>
+				<figure class="shot">
+					<Image src={conexoes} alt="Tela da app Loja Exemplo: a conversa com o agente e o painel com o banco Loja (vendas) ligado, em Leitura e escrita, e a publicação." widths={[700, 1100]} sizes="(min-width: 72rem) 36rem, 100vw" />
+					<figcaption>O mesmo banco na tela da app, visto por quem a criou</figcaption>
+				</figure>
+			</div>
+		</section>
+
+		<section class="delivery" aria-labelledby="delivery-title">
+			<div class="intro">
+				<h2 id="delivery-title">Da conversa à produção, com o seu GitLab</h2>
+				<p>
+					Ligue a app a um projeto do GitLab e ela passa pelo mesmo caminho do resto do seu código:
+					revisão, pipeline e só então produção.
+				</p>
+			</div>
+			<ol>
+				{
+					delivery.map((d) => (
+						<li>
+							<h3>{d.name}</h3>
+							<span class="who">{d.who}</span>
+							<p>{d.text}</p>
+						</li>
+					))
+				}
+			</ol>
+			<div class="intro after">
+				<p class="caveat">
+					Os pipelines são os do seu GitLab, configurados pelo seu time. Mantidos em um projeto separado,
+					como o guia recomenda, eles ficam fora do alcance do agente.
+				</p>
+				<a class="more" href={`${base}referencia/gitlab/`}>Como preparar o projeto no GitLab</a>
+			</div>
+		</section>
+
+		<section class="gate-section" aria-labelledby="gate-title">
+			<div class="intro">
+				<h2 id="gate-title">Comandos perigosos são barrados antes de chegar ao banco</h2>
+				<p>
+					Um filtro analisa cada comando enviado ao banco, venha do agente ou da app. Por padrão, o que
+					apaga tabelas ou altera dados em massa é recusado na hora, sem depender de alguém para aprovar, e
+					fica registrado na auditoria.
+				</p>
+				<p class="caveat">
+					O filtro analisa um comando por vez, então apagar registros um a um ainda é possível. Para dados
+					que não podem sumir, conecte o banco com um usuário sem permissão de escrita.
+				</p>
+				<a class="more" href={`${base}seguranca/#limites-conhecidos`}>O que o filtro não cobre</a>
+			</div>
+			<GateDemo />
+		</section>
+
+		<section class="layers" aria-labelledby="layers-title">
+			<div class="intro">
+				<h2 id="layers-title">Proteção que não depende do bom comportamento do agente</h2>
+				<p>
+					Cada barreira funciona fora do agente, que não consegue desligá-la. São camadas independentes:
+					se uma falhar, as outras continuam valendo.
+				</p>
+			</div>
+			<ol class="stack">
+				{
+					layers.map((l) => (
+						<li>
+							<a href={`${base}${l.href}`}>
+								<span class="name">{l.name}</span>
+								<span class="what">{l.what}</span>
+							</a>
+						</li>
+					))
+				}
+			</ol>
+		</section>
+
 		<section class="install" aria-labelledby="install-title">
 			<div class="intro">
-				<h2 id="install-title">Suba o portal no seu servidor</h2>
+				<h2 id="install-title">Instale no seu servidor</h2>
 				<p>
-					Docker Compose para começar; Helm para rodar num cluster Kubernetes. Versão atual:{' '}
-					<strong>{version}</strong>. Estes comandos sobem o portal em modo de demonstração, com o
-					admin de teste e o agente em modo fake.
+					Comece com Docker Compose ou instale num cluster Kubernetes com Helm. Versão atual:{' '}
+					<strong>{version}</strong>. Estes comandos abrem uma demonstração, com um administrador de teste e um
+					agente simulado, que não precisa de chave de IA.
 				</p>
 				<ul class="links">
 					<li><a href={`${base}comecar/instalacao/`}>Guia de instalação</a></li>
@@ -206,9 +271,22 @@ docker build -t appaiforge/base:${version} -f ../base-image/Dockerfile ../base-i
 			</div>
 		</section>
 
+		<section class="architecture" aria-labelledby="arch-title">
+			<div class="intro">
+				<h2 id="arch-title">A arquitetura completa</h2>
+				<p>
+					Cada sistema roda no próprio container, em Docker ou Kubernetes. O filtro de SQL e o proxy de
+					saída são processos separados (sidecars): o Landlock, no kernel do Linux, só deixa o agente se
+					conectar a eles.
+				</p>
+				<a class="more" href={`${base}comecar/arquitetura/`}>Ver a arquitetura em detalhe</a>
+			</div>
+			<Architecture />
+		</section>
+
 		<section class="close" aria-labelledby="close-title">
-			<h2 id="close-title">Leia como funciona antes de instalar</h2>
-			<p>A documentação cobre arquitetura, segurança, SSO, configuração e cada decisão de projeto.</p>
+			<h2 id="close-title">Quer entender melhor antes de instalar?</h2>
+			<p>A documentação explica a arquitetura, a segurança, o login, a configuração e as decisões do projeto.</p>
 			<div class="actions">
 				<a class="btn primary" href={`${base}comecar/visao-geral/`}>Começar pela visão geral</a>
 				<a class="btn ghost" href="https://github.com/alanyoshida/aidb">Código no GitHub</a>
@@ -346,6 +424,71 @@ docker build -t appaiforge/base:${version} -f ../base-image/Dockerfile ../base-i
 	}
 	.note .small {
 		margin-top: 1.5rem;
+	}
+
+	/* Features: lista em duas colunas, separada por linhas. */
+	.features dl {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: clamp(2rem, 5vw, 4.5rem);
+		margin: 0;
+	}
+	.features dl > div {
+		padding-block: 1.5rem;
+		border-top: 1px solid var(--aidb-line);
+	}
+	.features dt {
+		font-size: var(--sl-text-xl);
+		font-weight: 620;
+		letter-spacing: -0.015em;
+		color: var(--sl-color-white);
+	}
+	.features dd {
+		margin: 0.5rem 0 0;
+		color: var(--sl-color-gray-2);
+		line-height: 1.6;
+	}
+	.features .with {
+		font-weight: 560;
+		color: var(--sl-color-text-accent);
+	}
+
+	/* Entrega: quatro etapas numa linha contínua; a ordem é a informação. */
+	.delivery ol {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.delivery li {
+		position: relative;
+		margin: 0;
+		padding: 1.5rem clamp(1rem, 2.2vw, 2rem) 0 0;
+		border-top: 2px solid var(--sl-color-accent);
+	}
+	.delivery li::before {
+		content: '';
+		position: absolute;
+		top: -6px;
+		left: 0;
+		width: 10px;
+		height: 10px;
+		border-radius: 2px;
+		background: var(--sl-color-accent);
+	}
+	.delivery .who {
+		display: block;
+		margin-top: 0.3rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+	.delivery li p {
+		margin-top: 0.75rem;
+		font-size: var(--sl-text-base);
+	}
+	.after .caveat {
+		margin-top: 0;
 	}
 
 	/* Gate: texto e demonstração lado a lado. */
@@ -516,8 +659,24 @@ docker build -t appaiforge/base:${version} -f ../base-image/Dockerfile ../base-i
 		.pair,
 		.gate-section,
 		.install,
-		.duo {
+		.duo,
+		.features dl {
 			grid-template-columns: minmax(0, 1fr);
+		}
+		.delivery ol {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.delivery li {
+			padding: 0 0 2rem 1.5rem;
+			border-top: 0;
+			border-left: 1px solid var(--sl-color-accent);
+		}
+		.delivery li:last-child {
+			padding-bottom: 0;
+		}
+		.delivery li::before {
+			top: 0.45rem;
+			left: -5.5px;
 		}
 		.stack a {
 			grid-template-columns: 1fr;

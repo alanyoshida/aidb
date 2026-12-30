@@ -38,7 +38,7 @@ flowchart LR
 
 | Risco | Camada | Onde é aplicada |
 |---|---|---|
-| O agente apagar ou alterar dados em massa | Gate de SQL: `DROP`, `TRUNCATE`, `ALTER` e `DELETE`/`UPDATE` sem escopo por chave são recusados | Sidecar no caminho dos dados, protocolo de fio do banco |
+| O agente apagar ou alterar dados em massa | Gate de SQL: `DROP`, `TRUNCATE`, `ALTER` e `DELETE`/`UPDATE` sem escopo por chave são recusados | Sidecar no caminho dos dados: protocolo de fio no PostgreSQL e no MySQL, API REST no BigQuery |
 | O agente ler a senha do banco | O container só recebe um endereço local sem usuário nem senha; só o sidecar tem a credencial | Portal, ao provisionar |
 | O agente ir direto ao banco, contornando o gate | Landlock de rede: conexão TCP de saída só nas portas calculadas para o sistema | Kernel |
 | O agente ler arquivos de outro sistema ou do host | Landlock de filesystem: leitura e escrita só nos caminhos do perfil do agente | Kernel |
@@ -47,6 +47,9 @@ flowchart LR
 | A chave do provedor de LLM vazar | Com o broker de inferência, o container carrega só um token opaco e revogável | Broker (LiteLLM) |
 | Alguém sem permissão abrir uma app | Toda requisição a `/apps/<slug>` é verificada pelo portal antes de chegar à app | Traefik + portal |
 | Um segredo ir parar numa imagem publicada | Três verificações antes do envio ao registry, incluindo trivy e gitleaks na imagem construída | CI |
+| Alguém trocar a imagem publicada | Cada imagem é assinada com cosign desde a 1.20.0, e dá para conferir a assinatura antes de instalar | CI |
+| Um portal invadido controlar o host Docker | O portal não acessa o `docker.sock`: fala com um filtro que só repassa as operações de que ele precisa | Compose, serviço `docker-filter` |
+| Um sistema alcançar outro no cluster | Uma `NetworkPolicy` por sistema, com entrada e saída restritas | Kubernetes, num CNI que aplique essas políticas |
 
 ## Confinamento do agente
 
@@ -60,23 +63,25 @@ mesmas regras. Depois de aplicadas, elas não podem ser retiradas.
 | `reduced` | `agent` (uid 1000) | nenhuma | não |
 | `legacy` | root | todas | não |
 
-Um sistema novo nasce em `sandboxed` quando o kernel do host tem Landlock. Sem suporte, cai para
-`reduced` com aviso, ou a criação é recusada se `APPAIFORGE_REQUIRE_SANDBOX=true`, o modo de produção
-que falha fechado.
+Um sistema novo nasce em `sandboxed` quando o kernel do host tem Landlock. Sem suporte, a criação é
+recusada. Para aceitar sistemas em `reduced`, com aviso, defina `APPAIFORGE_REQUIRE_SANDBOX=false`.
 
-- **seccomp** nega uma lista de syscalls perigosas e permite o resto.
+- **seccomp** nega uma lista de syscalls perigosas e todo socket IP que não seja TCP comum (UDP, MPTCP e
+  outros, que o Landlock de rede não confere), e permite o resto.
 - **Landlock de filesystem**: leitura e execução só no workspace do sistema, nas bibliotecas do
   sistema e num conjunto explícito de arquivos de `/etc`; escrita só no workspace, em `/tmp` e nos
   caches do agente. `/etc/shadow`, `/root` e os workspaces dos outros sistemas ficam negados.
-- **Landlock de rede**: conexões TCP de saída só para o sidecar do gate de cada banco, o broker de
-  inferência (quando ligado), o proxy de saída e DNS. A regra é por porta, então vale mesmo que o
-  agente descubra o endereço real do banco.
+- **Landlock de rede**: conexões TCP de saída só para a porta do MCP de cada banco ativo, servido pelo
+  sidecar, e para o proxy de saída. O broker de inferência e a resolução de nomes passam pelo proxy. A
+  regra é por porta, então vale mesmo que o agente descubra o endereço real do banco.
 
 ## Gate de SQL
 
-Toda SQL que vai a um banco PostgreSQL ou MySQL passa por um sidecar que entende o protocolo do
-banco e classifica cada comando antes de repassá-lo. Isso vale para o agente e para a app gerada,
-cada um num listener próprio, então a origem de cada comando é conhecida.
+Toda SQL passa por um sidecar que classifica cada comando antes de repassá-lo ao banco. No PostgreSQL e
+no MySQL ele entende o protocolo do banco; no BigQuery, é um gateway da API REST, que também recusa as
+operações destrutivas feitas sem SQL. Isso vale para o agente, que só chega ao banco pelas ferramentas
+MCP, e para a app gerada. Cada um entra por um caminho próprio, então a origem de cada comando é
+conhecida.
 
 | Classe | Exemplo | No modo `enforce` (padrão) |
 |---|---|---|
@@ -97,14 +102,15 @@ As conexões ficam num catálogo gerido pelo **DB Manager**, que autoriza cada u
 um alias e um modo de acesso. O dono do sistema só liga e desliga o que foi autorizado, sem ver host,
 usuário nem senha.
 
-- `read_only` e `read_write`: o MCP do agente é sempre só leitura; o gate vale para tudo o mais.
+- `read_only`: o agente só lê; toda escrita dele é recusada.
+- `read_write`: o agente também grava, com o gate normal, e pode criar tabelas e acrescentar colunas.
 - `schema_admin`: libera DDL e operações em massa **só para o agente**, para ele criar e
   reestruturar tabelas no começo de um sistema. A app continua com o gate normal. Cada comando
   liberado é auditado, e a página mostra "DDL liberada desde" até alguém rebaixar o modo.
 
 ## Rede de saída
 
-A única saída HTTP(S) do agente é um proxy por sistema. Ele só abre o túnel para destinos de uma
+A única saída do agente para a rede é um proxy por sistema. Ele só abre o túnel para destinos de uma
 allow-list: o provedor de LLM (ou o broker, nunca os dois) e os registros de pacote (PyPI e npm). O
 proxy não decifra TLS. Por sistema, um admin pode desligar a internet ou ligar o **modo restrito**,
 em que a allow-list passa a ser só a lista de domínios cadastrada em Ajustes técnicos → Rede e
@@ -113,8 +119,13 @@ domínios.
 ## Segredos
 
 - Chaves de provedor de LLM e credenciais de banco ficam **cifradas** no Postgres do portal.
-- A credencial do banco vai só para o sidecar do gate. O container do sistema recebe
-  `DATABASE_URL_<ALIAS>` apontando para o sidecar, sem usuário nem senha.
+- A credencial do banco vai só para o sidecar do gate, inclusive a chave da Service Account do BigQuery. O
+  container do sistema recebe `DATABASE_URL_<ALIAS>`, sem usuário nem senha.
+- Cada conexão PostgreSQL ou MySQL tem um modo de TLS: sem TLS (o padrão), exigir TLS, ou exigir TLS e
+  validar o certificado.
+- A **chave mestra** pode ser trocada sem perder o que já foi cifrado, e um portal de produção não sobe com
+  um segredo de exemplo nem com o endereço público fora de `https`. Ver
+  [Trocar a chave mestra](/aidb/referencia/operacao/#trocar-a-chave-mestra).
 - Com o **broker de inferência** ligado, o container recebe um token opaco no lugar da chave do
   provedor. O token pode ser revogado por sistema ou por sessão de chat.
 - Nenhuma imagem do projeto é publicada com segredo dentro: o contexto de build exclui arquivos de
@@ -129,6 +140,8 @@ domínios.
   [Usuários e papéis](/aidb/identidade/usuarios-e-papeis/).
 - **Login local ou SSO por OIDC**, com admin de emergência definido só por variável de ambiente.
   Ver [Login e SSO](/aidb/identidade/login-e-sso/).
+- **Sessões** duram até 7 dias, caem depois de 12 horas sem uso e trocam de token a cada 24 horas. Os três
+  prazos são configuráveis.
 - **Acesso às apps** verificado pelo portal a cada requisição. A app recebe a identidade num JWT
   assinado com o segredo do próprio sistema; o token do IdP nunca chega a ela.
 - **Auditoria**: toda ação de escrita na gestão e toda decisão do gate ficam registradas, sem
@@ -143,15 +156,15 @@ domínios.
   ao agente que apagasse os pedidos cancelados de uma base de teste: ele recebeu a recusa e refez a
   operação linha a linha. Para dados que não podem sumir, cadastre a conexão com um usuário de banco
   sem permissão de escrita nessas tabelas.
-- **`read_only` só vale no MCP do agente.** O proxy não distingue `read_only` de `read_write`: o
-  terminal do agente e a app ainda conseguem fazer escritas com escopo. Para leitura de verdade,
-  cadastre a conexão com um usuário de banco que só tenha permissão de leitura.
-- **A app gerada não roda sob Landlock.** Ela passa pelo gate de SQL, mas não tem o confinamento de
-  filesystem e rede do agente.
+- **Em PostgreSQL e MySQL, `read_only` não vale para a app.** O agente é impedido de gravar, mas a app
+  gerada ainda consegue fazer escritas com escopo. Para leitura de verdade, cadastre a conexão com um
+  usuário de banco que só tenha permissão de leitura. No BigQuery, a app também fica só leitura.
+- **A app gerada não tem o confinamento do agente.** Ela passa pelo gate de SQL e, em `sandboxed`, não
+  alcança as portas do agente. O acesso a arquivos não é confinado, e a rede também não no driver Docker.
 - **Exfiltração pelo próprio prompt.** O endpoint do LLM é legítimo; o agente pode mandar conteúdo
   do workspace por ele.
 - **Sistemas em `legacy` ou `reduced`** não têm as garantias do Landlock.
-- **BigQuery** não passa pelo sidecar: o acesso do agente é só leitura pelo MCP.
+- **Conexões sem TLS.** É o padrão ao cadastrar um banco: o trecho até ele vai em texto puro.
 
 </Aside>
 

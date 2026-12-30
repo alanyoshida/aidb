@@ -14,6 +14,10 @@
 | `BASE_IMAGE` | `appaiforge/base:1.20.3` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`) |
 | `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.20.3` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
+| `K8S_NAMESPACE` | `appaiforge` | driver Kubernetes: namespace dos Pods, PVCs e Services dos sistemas (no chart, `portal.systemsNamespace`; vazio = o da release) |
+| `K8S_KUBECONFIG_CONTEXT` | `kind-appaiforge-dev` | driver Kubernetes com o portal **fora** do cluster: contexto do kubeconfig. Dentro do cluster não é usado |
+| `K8S_ROUTING_MODE` | `ingressroute` | roteamento de `/apps/<slug>`: `ingressroute` ou `gateway` (no chart, `routing.mode`) — ver [Roteamento](driver-kubernetes.md#roteamento) |
+| `K8S_GATEWAY_NAME` / `K8S_GATEWAY_NAMESPACE` / `K8S_ROUTE_HOSTNAME` | — | modo `gateway`: o `Gateway` ao qual as rotas se ligam e o host delas (o chart preenche) |
 | `K8S_NETWORK_POLICY_ENABLED` | `true` | driver Kubernetes: cria uma `NetworkPolicy` por sistema; `false` apaga as que existirem na reconciliação (no chart, `networkPolicy.enabled`). Ver [isolamento de rede](seguranca.md#isolamento-de-rede-dos-sistemas-no-cluster) |
 | `K8S_PORTAL_NAMESPACE` / `K8S_PORTAL_POD_LABELS` | — | Pods do portal liberados na política de cada sistema; rótulos como `chave=valor,chave=valor` (o chart preenche). Sem rótulos, nenhuma regra para o portal |
 | `K8S_INGRESS_NAMESPACE` / `K8S_INGRESS_POD_LABELS` / `K8S_INGRESS_CIDRS` | — / `app.kubernetes.io/name=traefik` / — | controlador de entrada que alcança a porta da app; namespace vazio = qualquer um; os CIDRs são para um controlador com `hostNetwork` (no chart, `networkPolicy.ingressController.*`) |
@@ -21,6 +25,9 @@
 | `K8S_EGRESS_EXCEPT_CIDRS` | `169.254.0.0/16` | faixas negadas na saída TCP dos sistemas, separadas por vírgula (no chart, `networkPolicy.egressExceptCidrs`) |
 | `CONTAINER_CPUS` / `CONTAINER_MEM_MB` / `CONTAINER_DISK_GB` | 2 / 2048 / 10 | limites por sistema (ADR 0013) |
 | `CONTAINER_PIDS_LIMIT` | 512 | teto de processos por container (ADR 0018) |
+| `REQUIRE_SANDBOX` | `true` | recusa criar um sistema num host sem Landlock. `false` aceita, em modo `reduced` e com aviso — ver [Confinamento](seguranca.md#confinamento-do-agente) |
+| `APP_PORT` | 8080 | porta da app dentro do container do sistema |
+| `DOCKER_NETWORK` | `appaiforge-net` | driver Docker: rede dos containers de sistema |
 | `MAX_SYSTEMS` | 10 | teto de sistemas simultâneos |
 | `INSTALLATION_ROLE` | `development` | papel do portal: `development` aceita sistemas com agente e só implantação; `production` só aceita sistemas só implantação — nenhum agente é criado nem provisionado (ver [Sistema só implantação](guia-de-uso.md#sistema-só-implantação)) |
 | `ALLOW_SHARED_DOCKER_HOST` | `false` | **só para testes**: deixa um portal de produção com driver Docker subir num host que tem containers de outra instalação, só registrando aviso. Sem ela, o portal de produção recusa subir e lista esses containers: produção precisa de host Docker próprio |
@@ -35,9 +42,14 @@
 | `WORKSPACES_DIR` / `HOST_WORKSPACES_DIR` | /workspaces | raiz dos workspaces (bind compartilhado) |
 | `DYNAMIC_CONFIG_DIR` | /dynamic | rotas dinâmicas do Traefik (volume compartilhado) |
 | `CONFIGS_DIR` / `HOST_CONFIG_DIR` | /configs | config do agente (MCP, provedor, chaves) **fora do workspace**, montada read-only no container do sistema |
+| `GITDIRS_DIR` / `GIT_RELAYS_DIR` | /gitdirs / /git-relays | repositórios git dos sistemas e cópias de retransmissão ao GitLab, em volumes que só o portal monta |
 | `DISPLAY_TIMEZONE` | America/Sao_Paulo | fuso das datas exibidas (gravadas em UTC) |
+| `DEFAULT_PROVIDER` / `DEFAULT_MODEL` | `glm` / `glm-4.6` | provedor e modelo de LLM usados quando o sistema não escolhe outro |
+| `GLM_BASE_URL` | `https://api.z.ai/api/coding/paas/v4` | endereço da API do GLM (Z.ai) |
 | `INFERENCE_BROKER_ENABLED` | `false` | broker de inferência: token opaco no container + LiteLLM (ADR 0020, ver [LLM e broker](llm-e-broker.md)) |
 | `LITELLM_API_KEY` / `INFERENCE_BROKER_SERVICE_TOKEN` | — | master key do LiteLLM e segredo portal↔broker (obrigatórias com o broker ligado) |
+| `INFERENCE_BROKER_URL` | `http://broker:4001` | endereço do broker visto pelo portal e pelos sistemas |
+| `LITELLM_BASE_URL` / `INFERENCE_BROKER_ALLOWED_HOSTS` | `http://litellm:4000` / `litellm,localhost,127.0.0.1` | endereço do LiteLLM visto pelo broker, e os destinos que o broker aceita |
 | `DB_GATE_MODE` | `enforce` | `enforce` o sidecar recusa bloqueada/confirmável na hora, sem aprovação (ADR 0021/0023); `shadow` audita sem bloquear — ver [Segurança](seguranca.md) |
 | `DB_GATE_PROXY_SERVICE_TOKEN` | — | segredo compartilhado entre o sidecar e o portal (mesmo padrão do broker) |
 | `API_GATEWAY_SERVICE_TOKEN` | — | segredo compartilhado entre o portal e o sidecar do gateway de saída, para o registro das chamadas a APIs externas; sem ele o registro é recusado (as chamadas seguem). Só no driver Docker: o Kubernetes ainda não tem esse gateway — ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos) |
@@ -69,5 +81,7 @@
 Fora do prefixo `APPAIFORGE_`, portal e broker aceitam a variável padrão do OpenTelemetry `OTEL_RESOURCE_ATTRIBUTES` (ex.: `deployment.environment=producao,service.version=1.8.0`): ela prevalece sobre o nome, a versão e a instância que o código põe na telemetria ([ADR 0033](adr/0033-auto-instrumentacao-do-portal-e-elastic-apm.md)).
 
 Só no compose, lida pelo filtro do Docker e não pelo portal: `APPAIFORGE_DOCKER_IMAGE_PREFIXES` (padrão `appaiforge/,ghcr.io/alanyoshida/appaiforge/`) diz de que repositórios o portal pode criar containers. Inclua o seu, se usa um registry próprio.
+
+Também só nos composes: `APPAIFORGE_BIND_ADDRESS` (padrão `127.0.0.1` no de desenvolvimento) é o endereço em que o portal escuta no host, `APPAIFORGE_HTTP_PORT` é a porta no de produção, e `GRAFANA_ANONYMOUS_ROLE` (padrão `Viewer`) é o papel de quem abre o Grafana sem login.
 
 Limites: CPU/memória aplicados via Docker; **quota de disco** requer storage driver com suporte a `storage-opt` (overlay2/ext4 não suporta — o container sobe sem quota e o portal registra a ressalva).

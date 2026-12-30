@@ -23,7 +23,8 @@ comportamento do produto é o mesmo.
 - Porta 80 livre no host.
 - Cerca de 2 GB de RAM por sistema ativo, no padrão (ver [variáveis de ambiente](/aidb/referencia/variaveis-de-ambiente/) para os limites).
 - Kernel com **Landlock** para o confinamento completo do agente (Linux 6.7 ou mais novo para o
-  Landlock de rede). Sem ele, os sistemas sobem no modo `reduced`, com aviso.
+  Landlock de rede). Sem Landlock, a criação de sistemas é recusada; para aceitá-los sem esse
+  confinamento, defina `APPAIFORGE_REQUIRE_SANDBOX=false`.
 
 ## Portal com agente, em minutos
 
@@ -44,7 +45,8 @@ comportamento do produto é o mesmo.
 
 3. Abra http://localhost e entre com o admin de demonstração: `admin@appaiforge.local` e senha
    `admin123`. Ele só existe porque o compose de desenvolvimento liga
-   `APPAIFORGE_SEED_DEMO_ADMIN=1`.
+   `APPAIFORGE_SEED_DEMO_ADMIN=1`, com a senha em `APPAIFORGE_DEMO_ADMIN_PASSWORD`. Por isso esse compose
+   só escuta em `127.0.0.1`.
 
 4. O compose sobe em **modo fake**: tudo funciona, e o agente devolve uma app de exemplo. Para
    geração real, defina `APPAIFORGE_HARNESS_MODE=opencode` em `deploy/.env` e cadastre a chave de
@@ -79,7 +81,7 @@ roda as versões publicadas como tags no GitLab.
 <TabItem label="Docker Compose">
 
 Use um host Docker só para ele: o portal recusa subir se encontrar containers de sistema de outra
-instalação.
+instalação. O endereço público (`APPAIFORGE_PUBLIC_BASE_URL`) precisa começar com `https://`.
 
 <Code
 	lang="bash"
@@ -124,7 +126,9 @@ gerenciado.
 
 ## Imagens e chart prontos
 
-Cada versão publica no GitHub Container Registry as imagens, com a tag da versão e `latest`:
+Cada versão publica no GitHub Container Registry as imagens, com a tag da versão e `latest`. Em produção,
+use a tag da versão. As imagens são assinadas:
+[como conferir](/aidb/referencia/seguranca/#origem-e-assinatura-das-imagens).
 
 <Code
 	lang="text"

@@ -151,9 +151,8 @@ e nunca trocado automaticamente ([ADR 0018](adr/0018-perfil-de-runtime-do-agente
 | `reduced` | `agent` (uid 1000) | nenhuma (`cap_drop: ALL`) | não |
 | `sandboxed` | `agent` (uid 1000) | nenhuma | **sim** |
 
-Sistema novo recebe `sandboxed` automaticamente se o host suporta Landlock; sem suporte, cai para
-`reduced` com aviso (ou recusa a criação com `APPAIFORGE_REQUIRE_SANDBOX=true`, modo fail-closed
-de produção). Sistemas criados antes do ADR 0018 ficam em `legacy` — ver "Migrar um sistema para
+Sistema novo recebe `sandboxed` automaticamente se o host suporta Landlock; sem suporte, a criação é
+recusada (padrão). Com `APPAIFORGE_REQUIRE_SANDBOX=false`, ele é criado em `reduced`, com aviso. Sistemas criados antes do ADR 0018 ficam em `legacy` — ver "Migrar um sistema para
 `sandboxed`" abaixo.
 
 **Como o confinamento funciona** (modo `sandboxed`): o supervisor (`afsupervisor`, PID 1 do
