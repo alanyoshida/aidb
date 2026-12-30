@@ -40,7 +40,7 @@
 | `LITELLM_API_KEY` / `INFERENCE_BROKER_SERVICE_TOKEN` | — | master key do LiteLLM e segredo portal↔broker (obrigatórias com o broker ligado) |
 | `DB_GATE_MODE` | `enforce` | `enforce` o sidecar recusa bloqueada/confirmável na hora, sem aprovação (ADR 0021/0023); `shadow` audita sem bloquear — ver [Segurança](seguranca.md) |
 | `DB_GATE_PROXY_SERVICE_TOKEN` | — | segredo compartilhado entre o sidecar e o portal (mesmo padrão do broker) |
-| `API_GATEWAY_SERVICE_TOKEN` | — | segredo compartilhado entre o portal e o sidecar do gateway de saída, para o registro das chamadas a APIs externas; sem ele o registro é recusado (as chamadas seguem) — ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos) |
+| `API_GATEWAY_SERVICE_TOKEN` | — | segredo compartilhado entre o portal e o sidecar do gateway de saída, para o registro das chamadas a APIs externas; sem ele o registro é recusado (as chamadas seguem). Só no driver Docker: o Kubernetes ainda não tem esse gateway — ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos) |
 | `API_GATEWAY_MAX_RPM` | 600 | teto do limite de chamadas por minuto que o admin pode dar a uma autorização de segredo externo |
 | `API_GATEWAY_CALL_RETENTION_DAYS` | 30 | dias que o registro de chamadas a APIs externas fica guardado |
 | `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` | `false` | aceita destinos em rede privada e hosts sem domínio nos segredos externos (testes e APIs internas); loopback e metadados de nuvem nunca |

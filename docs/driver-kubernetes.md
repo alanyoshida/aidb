@@ -68,6 +68,13 @@ operação de checkpoint nesse sistema falha com a mensagem "não tem o containe
 sistema preserva os dois PVCs; a exclusão definitiva remove os dois (o `Role` do chart precisa do
 verbo `delete` em `persistentvolumeclaims`).
 
+## APIs externas
+
+O gateway de saída para [segredos externos](seguranca.md#gateway-de-saída-para-segredos-externos) ainda
+não existe neste driver. O admin pode cadastrar e autorizar um segredo, mas o portal recusa a ativação.
+Por isso o chart não tem o token `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`, que só serve para registrar
+essas chamadas.
+
 ## Rede
 
 Cada sistema tem uma `NetworkPolicy` com o nome do Pod, criada antes dele e reaplicada pela

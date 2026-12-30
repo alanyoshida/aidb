@@ -616,6 +616,27 @@ def test_rota_interna_exige_token(client, ctx):
     assert client.post(url, content=b"nao-json", headers={"x-aidb-apigw-token": "token-de-teste"}).status_code == 400
 
 
+@pytest.mark.parametrize(("driver", "token", "avisa"), [
+    ("docker", "", True),
+    ("kubernetes", "", False),  # sem gateway neste driver: nenhuma chamada ficaria sem registro
+    ("docker", "token-de-teste", False),
+    ("inexistente", "", True),  # driver inválido não pode derrubar a subida por causa de um aviso
+])
+def test_aviso_de_token_ausente_so_onde_ha_gateway(monkeypatch, caplog, driver, token, avisa):
+    from appaiforge.api_gateway_routes import warn_missing_service_token
+
+    monkeypatch.setenv("APPAIFORGE_PROVISIONING_DRIVER", driver)
+    monkeypatch.setenv("APPAIFORGE_API_GATEWAY_SERVICE_TOKEN", token)
+    get_settings.cache_clear()
+    try:
+        with caplog.at_level("WARNING"):
+            warn_missing_service_token()
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+    assert ("APPAIFORGE_API_GATEWAY_SERVICE_TOKEN" in caplog.text) is avisa
+
+
 # --- 5.3 reconciliação ---------------------------------------------------------------------------
 
 def _reconcile_apigw(ctx, monkeypatch, *, active: bool, present: bool):

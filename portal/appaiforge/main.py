@@ -1,7 +1,6 @@
 """Aplicação FastAPI + NiceGUI do portal."""
 
 import hmac
-import logging
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -47,13 +46,9 @@ def create_app() -> FastAPI:
     from .api_gateway_routes import router as api_gateway_router
 
     application.include_router(api_gateway_router)
-    from .config import get_settings as _settings
+    from .api_gateway_routes import warn_missing_service_token
 
-    if not _settings().api_gateway_service_token:
-        logging.getLogger(__name__).warning(
-            "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN não definido: o registro das chamadas do gateway de saída "
-            "será recusado (as chamadas em si seguem funcionando)"
-        )
+    warn_missing_service_token()
     telemetry.instrument_engine(get_engine())  # só o engine do portal (portal-observability-otel, D1)
     Base.metadata.create_all(get_engine())  # Alembic é o caminho normal; create_all garante dev/boot
     from .auth_mode import check_on_boot

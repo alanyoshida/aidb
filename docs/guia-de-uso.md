@@ -193,7 +193,8 @@ autoriza para o sistema com um alias e um limite de chamadas por minuto. O dono 
 **Sua app → Bancos de dados → APIs externas**: a app passa a receber `EXTERNAL_API_<ALIAS>` com um
 endereço local e usa esse valor como URL base, sem enviar cabeçalho de autenticação. O agente recebe
 essas instruções no contexto dele e nunca vê a chave. Cada chamada aparece em **Ajustes técnicos → Auditoria →
-Chamadas a APIs externas**. A ativação exige que o sistema rode com o agente confinado (`sandboxed`).
+Chamadas a APIs externas**. A ativação exige que o sistema rode com o agente confinado (`sandboxed`) ou
+seja só implantação, e só funciona num portal com o driver Docker: no Kubernetes, o portal a recusa.
 
 ## Estados no portal
 
