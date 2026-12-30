@@ -12,16 +12,16 @@ const base = import.meta.env.BASE_URL;
 
 <section class="hero not-content" aria-labelledby="hero-title">
 	<div class="copy">
-		<h1 id="hero-title">Um agente que cria apps sobre o seu banco</h1>
+		<h1 id="hero-title">Use um agente de IA para criar apps conectadas ao seu banco de dados</h1>
 		<p class="lede">
-			Você pede em português e recebe a app pronta, escrita por um agente confinado pelo kernel, que
-			nunca vê a senha do banco e tem cada SQL classificada antes de chegar a ele.
+			Você pede em português e recebe a app pronta. O agente trabalha isolado, nunca vê a senha do
+			banco e tem cada comando analisado antes de chegar aos seus dados.
 		</p>
 		<div class="actions">
 			<a class="btn primary" href={`${base}comecar/visao-geral/`}>Ver como funciona</a>
 			<a class="btn ghost" href={`${base}seguranca/`}>Como a segurança funciona</a>
 		</div>
-		<p class="meta">Self-hosted · código aberto (MIT) · Docker Compose ou Kubernetes</p>
+		<p class="meta">Roda no seu servidor · Código aberto (MIT) · Docker Compose ou Kubernetes</p>
 	</div>
 	<figure class="shot">
 		<div class="frame" aria-hidden="true"><span></span><span></span><span></span><em>localhost/systems/loja</em></div>
@@ -29,7 +29,7 @@ const base = import.meta.env.BASE_URL;
 			<source media="(max-width: 60rem)" srcset={mobile.srcSet.attribute} sizes="100vw" width={chatMobile.width} height={chatMobile.height} />
 			<Image
 			src={chat}
-			alt="Chat do sistema Loja Exemplo: a usuária pede TRUNCATE TABLE pedidos e o agente responde que o gate recusou o comando antes de chegar ao banco e que nada mudou."
+			alt="Chat do sistema Loja Exemplo: a usuária pede TRUNCATE TABLE pedidos e o agente responde que o filtro de SQL recusou o comando antes de chegar ao banco e que nada mudou."
 			widths={[720, 1080, 1440]}
 			sizes="(min-width: 72rem) 44rem, 100vw"
 			loading="eager"
@@ -160,7 +160,7 @@ const base = import.meta.env.BASE_URL;
 		color: var(--sl-color-gray-3);
 	}
 	.dbs::before {
-		content: 'Funciona sobre';
+		content: 'Funciona com';
 		color: var(--sl-color-gray-3);
 	}
 	.dbs li {

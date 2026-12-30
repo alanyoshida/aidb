@@ -51,7 +51,9 @@ No modo local o admin a concede em *Administração* → *Usuários*; no modo SS
 na barra superior com o grupo **Banco de dados**.
 
 - **Catálogo**: *Nova conexão* → tipo, nome, endereço e credencial, testados antes de salvar.
-  - **PostgreSQL / MySQL**: host, porta, banco, usuário e senha.
+  - **PostgreSQL / MySQL**: host, porta, banco, usuário, senha e o modo de **TLS com o banco**: *Sem TLS*
+    (padrão), *Exigir TLS* ou *Exigir TLS e validar o certificado*, este com uma CA própria opcional. Ver
+    [TLS entre o sistema e o banco](seguranca.md#tls-entre-o-sistema-e-o-banco).
   - **BigQuery**: projeto, dataset e JSON de Service Account (guardado cifrado). A chave nunca vai
     para o container do sistema: a app gerada fala com o BigQuery por um gateway local do sidecar,
     usando o helper `portal_templates/bigquery_client.py`. Apps antigas que montavam o
@@ -72,8 +74,9 @@ na barra superior com o grupo **Banco de dados**.
   modo numa conexão usada por outros sistemas pede confirmação, porque uma DDL pode afetá-los.
   BigQuery não tem esse modo. Detalhes e limites em [Segurança](seguranca.md#modos-de-acesso-por-sistema-e-schema_admin).
 - **Revogar** ou **mudar o modo** vale na hora: se a conexão estiver ligada, a app é reiniciada. Ao revogar
-  ou reduzir o modo, o dono vê um aviso no painel, com data e autor, até dispensar. Para BigQuery, a
-  chave já entregue à app só deixa de valer quando for rotacionada no GCP.
+  ou reduzir o modo, o dono vê um aviso no painel, com data e autor, até dispensar. No BigQuery também: a
+  chave fica só no sidecar, e a app perde o acesso na hora. Só um sistema antigo, que recebeu a chave
+  antes do gateway, exige rotacioná-la no GCP.
 - **Conexões degradadas**: a outra página do grupo **Banco de dados**, com as conexões que falharam na checagem periódica e
   os sistemas que as usam.
 

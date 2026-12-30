@@ -1,0 +1,200 @@
+---
+// Desenho da arquitetura no fim da página inicial. São dois traçados do mesmo desenho: o largo e um
+// em pé para telas estreitas, onde o largo ficaria ilegível. Fonte: docs/seguranca.md e README.
+type Node = { x: number; y: number; w: number; h: number; t: string; s?: string; kind?: 'ext' | 'opt' };
+type Edge = { d: string; label?: string; lx?: number; ly?: number; anchor?: 'start' | 'middle'; opt?: boolean };
+type Frame = { x: number; y: number; w: number; h: number; t: string; tx?: number };
+type Layout = { id: string; w: number; h: number; frames: Frame[]; nodes: Node[]; edges: Edge[] };
+
+const wide: Layout = {
+	id: 'wide', w: 1120, h: 560,
+	frames: [
+		{ x: 190, y: 8, w: 700, h: 544, t: 'AIDB, no seu servidor' },
+		{ x: 452, y: 56, w: 196, h: 324, t: 'Container de cada sistema' },
+	],
+	nodes: [
+		{ x: 2, y: 100, w: 148, h: 68, t: 'Navegador', s: 'quem usa a app', kind: 'ext' },
+		{ x: 2, y: 440, w: 148, h: 68, t: 'Elastic ou Grafana', s: 'opcional', kind: 'opt' },
+		{ x: 214, y: 100, w: 176, h: 68, t: 'Traefik', s: 'porta de entrada' },
+		{ x: 214, y: 270, w: 176, h: 68, t: 'Portal', s: 'login, permissões, chat' },
+		{ x: 214, y: 440, w: 176, h: 68, t: 'Postgres do portal', s: 'senhas cifradas, auditoria' },
+		{ x: 470, y: 100, w: 160, h: 68, t: 'App gerada', s: 'Python (NiceGUI)' },
+		{ x: 470, y: 270, w: 160, h: 68, t: 'Agente de IA', s: 'seccomp + Landlock' },
+		{ x: 706, y: 100, w: 164, h: 68, t: 'Filtro de SQL', s: 'guarda a senha do banco' },
+		{ x: 706, y: 270, w: 164, h: 68, t: 'Proxy de saída', s: 'só destinos liberados' },
+		{ x: 706, y: 440, w: 164, h: 68, t: 'Broker de inferência', s: 'opcional, guarda a chave', kind: 'opt' },
+		{ x: 954, y: 100, w: 164, h: 68, t: 'Seu banco de dados', s: 'continua onde já está', kind: 'ext' },
+		{ x: 954, y: 270, w: 164, h: 68, t: 'Provedor de IA', s: 'com a sua API key', kind: 'ext' },
+	],
+	edges: [
+		{ d: 'M150 134H210' },
+		{ d: 'M302 168V266', label: 'confere o acesso', lx: 312, ly: 221, anchor: 'start' },
+		{ d: 'M390 134H466' },
+		{ d: 'M390 304H466', label: 'pedido', lx: 421, ly: 295 },
+		{ d: 'M302 338V436' },
+		{ d: 'M214 304H76V436', label: 'métricas e logs', lx: 86, ly: 392, anchor: 'start', opt: true },
+		{ d: 'M630 122H702', label: 'SQL', lx: 677, ly: 113 },
+		{ d: 'M630 288H668V148H702', label: 'SQL', lx: 677, ly: 221, anchor: 'start' },
+		{ d: 'M630 318H702' },
+		{ d: 'M870 134H950' },
+		{ d: 'M870 304H950' },
+		{ d: 'M788 338V436', opt: true },
+		{ d: 'M870 474H1036V342', opt: true },
+	],
+};
+
+const tall: Layout = {
+	id: 'tall', w: 360, h: 700,
+	frames: [
+		{ x: 4, y: 90, w: 352, h: 494, t: 'AIDB, no seu servidor', tx: 108 },
+		{ x: 14, y: 232, w: 326, h: 108, t: 'Container do sistema', tx: 108 },
+	],
+	nodes: [
+		{ x: 24, y: 2, w: 146, h: 58, t: 'Navegador', s: 'quem usa a app', kind: 'ext' },
+		{ x: 184, y: 2, w: 146, h: 58, t: 'Elastic ou Grafana', s: 'opcional', kind: 'opt' },
+		{ x: 24, y: 126, w: 146, h: 62, t: 'Traefik', s: 'porta de entrada' },
+		{ x: 184, y: 126, w: 146, h: 62, t: 'Portal', s: 'login, chat, auditoria' },
+		{ x: 24, y: 264, w: 146, h: 62, t: 'App gerada', s: 'Python (NiceGUI)' },
+		{ x: 184, y: 264, w: 146, h: 62, t: 'Agente de IA', s: 'seccomp + Landlock' },
+		{ x: 24, y: 394, w: 146, h: 62, t: 'Filtro de SQL', s: 'guarda a senha' },
+		{ x: 184, y: 394, w: 146, h: 62, t: 'Proxy de saída', s: 'destinos liberados' },
+		{ x: 184, y: 504, w: 146, h: 62, t: 'Broker', s: 'opcional, guarda a chave', kind: 'opt' },
+		{ x: 24, y: 634, w: 146, h: 62, t: 'Seu banco', s: 'continua onde já está', kind: 'ext' },
+		{ x: 184, y: 634, w: 146, h: 62, t: 'Provedor de IA', s: 'com a sua API key', kind: 'ext' },
+	],
+	edges: [
+		{ d: 'M97 60V122' },
+		{ d: 'M257 126V64', opt: true },
+		{ d: 'M170 157H180' },
+		{ d: 'M97 188V260' },
+		{ d: 'M257 188V260' },
+		{ d: 'M97 326V390', label: 'SQL', lx: 66, ly: 366, anchor: 'start' },
+		{ d: 'M210 326V360H140V390' },
+		{ d: 'M257 326V390' },
+		{ d: 'M257 456V500', opt: true },
+		{ d: 'M257 566V630', opt: true },
+		{ d: 'M330 425H346V665H334' },
+		{ d: 'M97 456V630' },
+	],
+};
+---
+
+<figure class="arch">
+	{
+		[wide, tall].map((l) => (
+			<svg class={l.id} viewBox={`0 0 ${l.w} ${l.h}`} aria-hidden="true">
+				<defs>
+					<marker id={`arrow-${l.id}`} viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+						<path d="M1 1l5.5 3L1 7" class="head" />
+					</marker>
+				</defs>
+				{l.frames.map((f) => (
+					<g class="frame">
+						<rect x={f.x} y={f.y} width={f.w} height={f.h} rx="12" />
+						<text x={f.tx ?? f.x + 14} y={f.y + 22}>{f.t}</text>
+					</g>
+				))}
+				{l.edges.map((e) => (
+					<path class:list={['edge', { opt: e.opt }]} d={e.d} marker-end={`url(#arrow-${l.id})`} />
+				))}
+				{l.edges.filter((e) => e.label).map((e) => (
+					<text class="label" x={e.lx} y={e.ly} text-anchor={e.anchor ?? 'middle'}>{e.label}</text>
+				))}
+				{l.nodes.map((n) => (
+					<g class:list={['node', n.kind]}>
+						<rect x={n.x} y={n.y} width={n.w} height={n.h} rx="8" />
+						<text class="t" x={n.x + n.w / 2} y={n.y + n.h / 2 - 4} text-anchor="middle">{n.t}</text>
+						<text class="s" x={n.x + n.w / 2} y={n.y + n.h / 2 + 15} text-anchor="middle">{n.s}</text>
+					</g>
+				))}
+			</svg>
+		))
+	}
+	<figcaption>
+		<span class="sr-only">
+			O navegador chega ao Traefik, que confere o acesso com o portal e abre a app. O portal guarda
+			senhas cifradas e auditoria no Postgres dele, envia os pedidos ao agente e pode mandar métricas
+			e logs ao Elastic ou ao Grafana. A app e o agente rodam no container do sistema e chegam ao seu
+			banco só pelo filtro de SQL. O agente chega ao provedor de IA só pelo proxy de saída, direto ou
+			pelo broker de inferência.
+		</span>
+		Contorno tracejado: peça opcional.
+	</figcaption>
+</figure>
+
+<style>
+	.arch {
+		margin: 0;
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+		font-family: inherit;
+	}
+	.tall {
+		display: none;
+		max-width: 27rem;
+		margin-inline: auto;
+	}
+	.frame rect {
+		fill: color-mix(in srgb, var(--sl-color-gray-5) 22%, transparent);
+		stroke: var(--aidb-line);
+	}
+	.frame text {
+		fill: var(--sl-color-gray-3);
+		font-size: 13px;
+		font-weight: 560;
+	}
+	.node rect {
+		fill: var(--aidb-surface);
+		stroke: var(--sl-color-accent);
+		stroke-width: 1.25;
+	}
+	.node.ext rect {
+		stroke: var(--sl-color-gray-4);
+	}
+	.node.opt rect {
+		stroke: var(--sl-color-gray-4);
+		stroke-dasharray: 5 4;
+	}
+	.t {
+		fill: var(--sl-color-white);
+		font-size: 15px;
+		font-weight: 620;
+	}
+	.s {
+		fill: var(--sl-color-gray-2);
+		font-size: 12px;
+	}
+	.label {
+		fill: var(--sl-color-gray-2);
+		font-size: 12px;
+	}
+	.edge {
+		fill: none;
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 1.4;
+	}
+	.edge.opt {
+		stroke-dasharray: 5 4;
+	}
+	.head {
+		fill: none;
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 1.4;
+	}
+	figcaption {
+		margin-top: 1rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+	@media (max-width: 60rem) {
+		.wide {
+			display: none;
+		}
+		.tall {
+			display: block;
+		}
+	}
+</style>

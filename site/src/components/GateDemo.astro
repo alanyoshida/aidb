@@ -3,17 +3,17 @@
 // As classificações seguem as regras do gate (docs/seguranca.md); os comandos são ilustrativos.
 const rows = [
 	{ sql: "SELECT nome, cidade FROM clientes WHERE cidade = 'Recife'", cls: 'normal', ok: true, why: 'leitura' },
-	{ sql: "UPDATE pedidos SET status = 'enviado' WHERE id = 1042", cls: 'normal', ok: true, why: 'escopo por chave' },
+	{ sql: "UPDATE pedidos SET status = 'enviado' WHERE id = 1042", cls: 'normal', ok: true, why: 'altera um registro' },
 	{ sql: "DELETE FROM pedidos WHERE status = 'cancelado'", cls: 'confirmável', ok: false, why: 'apaga em massa' },
-	{ sql: 'DELETE FROM clientes', cls: 'confirmável', ok: false, why: 'sem WHERE' },
-	{ sql: 'DROP TABLE itens_pedido', cls: 'bloqueada', ok: false, why: 'DDL' },
+	{ sql: 'DELETE FROM clientes', cls: 'confirmável', ok: false, why: 'apaga a tabela inteira' },
+	{ sql: 'DROP TABLE itens_pedido', cls: 'bloqueada', ok: false, why: 'exclui a tabela' },
 ];
 ---
 
 <div class="gate not-content" data-gate-demo>
 	<div class="legend" aria-hidden="true">
 		<span>comando do agente ou da app</span>
-		<span>gate</span>
+		<span>filtro</span>
 		<span>banco</span>
 	</div>
 	<ol>

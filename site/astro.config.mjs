@@ -21,7 +21,7 @@ export default defineConfig({
 		starlight({
 			title: 'AIDB',
 			description:
-				'Apps administrativas geradas por um agente de IA sobre o seu banco de dados, com o agente confinado pelo kernel e cada SQL classificada antes de chegar ao banco.',
+				'Peça em português e um agente de IA cria a app conectada ao seu banco de dados. Ele trabalha isolado, não vê a senha do banco e tem cada comando analisado antes de chegar aos dados.',
 			defaultLocale: 'root',
 			locales: { root: { label: 'Português', lang: 'pt-BR' } },
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },

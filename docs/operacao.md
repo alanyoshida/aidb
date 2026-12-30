@@ -28,9 +28,9 @@ O portal de produção só serve sistemas só implantação: roda as versões ap
 
 1. Construa a imagem base dos sistemas no host: `docker build -t appaiforge/base:1.20.3 -f base-image/Dockerfile base-image`.
 2. Copie `deploy/production.env.example` para `deploy/production.env` e preencha:
-   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
+   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN`, `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
    - **Admin de emergência:** `APPAIFORGE_BREAKGLASS_EMAIL` e `APPAIFORGE_BREAKGLASS_PASSWORD_HASH`. Ponha o hash entre aspas simples, porque ele tem `$`.
-   - **Endereços:** `APPAIFORGE_PUBLIC_BASE_URL` e, se o GitLab vê o portal por outro endereço, `APPAIFORGE_WEBHOOK_BASE_URL`.
+   - **Endereços:** `APPAIFORGE_PUBLIC_BASE_URL`, que precisa começar com `https://`, e, se o GitLab vê o portal por outro endereço, `APPAIFORGE_WEBHOOK_BASE_URL`.
 
    O arquivo preenchido está no `.gitignore`: nunca o versione.
 3. Crie o banco e aplique as migrações antes da primeira subida:
@@ -130,6 +130,8 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    ```
    No Kubernetes, publique as duas no registro do cluster (ou carregue-as no kind) antes do `helm upgrade`.
    - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
+   - **Kubernetes:** a reconciliação recria os Pods de sistema que ainda usam a imagem anterior.
+   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado.
 4. **Catálogo de conexões** (a partir da versão com o [ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
    A migração converte cada conexão existente em item do catálogo, já autorizado e ativo no sistema
    de origem com o mesmo nome como alias: nenhuma app perde acesso. Os donos deixam de cadastrar
@@ -137,9 +139,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    (*Administração* → *Usuários* no modo local, papel `db_manager` no IdP no modo SSO). Até lá, só o
    admin cadastra e autoriza conexões. Voltar à versão anterior só é possível enquanto nenhuma
    conexão tiver sido autorizada para mais de um sistema; depois disso, restaure o backup do banco.
-   - **Kubernetes:** a reconciliação recria os Pods de sistema que ainda usam a imagem anterior.
-   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado.
-4. **Helm, vindo de uma versão sem o Traefik no chart** (antes da change `gateway-api-traefik-subchart`): o `helm upgrade` não instala os CRDs de `crds/` (só o `helm install` faz isso), e sem eles o upgrade falha em `no matches for kind "GatewayClass"`. Aplique antes os da Gateway API (`kubectl apply --server-side -f deploy/helm/appaiforge-portal/crds/`) e, se o cluster ainda não tiver os do Traefik, os do chart dele (ver "CRDs ao atualizar o Traefik" na seção 7). Se o Traefik do cluster era um release à parte, os dois disputariam as mesmas portas. Escolha um caminho antes do `helm upgrade`:
+5. **Helm, vindo de uma versão sem o Traefik no chart** (antes da change `gateway-api-traefik-subchart`): o `helm upgrade` não instala os CRDs de `crds/` (só o `helm install` faz isso), e sem eles o upgrade falha em `no matches for kind "GatewayClass"`. Aplique antes os da Gateway API (`kubectl apply --server-side -f deploy/helm/appaiforge-portal/crds/`) e, se o cluster ainda não tiver os do Traefik, os do chart dele (ver "CRDs ao atualizar o Traefik" na seção 7). Se o Traefik do cluster era um release à parte, os dois disputariam as mesmas portas. Escolha um caminho antes do `helm upgrade`:
    - desinstale o release antigo (`helm uninstall traefik -n traefik`) e deixe o chart instalar o dele. A entrada fica fora do ar até o Traefik novo ficar pronto;
    - ou mantenha o Traefik antigo com `traefik.enabled=false`. No modo `ingressroute` (padrão) não é preciso mais nada. No modo `gateway`, ligue antes o provider `kubernetesGateway` nesse Traefik, instale os CRDs da Gateway API, crie um `Gateway` nele e informe-o em `gateway.existing.name` e `gateway.existing.namespace`.
 
