@@ -115,7 +115,7 @@ def test_seed_e_idempotente_nao_duplica_nem_reseta_edicao_do_editor(editor):
     assert "minha-api.exemplo.com" in after
 
 
-def test_add_allowed_domain_e_idempotente():
+def test_add_allowed_domain_e_idempotente(clean_db):
     from appaiforge import auth
     from appaiforge.models import UserType
 
