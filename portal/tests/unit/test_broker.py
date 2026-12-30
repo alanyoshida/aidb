@@ -82,7 +82,7 @@ def test_inference_context_com_execucao_ativa(owner_system):
     assert ctx["run_id"] == run_id
 
 
-def test_inference_context_sistema_inexistente():
+def test_inference_context_sistema_inexistente(clean_db):
     assert inference_context("nao-existe") is None
 
 

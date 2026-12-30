@@ -444,18 +444,6 @@ def test_troca_de_credencial_propaga_ao_sidecar(system, docker_env, live_pg, reg
                 cur.execute(f"ALTER USER \"{live_pg['username']}\" WITH PASSWORD '{escaped}'")
 
 
-@pytest.fixture()
-def hardened_image(monkeypatch):
-    """Imagem base com a identidade não-root (ADR 0018) — não é a tag de
-    produção (appaiforge/base:<versão do portal>); evita afetar sistemas reais do host."""
-    monkeypatch.setenv("APPAIFORGE_BASE_IMAGE", "appaiforge/base:adr18-test")
-    from appaiforge.config import get_settings
-
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
-
-
 def _set_mode_and_provision(system, mode):
     from appaiforge.db import session_scope
     from appaiforge.models import System as SystemModel
@@ -468,7 +456,7 @@ def _set_mode_and_provision(system, mode):
     return system
 
 
-def test_container_reduzido_sobe_sem_root_e_sem_capabilities(system, hardened_image):
+def test_container_reduzido_sobe_sem_root_e_sem_capabilities(system):
     """Task 5.1: modo reduzido não-root, sem capability nenhuma, sem escalada."""
     from appaiforge.edge import system_container_name
     from appaiforge.models import ExecutionMode
@@ -487,7 +475,7 @@ def test_container_reduzido_sobe_sem_root_e_sem_capabilities(system, hardened_im
     assert "uid=0(root)" not in out
 
 
-def test_container_legacy_sobe_como_root_explicito(system, hardened_image):
+def test_container_legacy_sobe_como_root_explicito(system):
     """Task 5.1/D5: sistema legacy sobrescreve o padrão não-root da imagem com root."""
     from appaiforge.edge import system_container_name
     from appaiforge.models import ExecutionMode
@@ -504,7 +492,7 @@ def test_container_legacy_sobe_como_root_explicito(system, hardened_image):
 
 
 @pytest.mark.parametrize("mode_name", ["reduced", "legacy"])
-def test_agente_grava_no_workspace_nos_dois_modos(system, hardened_image, mode_name):
+def test_agente_grava_no_workspace_nos_dois_modos(system, mode_name):
     """Task 5.2: o workspace é gravável pelo agente em qualquer um dos modos."""
     from appaiforge.edge import system_container_name
     from appaiforge.models import ExecutionMode
@@ -518,7 +506,7 @@ def test_agente_grava_no_workspace_nos_dois_modos(system, hardened_image, mode_n
     assert "gravado" in result.output.decode()
 
 
-def test_workspace_de_sistema_reduzido_pertence_ao_agente_no_host(system, hardened_image):
+def test_workspace_de_sistema_reduzido_pertence_ao_agente_no_host(system):
     """Task 5.2: o diretório de workspace de um sistema novo já nasce com o
     dono do usuário do agente (verificado pelo lado do portal, que vê o
     mesmo bind do host)."""
@@ -533,7 +521,7 @@ def test_workspace_de_sistema_reduzido_pertence_ao_agente_no_host(system, harden
 
 
 @pytest.mark.parametrize("mode_name", ["reduced", "legacy"])
-def test_reconciliacao_preserva_o_modo_de_execucao(system, hardened_image, mode_name):
+def test_reconciliacao_preserva_o_modo_de_execucao(system, mode_name):
     """Task 5.4: container recriado pela reconciliação mantém a identidade
     de execução original do sistema."""
     from appaiforge.edge import system_container_name
@@ -554,7 +542,7 @@ def test_reconciliacao_preserva_o_modo_de_execucao(system, hardened_image, mode_
 
 
 @pytest.mark.parametrize("mode_name", ["reduced", "legacy"])
-def test_refresh_connections_preserva_o_modo_de_execucao(system, hardened_image, mode_name):
+def test_refresh_connections_preserva_o_modo_de_execucao(system, mode_name):
     """Task 5.4: recriação via refresh_connections (registro de conexão) também
     preserva o modo de execução original do sistema."""
     from appaiforge.edge import system_container_name
