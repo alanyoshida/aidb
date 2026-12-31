@@ -15,7 +15,8 @@ decisões desta etapa.
 container da app, e o caminho até o portal é HTTP. Com um token no cabeçalho, quem lesse esse tráfego teria o token e
 a credencial. Em vez disso, pedido e resposta são selados com Fernet, usando uma chave derivada da chave mestra, do
 sistema e de uma versão. Fernet já é a cifra do projeto, e a biblioteca está na imagem base. Alternativa: TLS entre
-sidecar e portal, que exigiria distribuir certificados.
+sidecar e portal, que exigiria distribuir certificados. Cada mensagem leva a operação e a direção (`op` no pedido,
+`reply` na resposta), para um pedido interceptado não ser devolvido ao gateway como resposta.
 
 **D2. A chave muda a cada criação do gateway.** A versão em `systems` sobe quando o sidecar é criado, e a chave do
 anterior deixa de valer.

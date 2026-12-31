@@ -113,7 +113,7 @@ O último teste troca `APPAIFORGE_SECRET_KEY` e `APPAIFORGE_SECRET_KEY_PREVIOUS`
 - `credential_revision(api) -> str`: `f"{secret_id}:{value_updated_at.isoformat()}"`.
 - `config_for(system_id: str) -> dict | None`: `{"revision", "internet_enabled", "routes": [{"alias", "secret_name", "base_url", "header_name", "header_prefix", "max_rpm", "credential_revision"}]}`; `alias` é `alias_key.lower()`; `revision` é o SHA-256 do restante em JSON ordenado; `None` se o sistema não existe.
 - `credential_for(system_id: str, alias: str) -> dict | None`: `{"value", "revision", "expires_in": None}`; `None` se o alias não está ativo.
-- Rotas `POST /internal/api-gateway/v1/{config,credential,calls}`: cabeçalho `x-aidb-apigw-system`, corpo selado de até 1 MiB. Todo pedido traz `nonce`, e a resposta selada o repete.
+- Rotas `POST /internal/api-gateway/v1/{config,credential,calls}`: cabeçalho `x-aidb-apigw-system`, corpo selado de até 1 MiB. Todo pedido traz `nonce` e `op` (`config`, `credential` ou `calls`), e o portal recusa com 401 se `op` não é a da rota. A resposta selada repete o `nonce` e traz `reply` com a operação, nunca `op`: assim um pedido devolvido ao gateway não passa por resposta. Os exemplos abaixo omitem `op` e `reply`.
   - `config`: pedido `{"nonce", "known"}`; se `known` é a revisão atual, responde só `{"nonce", "unchanged": true}`; senão, a configuração.
   - `credential`: pedido `{"nonce", "alias"}`; alias inativo responde **200** selado com `{"nonce", "unavailable": true}`.
   - `calls`: pedido `{"nonce", "calls"}`; grava no sistema do cabeçalho validado, ignorando qualquer `system_id` do corpo.
@@ -132,6 +132,8 @@ def test_pedido_selado_por_outro_sistema_e_401(...):
 def test_corpo_da_resposta_nao_contem_valor_nem_chave(...):      # VALOR e chave ausentes de response.content
 def test_registro_vai_para_o_sistema_da_chave(...):   # corpo cita system_id de Y; grava em X
 def test_corpo_acima_de_1_mib_e_413(...):
+def test_pedido_de_uma_operacao_nao_vale_em_outra_rota(...):     # op=config enviado a /credential -> 401
+def test_resposta_traz_reply_e_nao_op(...):
 ```
 
 - [ ] **Passo 2:** `uv run pytest tests/unit/test_gateway_delivery.py -q`. Esperado: falha.
@@ -148,7 +150,7 @@ def test_corpo_acima_de_1_mib_e_413(...):
 **Consome:** o contrato das rotas da tarefa 2.
 
 **Produz:**
-- `portal.py`: `PortalUnavailable`, `PortalDenied` (ambas `Exception`); `PortalClient(url, system_id, key, *, timeout=3.0)` com `async call(op: str, payload: dict) -> dict` e `async aclose()`. Gera o `nonce`, sela, envia e confere o `nonce` da resposta. 401: `PortalDenied`. Qualquer outra falha (rede, tempo esgotado, outro status, selo ou `nonce` errado): `PortalUnavailable`.
+- `portal.py`: `PortalUnavailable`, `PortalDenied` (ambas `Exception`); `PortalClient(url, system_id, key, *, timeout=3.0)` com `async call(op: str, payload: dict) -> dict` e `async aclose()`. Gera o `nonce`, sela com `op`, envia e confere o `nonce` e `reply == op` da resposta. 401: `PortalDenied`. Qualquer outra falha (rede, tempo esgotado, outro status, selo, `nonce` ou `reply` errado, campo obrigatório ausente): `PortalUnavailable`.
 - `state.py`: `RouteConfig` (dataclass congelada com os campos de `routes[]`); `Credential(value: str, revision: str)`;
   `CredentialUnavailable(Exception)`; e
 
@@ -188,11 +190,11 @@ def test_cem_chamadas_simultaneas_fazem_uma_consulta():             # portal pre
 def test_portal_lento_nao_e_consultado_a_cada_chamada():            # falha em t=0; t=1..4 sem nova tentativa
 ```
 
-Para `PortalClient`, com um servidor HTTP local: `test_trafego_nao_contem_chave_nem_valor`, `test_resposta_repetida_e_recusada` (nonce antigo) e `test_401_e_5xx_viram_erros_distintos`.
+Para `PortalClient`, com um servidor HTTP local: `test_trafego_nao_contem_chave_nem_valor`, `test_resposta_repetida_e_recusada` (nonce antigo), `test_pedido_refletido_nao_passa_por_resposta` e `test_401_e_5xx_viram_erros_distintos`.
 
 - [ ] **Passo 2:** `cd base-image/apigateway && ../../portal/.venv/bin/python -m pytest -q -p no:cacheprovider test_state.py`. Esperado: falha de importação.
 - [ ] **Passo 3:** implementar os dois arquivos.
-- [ ] **Passo 4:** repetir o comando. Esperado: 16 passam.
+- [ ] **Passo 4:** repetir o comando. Esperado: 17 passam.
 - [ ] **Passo 5:** commit `Buscar no portal a configuração e a credencial do gateway`.
 
 ---
