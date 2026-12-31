@@ -41,6 +41,8 @@ Agora a revogação vale para as próximas chamadas.
 
 - O portal entra no caminho das chamadas → tolerância de 15 minutos e consulta com limite de 3 segundos.
 - Relógios fora de sincronia recusariam pedidos → tolerância de 60 segundos.
+- Quem capturar um pedido de registro pode repeti-lo por 60 segundos e duplicar linhas da auditoria. Não expõe
+  credencial nem apaga registro; aceito, para o portal não ter de guardar os pedidos recentes.
 
 ## Migration Plan
 
