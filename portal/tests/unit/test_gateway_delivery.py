@@ -119,6 +119,28 @@ def test_revisao_muda_com_valor_limite_destino_e_internet(ctx):
     assert delivery.config_for(sid)["internet_enabled"] is False
 
 
+def test_revisao_muda_quando_o_alias_passa_a_outro_segredo(ctx):
+    sid = ctx["x"].id
+    antes, cred_antes = delivery.config_for(sid), delivery.credential_for(sid, "open_ai")
+    es.revoke_grant(ctx["grant_id"], actor=ctx["admin"])
+    novo = es.create_secret("OpenAI 2", "https://api.openai.com/v1", "Authorization", "sk-novo",
+                            header_prefix="Bearer ", actor=ctx["admin"])["id"]
+    gid = es.grant_secret(novo, sid, 60, "Open-AI", actor=ctx["admin"])["grant_id"]
+    es.activate(ctx["x"], gid, actor=ctx["owner"])
+
+    depois, cred_depois = delivery.config_for(sid), delivery.credential_for(sid, "open_ai")
+    assert depois["routes"][0]["alias"] == antes["routes"][0]["alias"] == "open_ai"
+    assert cred_depois["value"] == "sk-novo" and cred_depois["revision"] != cred_antes["revision"]
+    assert depois["routes"][0]["credential_revision"] == cred_depois["revision"]
+    assert depois["revision"] != antes["revision"]
+
+
+def test_sistema_apagado_depois_de_abrir_o_selo_e_401(client, ctx, monkeypatch):
+    monkeypatch.setattr(delivery, "config_for", lambda system_id: None)
+    response, _ = pedir(client, ctx, "config")
+    assert response.status_code == 401
+
+
 def test_config_e_credencial_de_sistema_inexistente(clean_db):
     assert delivery.config_for("inexistente") is None
     assert delivery.credential_for("inexistente", "openai") is None

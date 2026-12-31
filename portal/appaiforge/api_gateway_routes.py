@@ -60,6 +60,14 @@ async def api_gateway_calls(request: Request) -> JSONResponse:
     return JSONResponse({"recorded": recorded})
 
 
+class _UnknownSystem(Exception):
+    """O sistema do selo deixou de existir entre abrir o pedido e responder."""
+
+
+def _unauthorized() -> JSONResponse:
+    return JSONResponse({"error": "não autorizado"}, status_code=401)
+
+
 async def _read_limited(request: Request) -> bytes | None:
     """Corpo do pedido, ou None se passar do limite. Conta o que chega (o Content-Length pode faltar
     ou mentir) e para de ler no primeiro excesso."""
@@ -85,10 +93,13 @@ async def _sealed(request: Request, op: str, answer: Callable[[str, dict], dict 
     system_id = request.headers.get("x-aidb-apigw-system", "")
     opened = await run_in_threadpool(key.open_request, system_id, body)
     if opened is None or opened[0].get("op") != op:
-        return JSONResponse({"error": "não autorizado"}, status_code=401)
+        return _unauthorized()
     payload, seal_key = opened
     nonce = payload.get("nonce")
-    reply = await run_in_threadpool(answer, system_id, payload) if isinstance(nonce, str) and nonce else None
+    try:
+        reply = await run_in_threadpool(answer, system_id, payload) if isinstance(nonce, str) and nonce else None
+    except _UnknownSystem:
+        return _unauthorized()
     if reply is None:
         return JSONResponse({"error": "payload inválido"}, status_code=400)
     # `reply`, e nunca `op`: um pedido devolvido ao gateway não passa por resposta
@@ -96,11 +107,13 @@ async def _sealed(request: Request, op: str, answer: Callable[[str, dict], dict 
     return Response(sealed, media_type="application/octet-stream")
 
 
-def _answer_config(system_id: str, payload: dict) -> dict | None:
+def _answer_config(system_id: str, payload: dict) -> dict:
     from .services.gateway_delivery import config_for
 
     config = config_for(system_id)
-    if config is not None and payload.get("known") == config["revision"]:
+    if config is None:
+        raise _UnknownSystem
+    if payload.get("known") == config["revision"]:
         return {"unchanged": True}
     return config
 
