@@ -11,6 +11,7 @@ _OUTCOME_TAG = {
     "rate_limited": "recusada: limite", "unavailable": "recusada: indisponível", "internet_off": "recusada: internet",
     "blocked_destination": "recusada: destino", "upstream_failure": "falha do destino",
     "leak_blocked": "interrompida", "bad_request": "requisição inválida",
+    "credential_unavailable": "recusada: sem credencial",
 }
 
 

@@ -2,7 +2,8 @@
 
 - Catálogo (D1, spec external-secrets): só admin cria, edita, troca o valor e exclui. O valor é
   cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo, exceto `gateway_routes`, que
-  só o provisionamento do sidecar chama.
+  só o provisionamento do sidecar chama. Ao gateway que o pede numa rota selada, quem entrega o
+  valor é `gateway_delivery.credential_for`.
 - Autorização por sistema (spec external-secret-access): o admin autoriza com um limite de
   chamadas por minuto e um alias, que vira `EXTERNAL_API_<ALIAS>` na app; o dono liga e desliga.
 - Ativação só em sistema que isola o agente do gateway (D3) e num driver que oferece o gateway (D13).
@@ -19,7 +20,7 @@ import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select
@@ -616,6 +617,8 @@ class _ActiveApi:
     header_prefix: str
     value_encrypted: str
     max_rpm: int
+    secret_id: str
+    value_updated_at: datetime
 
 
 def _active_apis(system_id: str) -> list[_ActiveApi]:
@@ -631,6 +634,7 @@ def _active_apis(system_id: str) -> list[_ActiveApi]:
                 alias=g.alias or "", alias_key=g.alias_key or "", secret_name=sec.name,
                 description=sec.description or "", base_url=sec.base_url, header_name=sec.header_name,
                 header_prefix=sec.header_prefix or "", value_encrypted=sec.value_encrypted, max_rpm=g.max_rpm,
+                secret_id=sec.id, value_updated_at=sec.value_updated_at,
             )
             for g, sec in rows
         ]
@@ -740,7 +744,7 @@ def _refresh_systems(system_ids: list[str]) -> None:
 
 _OUTCOMES = {
     "ok", "upstream_error", "rate_limited", "unavailable", "internet_off", "blocked_destination",
-    "upstream_failure", "leak_blocked", "bad_request",
+    "upstream_failure", "leak_blocked", "bad_request", "credential_unavailable",
 }
 _MAX_BATCH = 500
 _last_purge = {"at": 0.0}
