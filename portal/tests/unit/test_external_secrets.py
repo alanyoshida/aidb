@@ -581,6 +581,47 @@ def test_registro_de_chamadas_saneia_e_corta(ctx):
     assert by_outcome["bad_request"]["status"] is None and len(by_outcome["bad_request"]["path"]) == 300
 
 
+def test_registro_invalido_nao_derruba_os_demais(ctx):
+    def bom(path):
+        return {"alias": "openai", "secret_name": "OpenAI", "method": "GET", "path": path, "status": 200,
+                "outcome": "ok", "request_bytes": 10, "response_bytes": 20, "duration_ms": 30}
+
+    ruins = {
+        "/nul\x00a": {"alias": "o\x00pen", "secret_name": "Open\x00AI", "method": "GE\x00T"},
+        "/solto\ud800b": {"alias": "o\udfffpen", "secret_name": "Open\ud800AI", "method": "GE\udc00T"},
+        "/infinito": {"status": float("inf"), "request_bytes": float("inf"), "response_bytes": float("-inf"),
+                      "duration_ms": float("nan")},
+        "/enorme": {"status": 10**30, "request_bytes": 10**30, "response_bytes": 2**31, "duration_ms": -(10**30)},
+        "/negativo": {"status": -1, "request_bytes": -1},
+        "/booleano": {"status": True, "request_bytes": True, "response_bytes": True, "duration_ms": True},
+        "/lista": {"outcome": ["ok"]},
+        "/objeto": {"outcome": {"ok": 1}},
+        "/cresce": {"method": "\u00df" * 10},  # maiúsculas de "ß" ocupam o dobro
+    }
+    lote = [bom("/antes")]
+    for path, campos in ruins.items():
+        lote += [{**bom(path), **campos}, "lixo", bom(path + "/vizinho")]
+    assert es.record_calls(ctx["x"].id, lote) == 1 + 2 * len(ruins)
+
+    calls = {c["path"]: c for c in es.list_calls(ctx["x"].id)}
+    assert len(calls) == 1 + 2 * len(ruins)
+    for path in ["/antes", *(p.replace("\x00", "").replace("\ud800", "") + "/vizinho" for p in ruins)]:
+        vizinho = {k: v for k, v in calls[path].items() if k not in ("path", "created_at")}
+        assert vizinho == {k: v for k, v in bom(path).items() if k != "path"}, path
+
+    for path in ("/nula", "/soltob"):
+        assert (calls[path]["alias"], calls[path]["secret_name"], calls[path]["method"]) == (
+            "open", "OpenAI", "GET")
+    numeros = ("status", "request_bytes", "response_bytes", "duration_ms")
+    top = 2**31 - 1
+    assert [calls["/infinito"][k] for k in numeros] == [None, 0, 0, 0]
+    assert [calls["/enorme"][k] for k in numeros] == [None, top, top, 0]
+    assert [calls["/negativo"][k] for k in numeros] == [None, 0, 20, 30]
+    assert [calls["/booleano"][k] for k in numeros] == [None, 0, 0, 0]
+    assert calls["/lista"]["outcome"] == calls["/objeto"]["outcome"] == "bad_request"
+    assert calls["/cresce"]["method"] == "S" * 10
+
+
 def test_retencao_apaga_o_que_passou_do_prazo(ctx):
     es.record_calls(ctx["x"].id, [{"alias": "a", "method": "GET", "path": "/", "outcome": "ok"}])
     with session_scope() as s:

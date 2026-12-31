@@ -747,18 +747,31 @@ _OUTCOMES = {
     "upstream_failure", "leak_blocked", "bad_request", "credential_unavailable",
 }
 _MAX_BATCH = 500
+_MAX_INT = 2**31 - 1  # maior valor das colunas inteiras
 _last_purge = {"at": 0.0}
 
 
 def _clip(value, size: int) -> str:
-    return str(value or "")[:size]
+    """Texto que o banco aceita: sem NUL nem substituto solto (que o UTF-8 não codifica), cortado."""
+    text = str(value or "").replace("\x00", "")
+    return text.encode("utf-8", "ignore").decode()[:size]
 
 
 def _int(value) -> int:
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
+    """Número de 0 a `_MAX_INT`; o que não for número vira 0."""
+    if isinstance(value, bool):
         return 0
+    try:
+        return min(max(0, int(value)), _MAX_INT)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _status(value) -> int | None:
+    """Status inteiro dentro da faixa da coluna, ou None."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_INT:
+        return None
+    return value
 
 
 def record_calls(system_id: str, calls: list[dict]) -> int:
@@ -769,12 +782,13 @@ def record_calls(system_id: str, calls: list[dict]) -> int:
     for c in calls[:_MAX_BATCH]:
         if not isinstance(c, dict):
             continue
-        outcome = c.get("outcome") if c.get("outcome") in _OUTCOMES else "bad_request"
-        status = c.get("status")
+        outcome = c.get("outcome")
+        if not isinstance(outcome, str) or outcome not in _OUTCOMES:
+            outcome = "bad_request"
         rows.append(ExternalApiCall(
             system_id=_clip(system_id, 32), alias=_clip(c.get("alias"), 120),
-            secret_name=_clip(c.get("secret_name"), 120), method=_clip(c.get("method"), 10).upper(),
-            path=_clip(c.get("path"), 300).split("?", 1)[0], status=status if isinstance(status, int) else None,
+            secret_name=_clip(c.get("secret_name"), 120), method=_clip(str(c.get("method") or "").upper(), 10),
+            path=_clip(c.get("path"), 300).split("?", 1)[0], status=_status(c.get("status")),
             outcome=outcome, request_bytes=_int(c.get("request_bytes")),
             response_bytes=_int(c.get("response_bytes")), duration_ms=_int(c.get("duration_ms")),
         ))
