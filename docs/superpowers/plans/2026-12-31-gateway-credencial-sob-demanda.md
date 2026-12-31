@@ -46,7 +46,7 @@ sidecar, um cliente do portal e um estado em memória alimentam o `Gateway` atua
 
 ---
 
-### Tarefa 1: chave do gateway por sistema
+### Task 1: chave do gateway por sistema
 
 **Arquivos:** criar `portal/appaiforge/api_gateway_key.py`, `portal/migrations/versions/c3e4f5a6b7d8_api_gateway_key_version.py`,
 `portal/tests/unit/test_api_gateway_key.py`; alterar `portal/appaiforge/master_key.py:27-29,107`, `portal/appaiforge/models.py:211`.
@@ -100,7 +100,7 @@ O último teste troca `APPAIFORGE_SECRET_KEY` e `APPAIFORGE_SECRET_KEY_PREVIOUS`
 
 ---
 
-### Tarefa 2: rotas seladas no portal
+### Task 2: rotas seladas no portal
 
 **Arquivos:** criar `portal/appaiforge/services/gateway_delivery.py`, `portal/tests/unit/test_gateway_delivery.py`; alterar
 `portal/appaiforge/api_gateway_routes.py`, `portal/appaiforge/services/external_secrets.py:606-640,741-744`,
@@ -141,7 +141,7 @@ def test_corpo_acima_de_1_mib_e_413(...):
 
 ---
 
-### Tarefa 3: cliente do portal e estado no gateway
+### Task 3: cliente do portal e estado no gateway
 
 **Arquivos:** criar `base-image/apigateway/portal.py`, `base-image/apigateway/state.py`, `base-image/apigateway/test_state.py`.
 
@@ -197,7 +197,7 @@ Para `PortalClient`, com um servidor HTTP local: `test_trafego_nao_contem_chave_
 
 ---
 
-### Tarefa 4: gateway e sidecar usando o estado
+### Task 4: gateway e sidecar usando o estado
 
 **Arquivos:** alterar `base-image/apigateway/gateway.py`, `sidecar.py`, `test_gateway.py`, `base-image/Dockerfile:89`.
 
@@ -231,7 +231,7 @@ def test_sidecar_sem_chave_sai_com_erro_sem_imprimir_ambiente():
 
 ---
 
-### Tarefa 5: driver Docker e mudanças sem recriar
+### Task 5: driver Docker e mudanças sem recriar
 
 **Arquivos:** alterar `portal/appaiforge/provisioning.py:690-727`, `drivers/docker_driver.py:179,308-362`, `drivers/base.py:91`,
 `services/external_secrets.py` (docstring, `delete_secret:359`, `gateway_routes:653`, `refresh_gateways:707`), `tests/unit/test_external_secrets.py`.
@@ -267,7 +267,7 @@ def test_excluir_segredo_nao_recria_o_sistema(...):            # refreshes["syst
 
 ---
 
-### Tarefa 6: configuração e documentação
+### Task 6: configuração e documentação
 
 **Arquivos:** `deploy/docker-compose.yml:109-111`, `deploy/docker-compose.e2e.yml:100`, `deploy/docker-compose.production.yml:89`,
 `deploy/production.env.example:12`, `portal/appaiforge/api_gateway_routes.py`, `portal/appaiforge/main.py:49`,
@@ -281,7 +281,7 @@ def test_excluir_segredo_nao_recria_o_sistema(...):            # refreshes["syst
 
 ---
 
-### Tarefa 7: prova com Docker real e entrega
+### Task 7: prova com Docker real e entrega
 
 **Arquivos:** `portal/tests/integration/test_api_gateway.py`, `portal/tests/integration/conftest.py`, `portal/tests/e2e/test_segredos_externos.py`.
 
