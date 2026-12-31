@@ -98,23 +98,30 @@ def test_conteudo_que_nao_e_objeto_json_e_recusado(ctx, conteudo):
     assert key.open_request(ctx["x"].id, Fernet(k).encrypt(conteudo)) is None
 
 
-def test_troca_da_chave_mestra(ctx, monkeypatch):
+def test_pedido_de_cerca_de_50_segundos_ainda_abre(ctx):
+    k = key.rotate(ctx["x"].id)
+    recente = Fernet(k).encrypt_at_time(b"{}", int(time.time()) - 50)
+    assert key.open_request(ctx["x"].id, recente) == ({}, k)
+
+
+def test_json_aninhado_demais_e_recusado(ctx):
+    k = key.rotate(ctx["x"].id)
+    fundo = Fernet(k).encrypt(b'{"a":' * 100_000)
+    assert key.open_request(ctx["x"].id, fundo) is None
+
+
+def test_troca_da_chave_mestra(ctx, keys):
     k = key.rotate(ctx["x"].id)
     antiga = get_settings().secret_key
 
-    def chaveiro(anteriores: str) -> None:
-        monkeypatch.setenv("APPAIFORGE_SECRET_KEY", "nova-chave-mestra")
-        monkeypatch.setenv("APPAIFORGE_SECRET_KEY_PREVIOUS", anteriores)
-        get_settings.cache_clear()
-
     # com a anterior no chaveiro: o gateway que já existe continua aceito
-    chaveiro(antiga)
+    keys("nova-chave-mestra", antiga)
     assert key.open_request(ctx["x"].id, key.seal(k, {"a": 1})) == ({"a": 1}, k)
     atual = key.emit(ctx["x"].id, 1)
     assert atual != k
     assert key.accepted_fingerprints(ctx["x"].id) == {key.fingerprint(k), key.fingerprint(atual)}
 
     # sem a anterior: a chave antiga deixa de valer
-    chaveiro("")
+    keys("nova-chave-mestra")
     assert key.open_request(ctx["x"].id, key.seal(k, {"a": 1})) is None
     assert key.fingerprint(k) not in key.accepted_fingerprints(ctx["x"].id)

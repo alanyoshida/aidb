@@ -81,7 +81,8 @@ def seal(key: str, payload: dict) -> bytes:
 def open_request(system_id: str, body: bytes) -> tuple[dict, str] | None:
     """Abre um pedido selado e devolve (conteúdo, chave que abriu), para a resposta usar a mesma.
 
-    None para sistema inexistente, selo inválido ou vencido e conteúdo que não é objeto JSON.
+    None para sistema inexistente, selo inválido ou vencido e conteúdo que não é objeto JSON (inclusive
+    aninhado além do que o `json` aguenta).
     """
     for key in _accepted_keys(system_id):
         try:
@@ -90,7 +91,7 @@ def open_request(system_id: str, body: bytes) -> tuple[dict, str] | None:
             continue
         try:
             payload = json.loads(content)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return (payload, key) if isinstance(payload, dict) else None
     return None
