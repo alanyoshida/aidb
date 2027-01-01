@@ -103,7 +103,8 @@ O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que r
 O acesso à internet, o modo restrito e a lista de domínios de cada sistema mudam sem recriar o Pod. A lista fica no
 ConfigMap `<pod>-egress`, montado só no container do proxy de saída, que a relê a cada segundo. No `kind`, cada troca
 valeu em até 2,2 segundos. As conexões abertas para um destino retirado caem; as outras seguem. Se a API do cluster
-falhar no meio da troca, a reconciliação seguinte a completa.
+falhar no meio da troca, a reconciliação seguinte a completa (5 minutos por
+padrão); até lá vale a lista antiga.
 
 Cada sistema tem uma `NetworkPolicy` com o nome do Pod, criada antes dele e reaplicada pela
 reconciliação: entrada só do Traefik (porta da app) e do portal (app e harness); saída só para o

@@ -27,4 +27,6 @@ regexes = [
   '''sup3r-senha-do-banco''',
   # placeholder dos exemplos de curl (README.md, docs/llm-e-broker.md)
   '''Bearer SUA_CHAVE''',
+  # host internacionalizado (punycode) de exemplo em portal/tests/unit/test_internal_destinations.py
+  '''"xn--ao-eja4a\.exemplo\.com"''',
 ]

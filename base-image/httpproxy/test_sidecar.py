@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+import proxy
 import sidecar
 
 
@@ -100,7 +101,10 @@ def test_tirar_o_destino_corta_o_tunel_aberto_e_so_ele(tmp_path, monkeypatch):
         assert b"200" in l1 and b"200" in l2
 
         arquivo.write_text(f'[["localhost", {fica}]]')
-        assert await asyncio.wait_for(r2.read(), 5) == b""  # cortado
+        try:
+            assert await asyncio.wait_for(r2.read(), 5) == b""  # cortado
+        except ConnectionResetError:
+            pass
         w1.write(b"oi")
         assert await asyncio.wait_for(r1.readexactly(2), 5) == b"oi"  # o outro segue
         _, w3, l3 = await abrir(proxy, sai)
@@ -111,5 +115,41 @@ def test_tirar_o_destino_corta_o_tunel_aberto_e_so_ele(tmp_path, monkeypatch):
         await asyncio.gather(processo, return_exceptions=True)
         for servidor in ecos:
             servidor.close()
+
+    asyncio.run(cenario())
+
+
+def test_tirar_o_destino_corta_a_requisicao_http_em_andamento():
+    """Sem CONNECT, e com o destino parado: o corte não espera ninguém ler nem responder."""
+    async def cenario():
+        recebeu, fechou = asyncio.Event(), asyncio.Event()
+
+        async def parado(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            recebeu.set()
+            try:
+                await reader.read()
+            except ConnectionResetError:
+                pass
+            fechou.set()
+            writer.close()
+
+        destino = await asyncio.start_server(parado, "127.0.0.1", 0)
+        porta = destino.sockets[0].getsockname()[1]
+        viva = proxy.LiveAllowList(proxy.AllowList.from_pairs([("localhost", porta)]))
+        servidor = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(r, w, viva, lambda *a: None), "127.0.0.1", 0)
+        reader, writer = await asyncio.open_connection(*servidor.sockets[0].getsockname())
+        writer.write(f"GET http://localhost:{porta}/ HTTP/1.1\r\n\r\n".encode())
+        await asyncio.wait_for(recebeu.wait(), 5)
+        assert viva.replace(proxy.AllowList.empty()) == 1
+        await asyncio.wait_for(fechou.wait(), 5)
+        try:
+            assert await asyncio.wait_for(reader.read(), 5) == b""
+        except ConnectionResetError:
+            pass
+        writer.close()
+        servidor.close()
+        destino.close()
 
     asyncio.run(cenario())

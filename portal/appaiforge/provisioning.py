@@ -800,8 +800,8 @@ def refresh_api_gateway(system: System) -> None:
 
 @_holding_system_lock
 def refresh_https_allowlist(system: System) -> None:
-    """Recria só o sidecar do proxy HTTP(S) de saída com a allow-list
-    recalculada (change `agent-https-forward-proxy`, controles da seção 4)
+    """Aplica ao proxy HTTP(S) de saída a allow-list recalculada, sem tocar no agente (no Docker
+    recria o sidecar; no Kubernetes troca a lista que ele relê) (change `agent-https-forward-proxy`, controles da seção 4)
     — bem mais leve que `refresh_connections` (que recria o container do
     sistema inteiro, interrompendo sessões): internet habilitada, modo
     restrito e a lista de domínios não mudam nenhuma env do container do

@@ -206,6 +206,9 @@ async def _relay(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
             _pump(client_reader, up_writer),
             _pump(up_reader, client_writer),
         )
+    except asyncio.CancelledError:  # corte: `close()` ainda entregaria o que está no buffer
+        up_writer.transport.abort()
+        raise
     finally:
         up_writer.close()
         client_writer.close()
@@ -263,6 +266,9 @@ async def handle_client(client_reader: asyncio.StreamReader, client_writer: asyn
             await up_writer.drain()
             await _forward_request_body(client_reader, up_writer, headers)
             await _pump(up_reader, client_writer)
+        except asyncio.CancelledError:
+            up_writer.transport.abort()
+            raise
         finally:
             up_writer.close()
     except ProtocolError as exc:
@@ -271,7 +277,7 @@ async def handle_client(client_reader: asyncio.StreamReader, client_writer: asyn
     except (asyncio.IncompleteReadError, ConnectionResetError):
         pass
     except asyncio.CancelledError:  # destino retirado da lista (`LiveAllowList.replace`) ou proxy saindo
-        client_writer.close()
+        client_writer.transport.abort()
         raise
 
 
