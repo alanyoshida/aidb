@@ -29,7 +29,7 @@ O gateway SHALL enviar a credencial a um endereço de rede privada, ou por `http
 - **THEN** o gateway repassa a chamada com a credencial
 
 #### Scenario: Destino retirado da lista
-- **WHEN** o destino sai da lista, o portal volta com a configuração nova e a app chama a API 5 segundos depois
+- **WHEN** um destino em `http` ou em rede privada sai da lista, sem a opção global de destinos privados, o portal volta com a configuração nova e a app chama a API 5 segundos depois
 - **THEN** o gateway recusa a chamada sem enviar a credencial, e as outras APIs do sistema seguem atendidas
 
 #### Scenario: Nome declarado que aponta para metadados

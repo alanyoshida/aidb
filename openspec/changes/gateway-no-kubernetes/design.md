@@ -30,8 +30,9 @@ ignorá-la em silêncio deixaria uma API fora do ar sem explicação. Alternativ
 admin da tela abriria a rede interna às apps.
 
 **D6. O portal marca a rota como interna, e o gateway obedece.** A marca vai na configuração selada e é calculada a cada
-consulta. Tirar um destino da lista e reiniciar o portal o bloqueia em até 5 segundos depois da volta. Uma rota recusada
-não derruba as outras: só o alias dela responde erro.
+consulta. Tirar da lista um destino em `http` ou em rede privada e reiniciar o portal o bloqueia em até 5 segundos depois
+da volta. Um `https` público, ou privado com a opção global ligada, volta a ser um destino comum e segue atendido: para
+cortá-lo, desative a API. Uma rota recusada não derruba as outras: só o alias dela responde erro.
 
 **D7. Metadados de nuvem e loopback são recusados sempre**, pelo IP resolvido. `169.254.0.0/16` e `fe80::/10` já eram;
 entram `fd00:ec2::254` e `100.100.100.200`, que estão em faixas privadas comuns.
