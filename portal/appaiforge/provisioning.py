@@ -844,8 +844,9 @@ def reconcile() -> None:
       sistema recriado com sucesso volta a ativo sem mensagem; falha ao recriar deixa em erro;
     - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada. O
       gateway de saída não vigente (chave, configuração do portal, imagem base ou rede do container
-      do sistema diferentes das atuais) é trocado, desde que a imagem esteja disponível, e o que
-      sobrou num sistema sem API externa ativa é removido;
+      do sistema diferentes das atuais) é trocado, desde que a imagem esteja no host (a passada a
+      baixa antes, se faltar e algum sistema a usar), e o que sobrou num sistema sem API externa
+      ativa é removido;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o
@@ -861,8 +862,12 @@ def reconcile() -> None:
     inesperado num sistema (API do Docker ou do cluster fora do ar, por exemplo) vai para o log,
     não muda o estado dele e não interrompe a passada."""
     from .drivers import get_driver
+    from .services.external_secrets import any_system_uses_apis
 
     driver = get_driver()
+    if any_system_uses_apis():
+        # antes de qualquer trava: um download demorado não pode segurar uma revogação
+        driver.fetch_gateway_image()
     with session_scope() as s:
         system_ids = [sys.id for sys in s.execute(select(System)).scalars()]
     for system_id in system_ids:

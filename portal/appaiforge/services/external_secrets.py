@@ -649,6 +649,17 @@ def has_active_apis(system_id: str) -> bool:
         ).first() is not None
 
 
+def any_system_uses_apis() -> bool:
+    """Algum sistema que a reconciliação confere tem API externa ativa."""
+    with session_scope() as s:
+        return s.execute(
+            select(ExternalSecretGrant.id).join(System, System.id == ExternalSecretGrant.system_id).where(
+                ExternalSecretGrant.active.is_(True),
+                System.status.not_in([SystemStatus.archived, SystemStatus.provisioning]),
+            ).limit(1)
+        ).first() is not None
+
+
 def app_env(system_id: str) -> dict[str, str]:
     """`EXTERNAL_API_<ALIAS>` da app: só o endereço local do gateway, nunca o valor."""
     return {env_name(a.alias_key): gateway_url(a.alias_key) for a in _active_apis(system_id)}

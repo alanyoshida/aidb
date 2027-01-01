@@ -203,9 +203,15 @@ class DockerProvisioningDriver:
                     else:
                         log.error("gateway de saída antigo de %s não pôde ser removido e segue sem a mudança pedida",
                                   system.slug)
-            if not _gateway_image_ready(client, system.slug):
+            if not _gateway_image_ready(client, system.slug, pull=True):
                 return
         self._provision_apigateway_sidecar(system, system_container_id)
+
+    def fetch_gateway_image(self) -> None:
+        try:
+            _find_gateway_image(_docker(), pull=True)
+        except Exception as exc:  # noqa: BLE001 - sem a imagem, a passada segue com os gateways que existem
+            log.warning("imagem do gateway de saída indisponível: %s", exc)
 
     def publish(self, system: System) -> None:
         from .. import edge
@@ -348,7 +354,9 @@ class DockerProvisioningDriver:
         name = _p.apigateway_sidecar_name(system.slug)
         _ensure_ours(client, name, system.id)
         if not has_active_apis(system.id):
-            _remove_container_if_exists(client, name)
+            if not _remove_container_if_exists(client, name):
+                log.error("gateway de saída de %s, sem API ativa, não pôde ser removido; a reconciliação tenta de novo",
+                          system.slug)
             return
         # Girar invalida na hora a chave do sidecar em execução. Vem antes da remoção para que, se
         # falhar, ele continue atendendo; quem troca um em execução confere antes a imagem
@@ -405,7 +413,7 @@ class DockerProvisioningDriver:
                 _revive_sidecar(sidecar, system_id, slug, system_restarted)
                 return
             reason = "não vigente"
-        if not _gateway_image_ready(client, slug):
+        if not _gateway_image_ready(client, slug, pull=False):
             if sidecar is not None and _shares_network(sidecar, system_container_id):
                 _revive_sidecar(sidecar, system_id, slug, system_restarted)
             return
@@ -488,29 +496,39 @@ _failed_pulls: dict[str, tuple[float, str]] = {}
 _PULL_RETRY_SECONDS = 60
 
 
-def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
-    """A imagem do gateway está no host ou pôde ser baixada. Conferida antes de girar a chave e
-    remover o gateway em execução (menos o do modelo antigo, que `refresh_api_gateway` remove antes).
-    Depois de uma falha ao baixar, espera `_PULL_RETRY_SECONDS` para tentar de novo; no host, procura
-    sempre."""
+def _find_gateway_image(client: docker.DockerClient, *, pull: bool) -> None:
+    """Procura a imagem do gateway no host e, com `pull`, a baixa se faltar; sem ela, levanta. Depois
+    de uma falha ao baixar, espera `_PULL_RETRY_SECONDS` para tentar de novo."""
     from .. import provisioning as _p
 
     image = _p.get_settings().base_image
     try:
-        try:
-            client.images.get(image)
-        except docker.errors.ImageNotFound:
-            failed_at, error = _failed_pulls.get(image, (None, ""))
-            if failed_at is not None and time.monotonic() - failed_at < _PULL_RETRY_SECONDS:
-                raise RuntimeError(error) from None
-            try:
-                client.images.pull(image)
-            except Exception as exc:
-                _failed_pulls[image] = (time.monotonic(), str(exc))
-                raise
-            _failed_pulls.pop(image, None)
+        client.images.get(image)
+        return
+    except docker.errors.ImageNotFound:
+        pass
+    failed_at, error = _failed_pulls.get(image, (None, "não está no host"))
+    if not pull or (failed_at is not None and time.monotonic() - failed_at < _PULL_RETRY_SECONDS):
+        raise RuntimeError(error)
+    try:
+        client.images.pull(image)
+    except Exception as exc:
+        _failed_pulls[image] = (time.monotonic(), str(exc))
+        raise
+    _failed_pulls.pop(image, None)
+
+
+def _gateway_image_ready(client: docker.DockerClient, slug: str, *, pull: bool) -> bool:
+    """A imagem do gateway está no host ou, com `pull`, pôde ser baixada. Conferida antes de girar a
+    chave e remover o gateway em execução (menos o do modelo antigo, que `refresh_api_gateway` remove
+    antes). A reconciliação não baixa aqui, com a trava do sistema: `fetch_gateway_image` já tentou."""
+    from .. import provisioning as _p
+
+    try:
+        _find_gateway_image(client, pull=pull)
     except Exception as exc:  # noqa: BLE001 - não pode impedir o resto da reconciliação do sistema
-        log.warning("gateway de saída de %s à espera da imagem %s, indisponível: %s", slug, image, exc)
+        log.warning("gateway de saída de %s à espera da imagem %s, indisponível: %s", slug,
+                    _p.get_settings().base_image, exc)
         return False
     return True
 

@@ -93,6 +93,11 @@ class ProvisioningDriver(Protocol):
         API ativa. O vigente não é tocado: ele busca as mudanças no portal."""
         ...
 
+    def fetch_gateway_image(self) -> None:
+        """Deixa no host a imagem do gateway de saída, baixando-a se faltar. Chamado uma vez por
+        passada da reconciliação, sem nenhuma trava de sistema; não levanta."""
+        ...
+
     def publish(self, system: System) -> None:
         """Garante que `/apps/{slug}` roteia até a unidade de execução do sistema (idempotente).
         Chamado sempre depois de `provision()` ter sucesso — nunca antes."""

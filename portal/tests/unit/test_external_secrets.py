@@ -866,16 +866,18 @@ def test_refresh_ignora_sistema_arquivado(ctx, host, caplog):
     assert host.events == [] and "não foi possível reaplicar" not in caplog.text
 
 
-def _passada(ctx, monkeypatch) -> list[str]:
-    """Uma passada da reconciliação neste sistema; devolve as rotas republicadas."""
+def _passada(ctx, monkeypatch, status=SystemStatus.active) -> list[str]:
+    """Uma passada da reconciliação com o sistema X nesse estado; devolve as rotas republicadas."""
     from appaiforge import provisioning
     from appaiforge.drivers.docker_driver import DockerProvisioningDriver
 
     publicadas: list[str] = []
     monkeypatch.setattr(provisioning, "publish_app_by_slug", publicadas.append)
     with session_scope() as s:
-        s.get(System, ctx["x"].id).status = SystemStatus.active
-    provisioning._reconcile_system(DockerProvisioningDriver(), ctx["x"].id)
+        s.get(System, ctx["x"].id).status = status
+    monkeypatch.setattr("appaiforge.drivers.get_driver", DockerProvisioningDriver)
+    monkeypatch.setattr(provisioning, "_check_connections_health", lambda: None)
+    provisioning.reconcile()
     return publicadas
 
 
@@ -939,12 +941,73 @@ def test_imagem_nova_e_baixada_antes_de_trocar_o_sidecar(ctx, host, monkeypatch)
     host.events.clear()
     host.images.missing = {"appaiforge/base:nova"}
     _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
-    _reconcile(ctx)
+    _passada(ctx, monkeypatch)
     assert host.events == [("pull", "appaiforge/base:nova"), ("remove", SIDECAR), ("run", SIDECAR)]
     assert _vigente(ctx, host.by_name[SIDECAR])
     host.events.clear()
-    _reconcile(ctx)
+    _passada(ctx, monkeypatch)
     assert host.events == []
+
+
+def test_passada_baixa_a_imagem_sem_segurar_a_trava_do_sistema(ctx, host, monkeypatch):
+    from appaiforge.provisioning import system_operation_lock
+
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: uma revogação precisa removê-lo sem esperar o download
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    livre: list[bool] = []
+    baixar = host.images.pull
+
+    def tentar_a_trava():
+        trava = system_operation_lock(ctx["x"].id)
+        livre.append(trava.acquire(blocking=False))
+        if livre[-1]:
+            trava.release()
+
+    def pull(name):
+        outra = threading.Thread(target=tentar_a_trava)  # a trava é reentrante: só outra thread a disputa
+        outra.start()
+        outra.join(5)
+        baixar(name)
+
+    monkeypatch.setattr(host.images, "pull", pull)
+    _passada(ctx, monkeypatch)
+    assert livre == [True]
+    assert host.events == [("pull", "appaiforge/base:nova"), ("remove", SIDECAR), ("run", SIDECAR)]
+
+
+def test_passada_tenta_baixar_a_imagem_uma_vez_para_todos_os_sistemas(ctx, host, monkeypatch):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver, "_PULL_RETRY_SECONDS", 0)
+    es.activate(ctx["y"], _grant(ctx, _secret(ctx, "B"), ctx["y"]), actor=ctx["admin"])
+    host.put("appaiforge-sys-seg-y", ctx["y"].id)
+    host.put("appaiforge-sys-seg-y-httpsproxy", ctx["y"].id)
+    with session_scope() as s:
+        s.get(System, ctx["y"].id).status = SystemStatus.active
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    assert sorted(_passada(ctx, monkeypatch)) == ["seg-x", "seg-y"]
+    assert host.images.tries == 1 and host.events == []
+
+
+@pytest.mark.parametrize("caso", ["sem API ativa", "arquivado", "imagem no host"])
+def test_passada_nao_baixa_a_imagem_a_toa(ctx, host, monkeypatch, caso):
+    if caso == "sem API ativa":
+        _sem_api_ativa()
+    if caso != "imagem no host":
+        host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _passada(ctx, monkeypatch, SystemStatus.archived if caso == "arquivado" else SystemStatus.active)
+    assert host.images.tries == 0
+
+
+def test_falha_inesperada_ao_procurar_a_imagem_nao_interrompe_a_passada(ctx, host, monkeypatch):
+    def get(name):
+        raise ConnectionError("Docker fora do ar")
+
+    monkeypatch.setattr(host.images, "get", get)
+    assert _passada(ctx, monkeypatch) == ["seg-x"] and host.events == []
 
 
 @pytest.mark.parametrize(("modelo", "via"), [("antigo", "reconciliacao"), ("novo", "reconciliacao"),
@@ -1041,15 +1104,15 @@ def test_falha_ao_baixar_a_imagem_nao_e_repetida_a_cada_sistema(ctx, host, monke
     host.images.missing, host.images.offline = {"appaiforge/base:nova", "appaiforge/base:outra"}, True
     _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
     for slug in ("seg-x", "seg-y", "seg-z"):
-        assert docker_driver._gateway_image_ready(host, slug) is False
+        assert docker_driver._gateway_image_ready(host, slug, pull=True) is False
         assert f"{slug} " in caplog.text  # cada sistema que ficou para trás aparece no log
     assert host.images.tries == 1
     _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:outra")  # outra referência: tenta
-    assert docker_driver._gateway_image_ready(host, "seg-x") is False and host.images.tries == 2
+    assert docker_driver._gateway_image_ready(host, "seg-x", pull=True) is False and host.images.tries == 2
     _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
     agora[0] += 300  # a passada seguinte
     host.images.offline = False
-    assert docker_driver._gateway_image_ready(host, "seg-x") is True and host.images.tries == 3
+    assert docker_driver._gateway_image_ready(host, "seg-x", pull=True) is True and host.images.tries == 3
 
 
 def test_sem_a_imagem_o_sidecar_parado_e_religado_so_se_a_rede_dele_existe(ctx, host, monkeypatch):
@@ -1100,6 +1163,19 @@ def test_falha_ao_remover_o_sidecar_sem_api_ativa_so_avisa_e_e_repetida(ctx, hos
     host.fail = None
     _reconcile(ctx)
     assert host.events == [("remove", SIDECAR)]
+
+
+def test_falha_ao_remover_o_sidecar_ao_revogar_a_ultima_api_vai_para_o_log(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver.time, "sleep", lambda s: None)
+    host.put(SIDECAR, ctx["x"].id)
+    _sem_api_ativa()
+    host.fail = "remove"
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    erros = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(erros) == 1 and "seg-x" in erros[0] and "não pôde ser removido" in erros[0]
 
 
 def test_refresh_cria_o_sidecar_ausente(ctx, host):
