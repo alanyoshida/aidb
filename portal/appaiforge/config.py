@@ -200,7 +200,7 @@ class Settings(BaseSettings):
     # domínio. Desligado, o cadastro e o gateway recusam esses destinos (proteção contra SSRF).
     api_gateway_allow_private_destinations: bool = False
     # Arquivo PEM com autoridade certificadora adicional confiada pelo gateway (APIs com certificado
-    # de CA corporativa). Lido a cada conferência do sidecar; vazio = só as CAs públicas.
+    # de CA corporativa). O portal o lê na reconciliação e no provisionamento; vazio = só as CAs públicas.
     api_gateway_extra_ca_file: str = ""
     # "enforce" (default desde a task 7.3, por pedido do operador): o proxy
     # aplica a decisão de verdade — bloqueada e confirmável são recusadas na

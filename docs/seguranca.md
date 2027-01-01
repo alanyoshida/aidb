@@ -345,15 +345,16 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
   5 segundos, o gateway confere de novo no portal. Revogar, trocar o valor, mudar o limite ou desligar
   o acesso à internet vale para as chamadas seguintes em até esse prazo, sem recriar nada; as que já
   estavam em andamento terminam. Quando sai a última API ativa do sistema, o gateway é removido na
-  hora, e as chamadas em andamento caem. Exceção, na atualização de uma versão anterior ao ADR 0039: o
-  gateway antigo só recebe mudanças ao ser trocado, o que espera a imagem base nova estar disponível.
+  hora, e as chamadas em andamento caem. Na atualização de uma versão anterior ao ADR 0039, o gateway
+  antigo não consulta o portal: uma mudança pedida o troca na hora e, sem a imagem base nova, ele é
+  removido, e todas as APIs do sistema param até ela aparecer.
 - **Portal fora do ar, até 15 minutos.** Sem conseguir falar com o portal (rede, tempo limite de 3
   segundos ou erro), o gateway segue com a configuração e as credenciais que tem por até 15 minutos
   desde a última conferência, e depois responde 503. Nesse intervalo, uma revogação feita no portal
   não chega a um gateway que não o alcança. Já a recusa da chave do gateway não tem tolerância: ele
   descarta o que tem na memória.
-- **Valor recusado pelo destino.** Depois de um 401 do destino, o gateway busca a credencial de novo,
-  no máximo uma vez por minuto por alias.
+- **Valor recusado pelo destino.** A chamada que recebe 401 do destino não é repetida. O gateway busca
+  a credencial de novo na chamada seguinte, no máximo uma vez por minuto por alias.
 
 **Limite aceito**: a app, cujo código o agente escreve, usa a chave à vontade e pode repassar as
 respostas para qualquer lugar, porque a rede da app não é confinada. O gateway impede que o valor

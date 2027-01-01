@@ -56,7 +56,7 @@
 | `API_GATEWAY_MAX_RPM` | 600 | teto do limite de chamadas por minuto que o admin pode dar a uma autorização de segredo externo |
 | `API_GATEWAY_CALL_RETENTION_DAYS` | 30 | dias que o registro de chamadas a APIs externas fica guardado |
 | `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` | `false` | aceita destinos em rede privada e hosts sem domínio nos segredos externos (testes e APIs internas); loopback e metadados de nuvem nunca. Mudar troca os gateways na reconciliação seguinte, sem recriar os sistemas |
-| `API_GATEWAY_EXTRA_CA_FILE` | — | PEM com CA adicional confiada pelo gateway (APIs com certificado de CA corporativa), lido a cada conferência do gateway: mudar o conteúdo troca os gateways na reconciliação seguinte, sem recriar os sistemas. Ilegível ou fora de UTF-8, não troca o gateway em execução |
+| `API_GATEWAY_EXTRA_CA_FILE` | — | PEM com CA adicional confiada pelo gateway (APIs com certificado de CA corporativa), lido pelo portal na reconciliação e no provisionamento: mudar o conteúdo troca os gateways na reconciliação seguinte, sem recriar os sistemas. Ilegível ou fora de UTF-8, não troca o gateway em execução |
 | `SEED_DEMO_ADMIN` | — | `1` semeia o admin de dev quando não há usuários além do break-glass (nunca em produção) |
 | `DEMO_ADMIN_PASSWORD` | — | senha do admin de dev semeado. Vazio: senha aleatória, que sai uma única vez no log do portal |
 | `DESTINATION_ALLOW_LOOPBACK` | `false` | o teste de conexão de banco e a API do GitLab aceitam `localhost`/`127.0.0.1` como destino. Só para desenvolvimento; link-local e metadados de nuvem são sempre recusados |
