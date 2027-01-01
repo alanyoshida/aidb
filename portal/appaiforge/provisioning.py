@@ -142,11 +142,11 @@ def _provider_env(provider: str) -> dict[str, str]:
     return env
 
 
-def _broker_base(provider_id: str) -> str:
-    """BaseURL do broker vista pelo container do agente, por dialeto."""
+def _broker_base(agent: str) -> str:
+    """BaseURL do broker vista pelo container do agente. A CLI do Claude acrescenta `/v1/messages`; o
+    opencode acrescenta só a rota (`/messages`, `/responses`), também no provedor Anthropic."""
     base = get_settings().inference_broker_url.rstrip("/")
-    # Anthropic usa /v1/messages a partir da raiz; os demais usam o prefixo /v1.
-    return base if provider_id == "anthropic" else f"{base}/v1"
+    return base if agent == "claude-code" else f"{base}/v1"
 
 
 def _broker_credential_env(system: System) -> dict[str, str]:
@@ -411,18 +411,21 @@ def write_opencode_config(system: System, config_dir: str, manifest: list[dict])
     if provider is not None and provider["kind"] == "openai-compatible":
         models = {m: {} for m in (provider["models"] or [])}
         models.setdefault(system.model, {})
-        base_url = _broker_base(provider_id) if get_settings().inference_broker_enabled else provider["base_url"]
+        base_url = _broker_base("opencode") if get_settings().inference_broker_enabled else provider["base_url"]
         config["provider"] = {
             provider_id: {
                 "npm": "@ai-sdk/openai-compatible",
                 "name": provider["label"],
+                # o opencode só procura a credencial no ambiente de um provedor que não conhece se a
+                # variável for declarada; sem isto, chamava sem chave nenhuma
+                "env": [provider["env_name"]],
                 "options": {"baseURL": base_url},
                 "models": models,
             }
         }
     else:
         if get_settings().inference_broker_enabled:
-            base_url = _broker_base(provider_id)
+            base_url = _broker_base("opencode")
         else:
             base_url = provider["base_url"] if provider else None
             if not base_url and provider_id == "zhipuai":
@@ -467,7 +470,7 @@ def write_claude_code_config(system: System, config_dir: str, manifest: list[dic
 
     settings_payload: dict = {"env": {}}
     if get_settings().inference_broker_enabled:
-        settings_payload["env"]["ANTHROPIC_BASE_URL"] = _broker_base("anthropic")
+        settings_payload["env"]["ANTHROPIC_BASE_URL"] = _broker_base("claude-code")
     with open(os.path.join(config_dir, "settings.json"), "w") as f:
         json.dump(settings_payload, f, indent=2)
 

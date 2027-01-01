@@ -37,12 +37,22 @@ def validate_token(token: str | None, version: int) -> str | None:
     return inference_token.validate(token, version)
 
 
+# O que o agente pode chamar no LiteLLM. Lista fechada: o broker chama com a chave mestra, que também
+# abre a API administrativa, e um caminho com `..` chegaria a ela (change broker-no-chart).
+INFERENCE_PATHS = frozenset({"chat/completions", "responses", "messages", "messages/count_tokens"})
+
+# Cabeçalhos do agente que seguem; os demais (credenciais, controles `x-litellm-*`) ficam no broker.
+_FORWARDED_HEADERS = frozenset({
+    "accept", "accept-encoding", "content-type", "user-agent", "anthropic-version", "anthropic-beta", "openai-beta",
+})
+
+# Campos do corpo que o LiteLLM interpreta e que trocariam o modelo ou a atribuição, ou calariam o uso.
+_LITELLM_CONTROLS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "litellm_metadata", "no-log")
+
+
 def outbound_headers(headers: dict[str, str], api_key: str) -> dict[str, str]:
-    """Descarta a credencial do cliente e injeta a chave do broker no caminho de saída."""
-    out = {
-        k: v for k, v in headers.items()
-        if k.lower() not in {"authorization", "x-api-key", "host", "content-length"}
-    }
+    """Repassa só os cabeçalhos conhecidos e injeta a chave do broker no caminho de saída."""
+    out = {k: v for k, v in headers.items() if k.lower() in _FORWARDED_HEADERS}
     if api_key:
         out["Authorization"] = f"Bearer {api_key}"
     return out
@@ -56,6 +66,8 @@ def apply_context(body: dict, context: dict) -> dict:
     também impede que o agente peça um modelo fora do catálogo do sistema."""
     # Os três campos de atribuição vêm só do contexto do portal: o que o agente mandar neles é
     # descartado, senão ele atribuiria uso e custo a outro sistema (pentest A-26).
+    for key in _LITELLM_CONTROLS:
+        body.pop(key, None)
     meta = body.get("metadata")
     if not isinstance(meta, dict):
         meta = body["metadata"] = {}

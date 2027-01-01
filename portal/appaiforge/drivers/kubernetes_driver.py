@@ -42,7 +42,10 @@ class UnknownRoutingMode(ValueError):
     """`k8s_routing_mode` fora de `ROUTING_MODES`, ou modo gateway sem o Gateway configurado."""
 
 from ..models import ExecutionMode, System
+from .base import INFERENCE_DIRECT as _INFERENCE_DIRECT
 from .base import ComputeUnitNotFound, WorkspaceWriteError
+from .base import inference_route as _inference_route
+from .base import uses_broker as _uses_broker
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +72,10 @@ HTTPS_PROXY_CONTAINER = "httpsproxy"
 _ALLOWLIST_MOUNT = "/etc/httpsproxy"
 _ALLOWLIST_KEY = "allowed-hosts.json"
 _ALLOWLIST_ANNOTATION = "appaiforge.egress-allowlist"
+
+# Por onde o agente do Pod chega ao LLM: a credencial e o endereço vão no ambiente e na configuração
+# dele, que só mudam recriando o Pod (change broker-no-chart)
+_INFERENCE_ANNOTATION = "appaiforge.inference"
 
 _auth_mode_logged = False
 
@@ -150,7 +157,7 @@ class KubernetesProvisioningDriver:
             containers.append(_dbgate_container(system, manifest, settings))
         containers.append(_httpsproxy_container(settings))
         containers.append(_git_container(system, settings))
-        annotations = {_ALLOWLIST_ANNOTATION: allowlist}
+        annotations = {_ALLOWLIST_ANNOTATION: allowlist, _INFERENCE_ANNOTATION: _inference_route(system, settings)}
         if has_active_apis(system.id):
             # O Pod antigo já foi apagado: girar não tira a chave de um gateway em execução. Se a
             # criação falhar daqui em diante, a reconciliação recria o Pod com outra chave.
@@ -569,20 +576,36 @@ def system_network_policy(
 def _egress_tcp_ports(system: System, settings) -> list[int]:
     """Portas TCP de saída que o Pod do sistema usa (D4), fora as das APIs externas
     (`_api_egress`): as dos destinos do proxy HTTP(S) de saída (nenhuma com a internet desligada), a
-    de cada banco ativo (443 no BigQuery, que é HTTPS) e a do broker de inferência quando ligado. Sem
-    segredo: só host e porta do catálogo."""
+    de cada banco ativo (443 no BigQuery, que é HTTPS) e a do broker de inferência quando ligado, salvo se
+    ele tem regra própria (`_broker_peers`). Sem segredo: só host e porta do catálogo."""
     from .. import provisioning as _p
     from ..services.connections import active_connections
     from ..services.network_policy import final_https_allowlist
 
-    ports = {int(port) for _host, port in final_https_allowlist(system)}
+    destinations = set(final_https_allowlist(system))
+    own_rule = bool(_broker_peers(system, settings))
+    if own_rule:
+        destinations.discard(_p._broker_destination())
+    ports = {int(port) for _host, port in destinations}
     for conn in active_connections(system.id):
         port = 443 if conn.kind == "bigquery" else conn.port
         if port:
             ports.add(int(port))
-    if settings.inference_broker_enabled and getattr(system, "kind", "agent") != "deploy_only":
+    if _uses_broker(system, settings) and not own_rule:
         ports.add(_p._broker_connect_port())
     return sorted(ports)
+
+
+def _broker_peers(system: System, settings) -> list[tuple[list[dict], int]]:
+    """Regra de saída só para os Pods do broker, quando ele roda no cluster (change broker-no-chart):
+    vale mesmo com as faixas do cluster em `k8s_egress_except_cidrs`, e não abre a porta dele para
+    outros destinos."""
+    from .. import provisioning as _p
+
+    labels = _labels(settings.k8s_broker_pod_labels)
+    if not labels or not _uses_broker(system, settings):
+        return []
+    return [([_pod_peer(settings.k8s_broker_namespace, labels)], _p._broker_connect_port())]
 
 
 def _api_egress(system: System) -> tuple[list[int], list[tuple[list[dict], int]]]:
@@ -640,7 +663,7 @@ def _apply_network_policy(system: System, settings) -> None:
         harness_port=get_profile(system.agent_profile)["harness_port"],
         egress_tcp_ports=[*_egress_tcp_ports(system, settings), *api_ports],
         settings=settings,
-        internal_peers=internal_peers,
+        internal_peers=[*internal_peers, *_broker_peers(system, settings)],
     )
     api = _networking_api()
     try:
@@ -1015,6 +1038,8 @@ def _publish_allowlist(api: k8s.CoreV1Api, pod, system: System, settings) -> Non
                                  {"metadata": {"annotations": {_ALLOWLIST_ANNOTATION: digest}}})
 
 
+
+
 def _reads_allowlist_file(pod) -> bool:
     proxy = next((c for c in pod.spec.containers or [] if c.name == HTTPS_PROXY_CONTAINER), None)
     return proxy is not None and any(m.mount_path == _ALLOWLIST_MOUNT for m in proxy.volume_mounts or [])
@@ -1234,6 +1259,9 @@ def _spec_drift(pod, system_id: str, settings) -> str:
             return f"imagem do container {name}: {images.get(name)} -> {image}"
     if not _reads_allowlist_file(pod):
         return "proxy de saída com a lista de destinos no ambiente"
+    route = (pod.metadata.annotations or {}).get(_INFERENCE_ANNOTATION, _INFERENCE_DIRECT)
+    if route != _inference_route(system, settings):
+        return f"acesso ao LLM: {route} -> {_inference_route(system, settings)}"
     return _apigateway_drift(pod, system_id) if uses_apis else ""
 
 

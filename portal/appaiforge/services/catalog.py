@@ -116,6 +116,13 @@ def create_provider(
     return get_provider(pid)
 
 
+def _sync_litellm() -> None:
+    """Com o broker ligado, leva ao LiteLLM a mudança de endereço ou de modelos do catálogo."""
+    from . import litellm_sync
+
+    litellm_sync.sync_in_background()
+
+
 def update_provider(
     provider_id: str, label: str, base_url: str | None, models: list[str] | None = None,
     actor: User | None = None,
@@ -134,6 +141,7 @@ def update_provider(
         action="provider.update", resource_type="provider", resource_id=provider_id,
         details={"label": label.strip(), "base_url": base_url or ""},
     )
+    _sync_litellm()
 
 
 def set_models(provider_id: str, models: list[str], actor: User | None = None) -> None:
@@ -148,6 +156,7 @@ def set_models(provider_id: str, models: list[str], actor: User | None = None) -
         action="provider.models", resource_type="provider", resource_id=provider_id,
         details={"count": len(models)},
     )
+    _sync_litellm()
 
 
 def delete_provider(provider_id: str, actor: User | None = None) -> None:
@@ -163,6 +172,7 @@ def delete_provider(provider_id: str, actor: User | None = None) -> None:
         actor_id=actor.id if actor else None, actor_email=actor.email if actor else None,
         action="provider.remove", resource_type="provider", resource_id=provider_id, details={},
     )
+    _sync_litellm()
 
 
 _DEFAULT_MODELS_URL = {

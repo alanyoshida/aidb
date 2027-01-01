@@ -27,7 +27,7 @@ NS = "sis"
 POD = "appaiforge-sys-gw-x"
 KEY_ENV = "APPAIFORGE_API_GATEWAY_KEY"
 RECRIAR_SISTEMAS = es._refresh_systems  # a função de verdade, que a fixture `ctx` substitui
-ANOTACOES = {"appaiforge.egress-allowlist", "appaiforge.apigw-key", "appaiforge.apigw-config"}
+ANOTACOES = {"appaiforge.egress-allowlist", "appaiforge.inference", "appaiforge.apigw-key", "appaiforge.apigw-config"}
 
 
 class Cluster:
@@ -239,7 +239,7 @@ def test_gateway_sem_root_em_todo_modo_que_aceita_apis(ctx, cluster, kind, mode)
 def test_pod_sem_api_ativa_nao_tem_gateway_nem_gira_a_chave(ctx, cluster):
     _provisionar(ctx)
     assert "apigateway" not in cluster.containers()
-    assert set(cluster.pods[POD].metadata.annotations) == {"appaiforge.egress-allowlist"}
+    assert set(cluster.pods[POD].metadata.annotations) == {"appaiforge.egress-allowlist", "appaiforge.inference"}
     assert not any(k.startswith("apigateway.") for k in cluster.secrets[f"{POD}-env"])
     assert _versao(ctx) == 0
 

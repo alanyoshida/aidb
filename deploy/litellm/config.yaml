@@ -11,5 +11,8 @@ general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 
 litellm_settings:
+  # Claude Code com um provedor do formato OpenAI: traduz para /chat/completions, que todos têm, em vez de
+  # /responses, que só a OpenAI garante.
+  use_chat_completions_url_for_anthropic_messages: true
   custom_callback_path: /app/custom_callbacks.py
   callbacks: ["custom_callbacks.proxy_handler"]

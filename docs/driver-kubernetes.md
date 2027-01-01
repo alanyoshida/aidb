@@ -36,8 +36,8 @@ usa rollout `maxSurge: 0`, porque num nó só o pod novo não agenda enquanto o 
 
 Atualizar um portal já instalado que tenha schema criado sem Alembic (sem `alembic_version`): carimbe
 a revisão anterior e aplique as novas antes de reiniciar, num pod avulso com a imagem nova —
-`alembic stamp b4c5d6e7f8a9 && alembic upgrade head` em `/app/portal`. Detalhes de valores, teardown e o que o chart não cobre (broker de
-inferência) ficam no [README do chart](../deploy/helm/appaiforge-portal/README.md). Os
+`alembic stamp b4c5d6e7f8a9 && alembic upgrade head` em `/app/portal`. Detalhes de valores, teardown, broker de
+inferência e o que o chart não cobre ficam no [README do chart](../deploy/helm/appaiforge-portal/README.md). Os
 manifests antigos, aplicados manualmente com `kubectl apply`, continuam em
 `openspec/changes/archive/2026-11-14-deploy-portal-in-cluster/` só como histórico da decisão — o
 chart é a forma recomendada de instalar hoje.

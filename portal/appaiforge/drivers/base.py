@@ -32,6 +32,20 @@ class ComputeUnitOwnedElsewhere(Exception):
         )
 
 
+# Por onde o agente chega ao LLM. A credencial e o endereço ficam no ambiente dele, que só muda recriando a
+# unidade: cada driver grava a rota nela e a reconciliação recria a que difere (change broker-no-chart).
+INFERENCE_DIRECT = "provedor"
+
+
+def uses_broker(system: System, settings) -> bool:
+    return settings.inference_broker_enabled and getattr(system, "kind", "agent") != "deploy_only"
+
+
+def inference_route(system: System, settings) -> str:
+    """Endereço do broker de inferência, ou "provedor" quando o agente fala direto com ele."""
+    return settings.inference_broker_url if uses_broker(system, settings) else INFERENCE_DIRECT
+
+
 class WorkspaceWriteError(OSError):
     """Falha ao escrever no workspace de um sistema quando o driver não dá ao portal um caminho
     local/montado até ele (driver Kubernetes: a PVC só é alcançável via exec dentro do Pod —

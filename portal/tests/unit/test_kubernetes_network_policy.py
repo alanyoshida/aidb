@@ -162,6 +162,34 @@ def test_porta_do_broker_so_com_ele_ligado_e_sistema_com_agente(monkeypatch, set
     assert kd._egress_tcp_ports(_system(kind="deploy_only"), on) == []
 
 
+BROKER_IN_CLUSTER = dict(
+    INFERENCE_BROKER_ENABLED="true", INFERENCE_BROKER_URL="http://aidb-broker.aidb.svc.cluster.local:4001",
+    K8S_BROKER_NAMESPACE="aidb", K8S_BROKER_POD_LABELS="app.kubernetes.io/component=inference-broker")
+
+
+def test_broker_no_cluster_ganha_regra_so_para_os_pods_dele(monkeypatch, settings):
+    """Change broker-no-chart: a porta dele não entra na regra geral, que alcança qualquer destino."""
+    on = settings(**BROKER_IN_CLUSTER)
+    broker = ("aidb-broker.aidb.svc.cluster.local", 4001)
+    _wire_ports(monkeypatch, [("pypi.org", 443), broker], [])
+    assert kd._egress_tcp_ports(_system(), on) == [443]
+    assert kd._broker_peers(_system(), on) == [([{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "aidb"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/component": "inference-broker"}}}], 4001)]
+    assert kd._broker_peers(_system(kind="deploy_only"), on) == []
+    # outro destino na mesma porta continua na regra geral
+    _wire_ports(monkeypatch, [("outro.exemplo.com", 4001), broker], [])
+    assert kd._egress_tcp_ports(_system(), on) == [4001]
+
+
+def test_caminho_ate_o_llm_de_cada_sistema(settings):
+    """É o que a reconciliação compara para recriar o Pod ao ligar, desligar ou mudar o broker."""
+    on = settings(**BROKER_IN_CLUSTER)
+    assert kd._inference_route(_system(), on) == BROKER_IN_CLUSTER["INFERENCE_BROKER_URL"]
+    assert kd._inference_route(_system(kind="deploy_only"), on) == "provedor"
+    assert kd._inference_route(_system(), settings(INFERENCE_BROKER_ENABLED="false")) == "provedor"
+
+
 # --- aplicação pelo driver --------------------------------------------------------------------
 
 class _Networking:

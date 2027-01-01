@@ -72,6 +72,14 @@ def test_provedor_openai_compatible(editor, tmp_path):
     assert block["npm"] == "@ai-sdk/openai-compatible"
     assert block["options"]["baseURL"] == "https://api.minha.ai/v1"
     assert set(block["models"]) == {"m1", "m2"}
+    # sem declarar a variável, o opencode chamava o provedor sem credencial
+    assert block["env"] == list(_credencial(system))
+
+
+def _credencial(system) -> dict:
+    from appaiforge.provisioning import _broker_credential_env
+
+    return _broker_credential_env(system)
 
 
 def test_provider_env_usa_env_name_do_catalogo(editor):
@@ -514,10 +522,9 @@ def test_broker_ligado_aponta_config_para_o_broker(editor, tmp_path, monkeypatch
     assert _config(tmp_path, glm)["provider"]["zhipuai"]["options"]["baseURL"] == "http://broker:4001/v1"
 
     anthropic = create_system(admin_user(), "BA", "prov-broker-anthropic", provider="anthropic", model="claude-3-5-sonnet-latest")
-    assert _config(tmp_path, anthropic)["provider"]["anthropic"]["options"]["baseURL"] == "http://broker:4001"
+    assert _config(tmp_path, anthropic)["provider"]["anthropic"]["options"]["baseURL"] == "http://broker:4001/v1"
 
-    assert _broker_base("zhipuai") == "http://broker:4001/v1"
-    assert _broker_base("anthropic") == "http://broker:4001"
+    assert _broker_base("claude-code") == "http://broker:4001"  # a CLI acrescenta /v1/messages
 
 
 def test_broker_credential_env_injeta_token_e_nao_chave(editor, monkeypatch):

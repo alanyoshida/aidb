@@ -19,7 +19,7 @@ from ..rbac import (
 )
 from ..security import generate_secret
 from ..config import get_settings
-from . import audit, images, network_policy
+from . import audit, images, litellm_sync, network_policy
 
 log = logging.getLogger(__name__)
 _telemetry_log = telemetry.get_logger()
@@ -136,6 +136,7 @@ def create_system(
     # pré-popula a lista do modo restrito desde já (task 4.2) — pronta pra
     # quando o editor ligar o modo restrito, sem pip/npm quebrar na hora
     network_policy.seed_default_domains_if_empty(system.id)
+    litellm_sync.sync_in_background()  # o modelo pode não estar na lista do provedor
     return system
 
 
@@ -309,6 +310,7 @@ def set_provider(system_id: str, provider: str, model: str, actor: User) -> None
         action="system.provider", resource_type="system",
         resource_id=system_id, system_id=system_id, details={"provider": provider, "model": model.strip()},
     )
+    litellm_sync.sync_in_background()
     _reprovision_async(system_id)
 
 

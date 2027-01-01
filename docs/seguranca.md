@@ -529,9 +529,10 @@ No driver Kubernetes, cada Pod de sistema tem uma `NetworkPolicy` própria, cria
 | saída | DNS do cluster (`kube-dns`) | UDP e TCP 53 |
 | saída | Pods do portal | TCP |
 | saída | qualquer endereço fora das faixas negadas | TCP, só nas portas que o sistema usa |
+| saída | Pods do broker de inferência, quando ligado e o sistema tem agente | TCP 4001 |
 | saída | Pods e faixas de cada destino interno de API externa ligada | TCP, só na porta declarada |
 
-As portas de saída são calculadas por sistema: as dos destinos do proxy HTTP(S) de saída (nenhuma com o acesso à internet desligado), a de cada banco ativo (443 no BigQuery), a do destino de cada API externa ligada (nenhuma com o acesso à internet desligado) e a do broker de inferência quando ligado. Um [destino interno](operacao.md#destinos-internos) declarado com Pods ou faixas não entra nessa regra: tem a dele, em que as faixas negadas não valem. As faixas negadas vêm de `networkPolicy.egressExceptCidrs`; o padrão nega `169.254.0.0/16`, onde fica o serviço de metadados das nuvens.
+As portas de saída são calculadas por sistema: as dos destinos do proxy HTTP(S) de saída (nenhuma com o acesso à internet desligado), a de cada banco ativo (443 no BigQuery) e a do destino de cada API externa ligada (nenhuma com o acesso à internet desligado). O broker de inferência tem regra própria, em que as faixas negadas não valem. Um [destino interno](operacao.md#destinos-internos) declarado com Pods ou faixas não entra nessa regra: tem a dele, em que as faixas negadas não valem. As faixas negadas vêm de `networkPolicy.egressExceptCidrs`; o padrão nega `169.254.0.0/16`, onde fica o serviço de metadados das nuvens.
 
 O que isso fecha:
 

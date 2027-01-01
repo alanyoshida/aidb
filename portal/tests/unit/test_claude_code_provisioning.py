@@ -39,8 +39,7 @@ def test_settings_json_tem_baseurl_do_broker_dialeto_anthropic(editor, tmp_path,
         system = create_system(editor, "CC", "cc-broker", agent_profile="claude-code")
         write_claude_code_config(system, str(tmp_path), [])
         config = _settings_json(tmp_path)
-        # dialeto anthropic: sem "/v1" (ver _broker_base) - mesma regra que o
-        # perfil opencode já usa pro provider "anthropic"
+        # sem "/v1": a CLI acrescenta /v1/messages (ver _broker_base)
         assert config["env"]["ANTHROPIC_BASE_URL"] == "http://broker:4001"
     finally:
         get_settings.cache_clear()

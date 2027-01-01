@@ -263,7 +263,40 @@ kubectl -n aidb-prod create secret generic apm-destino \
 
 **CPU e memória por sistema (`kubeletstats`).** `observability.kubeletstats.enabled=true` sobe um Collector por nó (DaemonSet), que lê o kubelet e manda ao Collector central. As métricas saem com `service.name` igual ao slug do sistema dono do Pod (`appaiforge-portal` no portal). Cria o único `ClusterRole` do chart fora dos namespaces, só com `get` em `nodes/stats` e `nodes`; a leitura de Pods fica em `Role` nos namespaces da release e dos sistemas. No `kind`, o kubelet usa certificado autoassinado: ligue `observability.kubeletstats.insecureSkipVerify`.
 
-**Broker implantado à parte.** Defina no broker `APPAIFORGE_OTEL_TRACES_ENDPOINT` e `APPAIFORGE_OTEL_METRICS_ENDPOINT` com o Service do Collector (`http://<fullname>-otel-collector.<namespace>.svc.cluster.local:4318/v1/traces` e `.../v1/metrics`).
+**Broker.** O do chart já manda traços e métricas ao Collector. Num broker implantado à parte, defina `APPAIFORGE_OTEL_TRACES_ENDPOINT` e `APPAIFORGE_OTEL_METRICS_ENDPOINT` com o Service do Collector (`http://<fullname>-otel-collector.<namespace>.svc.cluster.local:4318/v1/traces` e `.../v1/metrics`).
+
+## Broker de inferência
+
+Sem ele, a chave do provedor de LLM fica no ambiente do container do agente. Com ele, o agente tem só um token que não serve fora do broker ([ADR 0020](../../../docs/adr/0020-broker-de-inferencia-com-litellm.md)). Desligado por padrão.
+
+```bash
+helm upgrade aidb deploy/helm/appaiforge-portal -n aidb --reset-then-reuse-values --set inferenceBroker.enabled=true
+```
+
+Use `--reset-then-reuse-values` (Helm 3.14 ou mais novo) ou o seu arquivo de valores com `-f`. O `--reuse-values` não traz os valores novos do chart.
+
+Sobem dois Deployments: o broker, com a imagem do portal, e o [LiteLLM](https://docs.litellm.ai/), que guarda as chaves e fala com os provedores. O LiteLLM ocupou cerca de 700 MB de memória no teste. Na primeira subida ele cria as próprias tabelas e leva um ou dois minutos; o portal envia as chaves quando ele fica pronto.
+
+| Valor | Padrão | O quê |
+|---|---|---|
+| `inferenceBroker.enabled` | `false` | liga o broker |
+| `inferenceBroker.resources` | 128Mi / 512Mi | recursos do broker |
+| `inferenceBroker.litellm.create` | `true` | `false` usa um LiteLLM que já existe |
+| `inferenceBroker.litellm.baseUrl` | — | endereço dele, obrigatório com `create=false` |
+| `inferenceBroker.litellm.image.*` | o digest do compose | imagem; com `digest` vazio, vale a `tag` |
+| `inferenceBroker.litellm.resources` | 768Mi / 2Gi | recursos do LiteLLM |
+
+**Ligar ou desligar recria os Pods dos sistemas com agente**, na reconciliação. Ao desligar, a chave do provedor volta ao ambiente do agente.
+
+**Tokens.** O chart gera os três e os guarda no Secret. Com `secrets.existingSecret`, inclua nele `inferenceBrokerServiceToken`, `litellmMasterKey` (começa com `sk-`) e, com o LiteLLM do chart, `litellmDbPassword` (só letras e números). O LiteLLM cifra as chaves dos provedores com a `litellmMasterKey`: se a trocar, reinicie também o LiteLLM, o broker e o portal, que reenvia as chaves.
+
+**Rede.** Os sistemas com agente alcançam o broker, e só ele, mesmo com as faixas do cluster em `networkPolicy.egressExceptCidrs`. O LiteLLM só aceita o portal e o broker.
+
+**Banco.** O LiteLLM do chart usa usuário e banco `litellm` no Postgres do portal e não lê o banco do portal. Desligar o broker não apaga esse banco. Para isso, o banco do portal deixa de aceitar conexão de qualquer usuário: se um outro, como o de backup, conecta nele, dê a permissão com `GRANT CONNECT ON DATABASE appaiforge TO <usuário>`. Não use `litellm` em `postgres.user` nem em `postgres.database`, e mantenha `postgres.image` no 15 ou mais novo.
+
+**LiteLLM que já existe.** A `litellmMasterKey` é a chave mestra dele, e é obrigatória. Use um LiteLLM por portal: cada portal apaga os modelos `aidb:` que não conhece. Ele precisa de `store_model_in_db: true`, porque o portal cadastra os modelos pela API, e do callback de uso de [`deploy/litellm/custom_callbacks.py`](../../litellm/custom_callbacks.py), com `AIDB_USAGE_ENDPOINT` e `AIDB_USAGE_TOKEN`; sem o callback, o uso de tokens não aparece no portal. Para sistemas com Claude Code e um provedor do formato OpenAI, ligue nele também `litellm_settings.use_chat_completions_url_for_anthropic_messages`.
+
+Não vale num portal de produção (`portal.installationRole=production`), que não roda agentes: o chart recusa a combinação.
 
 ## O que este chart não faz
 
@@ -272,8 +305,5 @@ kubectl -n aidb-prod create secret generic apm-destino \
   webhook).
 - Não atualiza os CRDs da Gateway API nem os do Traefik depois da primeira instalação (limitação do
   Helm; ver [Roteamento](#roteamento)).
-- Não implanta o broker de inferência (LiteLLM) — fora do escopo da validação do driver
-  Kubernetes; use o `docker-compose` (driver Docker) para isso. Um broker implantado à parte pode
-  mandar telemetria ao Collector do chart (ver [Observabilidade](#observabilidade)).
 - Não instala o backend de observabilidade (Elastic, Tempo, Prometheus): o Collector do chart
   repassa a um destino que já existe.

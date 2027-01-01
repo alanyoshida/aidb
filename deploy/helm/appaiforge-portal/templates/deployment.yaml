@@ -155,10 +155,20 @@ spec:
               value: {{ .Values.portal.configsDir | quote }}
             - name: APPAIFORGE_GIT_RELAYS_DIR
               value: /git-relays
-            # Broker de inferência (ADR 0020) não é implantado por este chart —
-            # mesmo default "false" dos manifests originais.
+            # Broker de inferência (ADR 0020, change broker-no-chart): templates/inference-broker.yaml
             - name: APPAIFORGE_INFERENCE_BROKER_ENABLED
-              value: "false"
+              value: {{ default false (.Values.inferenceBroker).enabled | quote }}
+            {{- if (.Values.inferenceBroker).enabled }}
+            - name: APPAIFORGE_INFERENCE_BROKER_URL
+              value: http://{{ include "appaiforge-portal.brokerName" . }}.{{ .Release.Namespace }}.svc.cluster.local:4001
+            {{- include "appaiforge-portal.brokerCredentialEnv" . | nindent 12 }}
+            {{- if .Values.networkPolicy.enabled }}
+            - name: APPAIFORGE_K8S_BROKER_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: APPAIFORGE_K8S_BROKER_POD_LABELS
+              value: {{ include "appaiforge-portal.labelList" (include "appaiforge-portal.brokerPodLabels" . | fromYaml) | quote }}
+            {{- end }}
+            {{- end }}
             - name: APPAIFORGE_DB_GATE_MODE
               value: {{ .Values.portal.dbGate.mode | quote }}
             - name: APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN
@@ -168,15 +178,15 @@ spec:
                   key: dbGateProxyServiceToken
             # Gateway de saída para APIs externas (change gateway-no-kubernetes): só aparece o que foi
             # configurado. Uma lista de destinos inválida impede o portal de subir.
-            {{- with .Values.apiGateway.internalDestinations }}
+            {{- with (.Values.apiGateway).internalDestinations }}
             - name: APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS
               value: {{ toJson . | quote }}
             {{- end }}
-            {{- if .Values.apiGateway.allowPrivateDestinations }}
+            {{- if (.Values.apiGateway).allowPrivateDestinations }}
             - name: APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS
               value: "true"
             {{- end }}
-            {{- if .Values.apiGateway.extraCa.configMapName }}
+            {{- if ((.Values.apiGateway).extraCa).configMapName }}
             - name: APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE
               value: /etc/appaiforge/api-gateway-ca/ca.crt
             {{- end }}
@@ -318,7 +328,7 @@ spec:
               mountPath: /dynamic
             - name: workspaces-scratch
               mountPath: /workspaces
-            {{- if .Values.apiGateway.extraCa.configMapName }}
+            {{- if ((.Values.apiGateway).extraCa).configMapName }}
             # diretório inteiro, sem subPath: com subPath, trocar o ConfigMap não chegaria ao portal
             - name: api-gateway-ca
               mountPath: /etc/appaiforge/api-gateway-ca
@@ -353,7 +363,7 @@ spec:
           emptyDir: {}
         - name: workspaces-scratch
           emptyDir: {}
-        {{- with .Values.apiGateway.extraCa }}
+        {{- with (.Values.apiGateway).extraCa }}
         {{- if .configMapName }}
         - name: api-gateway-ca
           configMap:

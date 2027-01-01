@@ -1,0 +1,349 @@
+{{- /*
+Broker de inferência e LiteLLM (ADR 0020, change broker-no-chart). O agente fala com o broker com um
+token próprio; o broker confere o token no portal e chama o LiteLLM, que tem a chave do provedor.
+*/ -}}
+{{- include "appaiforge-portal.validateBroker" . -}}
+{{- $b := .Values.inferenceBroker | default dict -}}
+{{- if $b.enabled }}
+{{- $broker := include "appaiforge-portal.brokerName" . }}
+{{- $litellm := include "appaiforge-portal.litellmName" . }}
+{{- $secret := include "appaiforge-portal.secretName" . }}
+{{- $portalUrl := printf "http://%s.%s.svc.cluster.local:%v" (include "appaiforge-portal.fullname" .) .Release.Namespace .Values.service.port }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $broker }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inference-broker
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "appaiforge-portal.brokerPodLabels" . | nindent 4 }}
+  ports:
+    # a mesma porta no Service e no Pod: a política de rede dos sistemas libera a do Pod
+    - port: 4001
+      targetPort: 4001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $broker }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inference-broker
+spec:
+  # uma réplica: o cancelamento de uma execução vale na memória de quem a atende
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "appaiforge-portal.brokerPodLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "appaiforge-portal.labels" . | nindent 8 }}
+        app.kubernetes.io/component: inference-broker
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: broker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["uvicorn", "appaiforge.broker_app:app", "--host", "0.0.0.0", "--port", "4001"]
+          ports:
+            - containerPort: 4001
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- include "appaiforge-portal.brokerCredentialEnv" . | nindent 12 }}
+            - name: APPAIFORGE_INFERENCE_BROKER_ALLOWED_HOSTS
+              value: {{ (urlParse (include "appaiforge-portal.litellmBaseUrl" .)).hostname | quote }}
+            - name: APPAIFORGE_PORTAL_INTERNAL_URL
+              value: {{ $portalUrl }}
+            # confere a assinatura do token que o portal emite para cada sistema
+            - name: APPAIFORGE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: secretKey
+            - name: APPAIFORGE_SECRET_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: secretKeyPrevious
+                  optional: true
+            - name: APPAIFORGE_SECRET_KEY_ACCEPT_LEGACY
+              value: {{ .Values.portal.secretKeyAcceptLegacy | quote }}
+            {{- if .Values.observability.enabled }}
+            {{- $otlp := include "appaiforge-portal.otlpBase" . }}
+            - name: APPAIFORGE_OTEL_TRACES_ENDPOINT
+              value: {{ printf "%s/v1/traces" $otlp | quote }}
+            - name: APPAIFORGE_OTEL_METRICS_ENDPOINT
+              value: {{ printf "%s/v1/metrics" $otlp | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "service.version=%s%s,k8s.pod.name=$(POD_NAME),k8s.namespace.name=%s" (toString .Values.image.tag) (ternary (printf ",deployment.environment=%s" .Values.observability.environment) "" (ne .Values.observability.environment "")) .Release.Namespace | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet: { path: /health, port: 4001 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 4001 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          {{- with $b.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Só os Pods de sistema e o portal (que cancela execuções) chegam ao broker.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $broker }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inference-broker
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "appaiforge-portal.brokerPodLabels" . | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "appaiforge-portal.systemsNamespace" . }}
+          podSelector:
+            matchLabels:
+              appaiforge.managed: "true"
+        - podSelector:
+            matchLabels:
+              {{- include "appaiforge-portal.portalPodLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4001
+{{- end }}
+{{- if $b.litellm.create }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $litellm }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+data:
+  {{- /* cópias de deploy/litellm/; um teste confere que são iguais */}}
+  {{- (.Files.Glob "files/litellm/*").AsConfig | nindent 2 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $litellm }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "appaiforge-portal.litellmPodLabels" . | nindent 4 }}
+  ports:
+    - port: 4000
+      targetPort: 4000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $litellm }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "appaiforge-portal.litellmPodLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "appaiforge-portal.labels" . | nindent 8 }}
+        app.kubernetes.io/component: litellm
+      annotations:
+        checksum/config: {{ (.Files.Glob "files/litellm/*").AsConfig | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Usuário e banco só do LiteLLM: ele não lê o banco do portal. Só este container tem a
+        # senha do Postgres do portal. Roda a cada subida e não desfaz nada.
+        - name: database
+          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PGHOST
+              value: {{ include "appaiforge-portal.postgres.fullname" . }}
+            - name: PGUSER
+              value: {{ .Values.postgres.user | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgres.database | quote }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: postgresPassword
+            - name: LITELLM_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: litellmDbPassword
+          command: ["sh", "-ec"]
+          args:
+            - |
+              until pg_isready -q; do sleep 2; done
+              psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
+              \getenv senha LITELLM_DB_PASSWORD
+              SELECT 'CREATE ROLE litellm' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'litellm') \gexec
+              ALTER ROLE litellm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'senha';
+              SELECT 'CREATE DATABASE litellm OWNER litellm' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'litellm') \gexec
+              SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database()) \gexec
+              SQL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: litellm
+          {{- with $b.litellm.image }}
+          image: "{{ .repository }}{{ if .digest }}@{{ .digest }}{{ else }}:{{ .tag }}{{ end }}"
+          {{- end }}
+          args: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
+          ports:
+            - containerPort: 4000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: litellmMasterKey
+            - name: LITELLM_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: litellmDbPassword
+            - name: DATABASE_URL
+              value: postgresql://litellm:$(LITELLM_DB_PASSWORD)@{{ include "appaiforge-portal.postgres.fullname" . }}:5432/litellm
+            # o portal cadastra os modelos e as chaves pela API do LiteLLM
+            - name: STORE_MODEL_IN_DB
+              value: "True"
+            - name: AIDB_USAGE_ENDPOINT
+              value: {{ $portalUrl }}/internal/inference/usage
+            - name: AIDB_USAGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: inferenceBrokerServiceToken
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+          # a primeira subida cria as tabelas, o que leva minutos num nó lento
+          startupProbe:
+            httpGet: { path: /health/liveliness, port: 4000 }
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health/readiness, port: 4000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health/liveliness, port: 4000 }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          {{- with $b.litellm.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $litellm }}
+        - name: tmp
+          emptyDir: {}
+{{- if .Values.networkPolicy.enabled }}
+---
+# O LiteLLM guarda as chaves dos provedores: só o portal e o broker o alcançam.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $litellm }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "appaiforge-portal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: litellm
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "appaiforge-portal.litellmPodLabels" . | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "appaiforge-portal.portalPodLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "appaiforge-portal.brokerPodLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4000
+{{- end }}
+{{- end }}
+{{- end }}

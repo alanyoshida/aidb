@@ -720,3 +720,118 @@ def test_role_do_portal_troca_a_lista_do_proxy_sem_recriar_o_pod():
     regras = {tuple(r["resources"]): r["verbs"] for d in _kind(_docs(), "Role") for r in d["rules"]}
     assert set(regras[("configmaps",)]) == {"create", "update", "delete"}
     assert set(regras[("pods",)]) == {"get", "create", "delete", "patch"}
+
+
+# --- broker de inferência (change broker-no-chart) ---------------------------------------------
+
+BROKER = ("--set", "inferenceBroker.enabled=true")
+REPO = pathlib.Path(CHART).resolve().parents[2]
+
+
+def _env(container: dict) -> dict[str, dict]:
+    return {e["name"]: e for e in container["env"]}
+
+
+def test_broker_desligado_nao_cria_nada():
+    docs = _docs()
+    assert _portal_env(docs)["APPAIFORGE_INFERENCE_BROKER_ENABLED"] == "false"
+    assert not [d for d in docs if d["metadata"]["name"].endswith(("-broker", "-litellm"))]
+    secret = next(d for d in docs if d["kind"] == "Secret" and "secretKey" in d.get("stringData", {}))
+    assert "litellmMasterKey" not in secret["stringData"]
+
+
+def test_broker_ligado_liga_portal_broker_e_litellm():
+    docs = _docs(*BROKER)
+    portal = _portal_env(docs)
+    (broker,) = _pod_spec(docs, "Deployment", "-broker")["containers"]
+    (litellm,) = _pod_spec(docs, "Deployment", "-litellm")["containers"]
+    assert portal["APPAIFORGE_INFERENCE_BROKER_ENABLED"] == "true"
+    assert portal["APPAIFORGE_INFERENCE_BROKER_URL"] == "http://appaiforge-portal-broker.aidb.svc.cluster.local:4001"
+    base = "http://appaiforge-portal-litellm.aidb.svc.cluster.local:4000"
+    assert portal["APPAIFORGE_LITELLM_BASE_URL"] == _env(broker)["APPAIFORGE_LITELLM_BASE_URL"]["value"] == base
+    assert _env(broker)["APPAIFORGE_INFERENCE_BROKER_ALLOWED_HOSTS"]["value"] == base[7:-5]
+    # o broker não recebe a senha do banco, e o LiteLLM só a do banco dele
+    assert "POSTGRES_PASSWORD" not in _env(broker)
+    assert _env(litellm)["LITELLM_DB_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"] == "litellmDbPassword"
+    assert "postgresPassword" not in yaml.safe_dump(litellm)
+    assert "@sha256:" in litellm["image"]
+    secret = next(d for d in docs if d["kind"] == "Secret" and "secretKey" in d.get("stringData", {}))["stringData"]
+    assert secret["litellmMasterKey"].startswith("sk-")
+    assert len({secret[k] for k in ("secretKey", "inferenceBrokerServiceToken", "litellmDbPassword")}) == 3
+
+
+def test_quem_alcanca_broker_litellm_e_postgres():
+    docs = _docs(*BROKER, "--set", "portal.systemsNamespace=aidb-sistemas")
+
+    def origens(suffix):
+        (policy,) = _named(docs, "NetworkPolicy", suffix)
+        (rule,) = policy["spec"]["ingress"]
+        return [(p.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name"),
+                 p["podSelector"]["matchLabels"].get("app.kubernetes.io/component")
+                 or p["podSelector"]["matchLabels"]) for p in rule["from"]]
+
+    assert origens("-broker") == [("aidb-sistemas", {"appaiforge.managed": "true"}), (None, "portal")]
+    assert origens("-litellm") == [(None, "portal"), (None, "inference-broker")]
+    assert origens("-postgres") == [(None, "portal"), (None, "litellm")]
+    portal = _portal_env(docs)
+    assert portal["APPAIFORGE_K8S_BROKER_NAMESPACE"] == "aidb"
+    labels = dict(item.split("=") for item in portal["APPAIFORGE_K8S_BROKER_POD_LABELS"].split(","))
+    pod = _named(docs, "Deployment", "-broker")[0]["spec"]["template"]["metadata"]["labels"]
+    assert labels.items() <= pod.items()
+
+
+def test_litellm_que_ja_existe():
+    docs = _docs(*BROKER, "--set", "inferenceBroker.litellm.create=false",
+                 "--set", "inferenceBroker.litellm.baseUrl=https://llm.exemplo.com/",
+                 "--set", "secrets.litellmMasterKey=sk-dele")
+    assert not [d for d in docs if d["metadata"]["name"].endswith("-litellm")]
+    (broker,) = _pod_spec(docs, "Deployment", "-broker")["containers"]
+    assert _env(broker)["APPAIFORGE_LITELLM_BASE_URL"]["value"] == "https://llm.exemplo.com"
+    assert _env(broker)["APPAIFORGE_INFERENCE_BROKER_ALLOWED_HOSTS"]["value"] == "llm.exemplo.com"
+    (policy,) = _named(docs, "NetworkPolicy", "-postgres")
+    assert len(policy["spec"]["ingress"][0]["from"]) == 1
+
+
+@pytest.mark.parametrize("valor, trecho", [
+    ("portal.installationRole=production", "não roda agentes"),
+    ("inferenceBroker.litellm.create=false", "inferenceBroker.litellm.baseUrl"),
+    ("secrets.litellmMasterKey=abc", "sk-"),
+    ("inferenceBroker.litellm.create=false,inferenceBroker.litellm.baseUrl=http://llm", "chave mestra desse LiteLLM"),
+    ("postgres.user=litellm", "não podem ser"),
+    ("postgres.database=litellm", "não podem ser"),
+    ("secrets.litellmDbPassword=a@b", "letras e números"),
+    ("inferenceBroker.litellm=null", "--reset-then-reuse-values"),
+])
+def test_broker_recusa_combinacao_invalida(valor, trecho):
+    result = _render(*BROKER, "--set", valor)
+    assert result.returncode != 0 and trecho in result.stderr
+
+
+def test_valores_da_versao_anterior_ainda_sobem():
+    """`helm upgrade --reuse-values` não traz os valores novos do chart."""
+    assert _portal_env(_docs("--set", "inferenceBroker=null,apiGateway=null"))["APPAIFORGE_INFERENCE_BROKER_ENABLED"] == "false"
+
+
+def test_litellm_nao_conecta_ao_banco_do_portal():
+    """O usuário do LiteLLM não é superusuário, e o banco do portal deixa de aceitar qualquer um."""
+    (init,) = _pod_spec(_docs(*BROKER), "Deployment", "-litellm")["initContainers"]
+    (sql,) = init["args"]
+    assert "ALTER ROLE litellm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE" in sql
+    assert "REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database()" in sql
+    assert _env(init)["PGDATABASE"]["value"] == "appaiforge"
+
+
+def test_servico_do_broker_nao_colide_com_variavel_do_portal():
+    """O Kubernetes injeta <SERVICE>_PORT nos Pods: com este nome, viraria APPAIFORGE_INFERENCE_BROKER_PORT."""
+    docs = _docs(*BROKER, "--set", "fullnameOverride=appaiforge")
+    for service in _kind(docs, "Service"):
+        assert service["metadata"]["name"] != "appaiforge-inference-broker"
+
+
+def test_arquivos_do_litellm_sao_os_do_compose():
+    files = {p.name: p.read_text() for p in (REPO / "deploy/litellm").iterdir() if p.is_file()}
+    (config,) = _named(_docs(*BROKER), "ConfigMap", "-litellm")
+    assert config["data"] == files
+    # Claude Code com provedor do formato OpenAI: muitos só têm /chat/completions
+    litellm = yaml.safe_load(files["config.yaml"])["litellm_settings"]
+    assert litellm["use_chat_completions_url_for_anthropic_messages"] is True

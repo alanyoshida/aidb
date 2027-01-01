@@ -72,7 +72,7 @@ def create_app() -> FastAPI:
 
     from .services import litellm_sync
 
-    litellm_sync.sync_all()
+    litellm_sync.sync_in_background()
 
     from .agent_queue import reconcile_orphaned_runs
 

@@ -17,9 +17,13 @@ import docker
 
 from ..installation import INSTALLATION_LABEL, installation_id, owner_description
 from ..models import ExecutionMode, System
-from .base import ComputeUnitNotFound, ComputeUnitOwnedElsewhere, app_exec_command, files_tar
+from .base import (
+    INFERENCE_DIRECT, ComputeUnitNotFound, ComputeUnitOwnedElsewhere, app_exec_command, files_tar, inference_route,
+)
 
 log = logging.getLogger(__name__)
+
+_INFERENCE_LABEL = "appaiforge.inference"
 
 # uid/gid do usuário não-root da imagem base (ADR 0018) — deve casar com o
 # `useradd --uid 1000 --gid agent` de base-image/Dockerfile. Só se aplica a
@@ -108,6 +112,7 @@ class DockerProvisioningDriver:
                 "appaiforge.slug": system.slug,
                 "appaiforge.managed": "true",
                 INSTALLATION_LABEL: installation_id(),
+                _INFERENCE_LABEL: inference_route(system, settings),
             },
             "restart_policy": {"Name": "unless-stopped"},
             **limits,
@@ -149,6 +154,7 @@ class DockerProvisioningDriver:
 
     def reconcile_one(self, system_id: str, slug: str) -> None:
         from .. import provisioning as _p
+        from ..services.systems import get_system
 
         client = _docker()
         name = _p.system_container_name(slug)
@@ -159,6 +165,11 @@ class DockerProvisioningDriver:
         owner = owner_description(system_container.labels, system_id, installation_id())
         if owner is not None:
             raise ComputeUnitOwnedElsewhere(name, owner)
+        system = get_system(system_id)
+        route = system_container.labels.get(_INFERENCE_LABEL, INFERENCE_DIRECT)
+        if system is not None and route != inference_route(system, _p.get_settings()):
+            log.warning("reconciliação: acesso ao LLM de %s mudou; recriando o container", slug)
+            raise ComputeUnitNotFound(slug)
         # presente mas parado (`docker stop`, morto pelo daemon): com `unless-stopped` o Docker
         # não religa sozinho — religa o mesmo container, sem recriar (change
         # reconcile-restart-stopped-container, D1). O estado do sistema fica com o monitor de saúde.

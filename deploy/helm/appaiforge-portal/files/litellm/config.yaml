@@ -1,0 +1,18 @@
+# LiteLLM como backend de credencial/dialeto do broker (etapa 3, ADR 0020).
+# Os deployments são empurrados pelo portal via API administrativa; este
+# arquivo só define o master key e o callback de uso.
+#
+# O callback de uso é um plugin Python montado no container (o logger HTTP
+# genérico do LiteLLM é Enterprise): ele posta o payload padrão para o
+# endpoint interno do portal, que grava tokens/custo de forma idempotente.
+model_list: []
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  # Claude Code com um provedor do formato OpenAI: traduz para /chat/completions, que todos têm, em vez de
+  # /responses, que só a OpenAI garante.
+  use_chat_completions_url_for_anthropic_messages: true
+  custom_callback_path: /app/custom_callbacks.py
+  callbacks: ["custom_callbacks.proxy_handler"]
