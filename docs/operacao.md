@@ -385,6 +385,7 @@ O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIO
 2. **Gere a chave nova e mova a atual para as anteriores.** O valor que estava em `APPAIFORGE_SECRET_KEY` vai para `APPAIFORGE_SECRET_KEY_PREVIOUS`, e a chave nova (`openssl rand -hex 32`) entra em `APPAIFORGE_SECRET_KEY`.
    - **Compose:** edite `deploy/production.env` e recrie o portal com `docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env up -d`.
    - **Helm:** atualize o Secret externo com `secretKey` (nova) e `secretKeyPrevious` (a de antes) e reinicie o portal com `kubectl -n <namespace> rollout restart deployment/<Deployment do portal>`.
+     Com o broker de inferência do chart, reinicie junto o Deployment `<fullname>-broker`: com a chave antiga, ele recusa os tokens novos.
    - No compose de desenvolvimento, o broker lê as mesmas variáveis: recrie o broker junto.
 
    A partir daqui tudo o que existia é lido pela chave anterior e tudo o que é gravado usa a nova.

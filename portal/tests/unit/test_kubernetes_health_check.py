@@ -113,5 +113,9 @@ def test_divergencia_de_spec_recria_o_pod(monkeypatch):
     assert "provedor -> http://broker:4001" in kubernetes_driver._spec_drift(_pod(current, ["reg"]), "s", settings)
     com_broker = _pod(current, ["reg"], {"appaiforge.inference": "http://broker:4001"})
     assert kubernetes_driver._spec_drift(com_broker, "s", settings) == ""
+    monkeypatch.setattr(systems, "get_system",
+                        lambda sid: SimpleNamespace(agent_profile="opencode", kind="deploy_only"))
+    assert kubernetes_driver._spec_drift(_pod(current, ["reg"]), "s", settings) == ""  # sem agente, não recria
+    monkeypatch.setattr(systems, "get_system", lambda sid: SimpleNamespace(agent_profile="opencode"))
     settings.inference_broker_enabled = False
     assert "acesso ao LLM" in kubernetes_driver._spec_drift(com_broker, "s", settings)

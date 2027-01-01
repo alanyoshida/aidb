@@ -60,26 +60,113 @@ def test_deployments_anthropic_nativo():
 
 @pytest.fixture()
 def litellm(monkeypatch):
-    """Um provedor com chave e um LiteLLM simulado: `respostas` dá o status de cada POST /model/new."""
-    estado = SimpleNamespace(respostas=[], enviados=[], esperas=[])
-    provedor = {"id": "openrouter", "provider_id": "openrouter", "kind": "native", "base_url": None, "models": ["m"]}
+    """Um provedor com chave e um LiteLLM simulado, que guarda os modelos em `modelos`. `respostas` dá o
+    status de cada POST /model/new (None = sem conexão)."""
+    estado = SimpleNamespace(respostas=[], enviados=[], esperas=[], modelos={}, apagar=200, chaves={"openrouter": "segredo"})
+    estado.provedores = [
+        {"id": "openrouter", "provider_id": "openrouter", "kind": "native", "base_url": None, "models": ["m"]},
+    ]
 
-    def admin(method, path, json_body=None, timeout=10.0):
-        if path != "/model/new":
-            return httpx.Response(200)
-        estado.enviados.append(json_body["model_name"])
+    def admin(method, path, payload=None, timeout=10.0):
+        if path == "/model/info":
+            return httpx.Response(200, json={"data": [{"model_info": i} for i in estado.modelos.values()]})
+        if path == "/model/delete":
+            if estado.apagar >= 500:
+                return httpx.Response(estado.apagar)
+            return httpx.Response(200 if estado.modelos.pop(payload["id"], None) else 400)
+        estado.enviados.append(payload["model_name"])
         status = estado.respostas.pop(0) if estado.respostas else 200
         if status is None:
             raise httpx.ConnectError("fora do ar")
+        if status == 200:
+            estado.modelos[payload["model_info"]["id"]] = payload["model_info"]
         return httpx.Response(status, text="api_key=segredo")
+
+    def chave(provider_id):
+        valor = estado.chaves.get(provider_id)
+        if isinstance(valor, Exception):
+            raise valor
+        return valor
 
     monkeypatch.setattr(litellm_sync, "_enabled", lambda: True)
     monkeypatch.setattr(litellm_sync, "_admin", admin)
-    monkeypatch.setattr(litellm_sync.catalog, "list_providers", lambda: [provedor])
-    monkeypatch.setattr(litellm_sync.catalog, "get_provider", lambda _id: provedor)
-    monkeypatch.setattr(litellm_sync.provider_keys, "_stored_key", lambda _id: "segredo")
+    monkeypatch.setattr(litellm_sync.catalog, "list_providers", lambda: estado.provedores)
+    monkeypatch.setattr(litellm_sync.provider_keys, "_stored_key", chave)
     monkeypatch.setattr(litellm_sync.time, "sleep", estado.esperas.append)
     return estado
+
+
+def _outro(estado, modelos=("x",), chave="outra"):
+    estado.provedores.append(
+        {"id": "ia", "provider_id": "ia", "kind": "openai-compatible", "base_url": "http://ia/v1", "models": list(modelos)})
+    estado.chaves["ia"] = chave
+
+
+def test_so_mexe_no_que_mudou(litellm):
+    _outro(litellm)
+    assert litellm_sync.sync_all() and litellm_sync.sync_all()
+    assert litellm.enviados == ["openrouter/m", "ia/x"]  # a segunda passada não troca nada
+
+    litellm.provedores[1]["base_url"] = "http://ia-nova/v1"
+    assert litellm_sync.sync_all()
+    assert litellm.enviados[2:] == ["ia/x"]
+    litellm.provedores[0]["models"] = ["m", "n"]  # "Buscar modelos"
+    assert litellm_sync.sync_all()
+    assert litellm.enviados[3:] == ["openrouter/n"]
+
+
+def test_chave_mestra_nova_reenvia_tudo(litellm, monkeypatch):
+    assert litellm_sync.sync_all()
+    monkeypatch.setattr(litellm_sync.get_settings(), "litellm_api_key", "sk-nova")
+    assert litellm_sync.sync_all()
+    assert litellm.enviados == ["openrouter/m"] * 2
+
+
+def test_chave_removida_sai_mesmo_com_o_litellm_fora_do_ar_na_hora(litellm):
+    _outro(litellm)
+    litellm.modelos["de-outro-uso"] = {"id": "de-outro-uso"}
+    assert litellm_sync.sync_all()
+    del litellm.chaves["openrouter"]  # chave removida
+    litellm.provedores.pop()  # provedor excluído
+    litellm.apagar = 503
+    assert not litellm_sync.sync_all()
+    litellm.apagar = 200
+    assert litellm_sync.sync_all()
+    assert list(litellm.modelos) == ["de-outro-uso"]  # só mexe no que é do portal
+
+
+def test_provedor_com_problema_nao_trava_os_outros(litellm, caplog):
+    assert litellm_sync.sync_all()
+    litellm.chaves["openrouter"] = ValueError("segredo")  # a chave deixou de decifrar
+    _outro(litellm, modelos=("x", "y"))
+    litellm.respostas = [500, 200]
+    assert not litellm_sync.sync_all()
+    assert set(litellm.modelos) == {"aidb:openrouter/m", "aidb:ia/y"}
+    assert "segredo" not in caplog.text
+    litellm.enviados.clear()
+    assert not litellm_sync.sync_all()
+    assert litellm.enviados == ["ia/x"]  # repete só o que falta
+
+
+def test_toda_mudanca_de_chave_ou_catalogo_sincroniza_em_segundo_plano(clean_db, monkeypatch):
+    from appaiforge.services import catalog, provider_keys
+    from tests.conftest import admin_user
+
+    pedidos = []
+    monkeypatch.setattr(litellm_sync, "sync_in_background", lambda: pedidos.append(1))
+    monkeypatch.setattr(litellm_sync, "_admin", lambda *_a, **_k: pytest.fail("a interface não espera o LiteLLM"))
+    admin = admin_user()
+    catalog.create_provider("ia", "IA", "openai-compatible", base_url="http://ia/v1", actor=admin)
+    for muda in (
+        lambda: provider_keys.set_key("ia", "k", actor=admin),
+        lambda: catalog.set_models("ia", ["a"], actor=admin),
+        lambda: catalog.update_provider("ia", "IA", "http://nova/v1", actor=admin),
+        lambda: provider_keys.remove_key("ia", actor=admin),
+        lambda: catalog.delete_provider("ia", actor=admin),
+    ):
+        pedidos.clear()
+        muda()
+        assert pedidos == [1]
 
 
 def _espera_terminar():

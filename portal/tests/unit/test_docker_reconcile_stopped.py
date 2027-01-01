@@ -119,3 +119,27 @@ def test_container_parado_de_outro_dono_nao_e_religado(env):
         DockerProvisioningDriver().reconcile_one(SYSTEM_ID, SLUG)
 
     assert events == []
+
+
+@pytest.mark.parametrize("ligado, rota, recria", [
+    (True, None, True), (True, "http://broker:4001", False), (False, "http://broker:4001", True), (False, None, False),
+])
+def test_mudar_o_caminho_ate_o_llm_recria_o_container(env, monkeypatch, ligado, rota, recria):
+    """Sem isso o container antigo seguiria com a chave do provedor, e o uso dele não seria contado (broker-no-chart)."""
+    from types import SimpleNamespace
+
+    from appaiforge import provisioning
+    from appaiforge.drivers import ComputeUnitNotFound
+
+    env()
+    container = provisioning._docker().get(system_container_name(SLUG))
+    if rota:
+        container.labels["appaiforge.inference"] = rota
+    monkeypatch.setattr("appaiforge.services.systems.get_system", lambda _sid: SimpleNamespace(kind="agent"))
+    monkeypatch.setattr(provisioning.get_settings(), "inference_broker_enabled", ligado)
+    monkeypatch.setattr(provisioning.get_settings(), "inference_broker_url", "http://broker:4001")
+    if recria:
+        with pytest.raises(ComputeUnitNotFound):
+            DockerProvisioningDriver().reconcile_one(SYSTEM_ID, SLUG)
+    else:
+        DockerProvisioningDriver().reconcile_one(SYSTEM_ID, SLUG)

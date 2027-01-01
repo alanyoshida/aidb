@@ -782,7 +782,8 @@ def test_quem_alcanca_broker_litellm_e_postgres():
 
 def test_litellm_que_ja_existe():
     docs = _docs(*BROKER, "--set", "inferenceBroker.litellm.create=false",
-                 "--set", "inferenceBroker.litellm.baseUrl=https://llm.exemplo.com/")
+                 "--set", "inferenceBroker.litellm.baseUrl=https://llm.exemplo.com/",
+                 "--set", "secrets.litellmMasterKey=sk-dele")
     assert not [d for d in docs if d["metadata"]["name"].endswith("-litellm")]
     (broker,) = _pod_spec(docs, "Deployment", "-broker")["containers"]
     assert _env(broker)["APPAIFORGE_LITELLM_BASE_URL"]["value"] == "https://llm.exemplo.com"
@@ -795,10 +796,29 @@ def test_litellm_que_ja_existe():
     ("portal.installationRole=production", "não roda agentes"),
     ("inferenceBroker.litellm.create=false", "inferenceBroker.litellm.baseUrl"),
     ("secrets.litellmMasterKey=abc", "sk-"),
+    ("inferenceBroker.litellm.create=false,inferenceBroker.litellm.baseUrl=http://llm", "chave mestra desse LiteLLM"),
+    ("postgres.user=litellm", "não podem ser"),
+    ("postgres.database=litellm", "não podem ser"),
+    ("secrets.litellmDbPassword=a@b", "letras e números"),
+    ("inferenceBroker.litellm=null", "--reset-then-reuse-values"),
 ])
 def test_broker_recusa_combinacao_invalida(valor, trecho):
     result = _render(*BROKER, "--set", valor)
     assert result.returncode != 0 and trecho in result.stderr
+
+
+def test_valores_da_versao_anterior_ainda_sobem():
+    """`helm upgrade --reuse-values` não traz os valores novos do chart."""
+    assert _portal_env(_docs("--set", "inferenceBroker=null,apiGateway=null"))["APPAIFORGE_INFERENCE_BROKER_ENABLED"] == "false"
+
+
+def test_litellm_nao_conecta_ao_banco_do_portal():
+    """O usuário do LiteLLM não é superusuário, e o banco do portal deixa de aceitar qualquer um."""
+    (init,) = _pod_spec(_docs(*BROKER), "Deployment", "-litellm")["initContainers"]
+    (sql,) = init["args"]
+    assert "ALTER ROLE litellm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE" in sql
+    assert "REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database()" in sql
+    assert _env(init)["PGDATABASE"]["value"] == "appaiforge"
 
 
 def test_servico_do_broker_nao_colide_com_variavel_do_portal():

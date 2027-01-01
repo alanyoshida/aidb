@@ -2,7 +2,8 @@
 Broker de inferência e LiteLLM (ADR 0020, change broker-no-chart). O agente fala com o broker com um
 token próprio; o broker confere o token no portal e chama o LiteLLM, que tem a chave do provedor.
 */ -}}
-{{- $b := .Values.inferenceBroker -}}
+{{- include "appaiforge-portal.validateBroker" . -}}
+{{- $b := .Values.inferenceBroker | default dict -}}
 {{- if $b.enabled }}
 {{- $broker := include "appaiforge-portal.brokerName" . }}
 {{- $litellm := include "appaiforge-portal.litellmName" . }}

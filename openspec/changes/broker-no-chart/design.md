@@ -26,7 +26,15 @@ endereço vão no ambiente do agente, que só muda assim. Sem isso, um sistema e
 só deixaria o catálogo vazio até o próximo reinício do portal. Uma recusa (4xx) não se repete e vai para o log, sem o
 corpo da resposta, que pode trazer a chave.
 
+O envio compara o que o LiteLLM tem com o que deveria ter, por uma impressão digital em cada modelo. Assim só troca o
+que mudou, apaga o que sobrou (chave removida com o LiteLLM fora do ar) e roda sempre em segundo plano. Um LiteLLM serve
+a um portal só: o envio apaga os modelos `aidb:` que o portal não conhece.
+
 **D7. Portal de produção não tem broker.** Ele só roda sistemas sem agente; o chart recusa a combinação.
+
+**D8. Lista fechada de rotas no broker.** O broker chama o LiteLLM com a chave mestra, que também abre a API
+administrativa. Uma chave virtual só de inferência seria outra camada, mas exigiria criá-la e renová-la; a lista fechada
+basta para o agente não sair das rotas de inferência.
 
 ## Risks / Trade-offs
 

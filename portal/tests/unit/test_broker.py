@@ -113,6 +113,76 @@ def test_outbound_headers_descarta_credencial_do_cliente():
     assert "x-api-key" not in out
 
 
+def test_outbound_headers_nao_repassa_controles_do_litellm():
+    out = outbound_headers({"x-litellm-api-key": "k", "cookie": "c", "anthropic-version": "2023-06-01"}, "sk-litellm")
+    assert out == {"anthropic-version": "2023-06-01", "Authorization": "Bearer sk-litellm"}
+
+
+@pytest.fixture()
+def broker_http(monkeypatch):
+    """O broker com um sistema em execução e um LiteLLM simulado; devolve o cliente e os pedidos que saíram."""
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from appaiforge import broker_app
+
+    saidas = []
+
+    async def contexto(system_id):
+        return {"system_id": system_id, "version": 1, "run_id": "run-1", "litellm_model": "ia/m"}
+
+    def responde(request):
+        saidas.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(broker_app, "resolve_context", contexto)
+    monkeypatch.setattr(broker_app.httpx, "AsyncClient",
+                        lambda **_k: original(transport=httpx.MockTransport(responde)))
+    monkeypatch.setattr(broker_app.get_settings(), "litellm_base_url", "http://litellm:4000")
+    monkeypatch.setattr(broker_app.get_settings(), "litellm_api_key", "sk-mestra")
+    headers = {"Authorization": f"Bearer {inference_token.emit('sys123', 1)}"}
+    return TestClient(broker_app.app, headers=headers), saidas
+
+
+@pytest.mark.parametrize("rota", [
+    "/v1/%2e%2e/model/update", "/v1/..%2fkey/generate", "/v1/chat/completions%2f..%2f..%2f..%2fkey/generate",
+    "/v1/chat/completions/", "/v1//chat/completions", "/v1/model/info", "/v1/models", "/v1/files", "/v1/chat/completions%3fa=b",
+])
+def test_agente_nao_sai_das_rotas_de_inferencia(broker_http, rota):
+    client, saidas = broker_http
+    assert client.post(rota, json={"model": "m"}).status_code == 404
+    assert saidas == []
+
+
+def test_metodo_fora_da_inferencia_e_recusado(broker_http):
+    client, saidas = broker_http
+    for metodo in ("GET", "PUT", "PATCH", "DELETE"):
+        assert client.request(metodo, "/v1/responses").status_code == 405
+    assert saidas == []
+
+
+@pytest.mark.parametrize("rota", ["chat/completions", "responses", "messages", "messages/count_tokens"])
+def test_rotas_de_inferencia_seguem_com_o_modelo_do_sistema(broker_http, rota):
+    import json
+
+    client, saidas = broker_http
+    corpo = {"model": "outro", "fallbacks": ["caro"], "no-log": True, "litellm_metadata": {"system_id": "alheio"}, "stream": True}
+    assert client.post(f"/v1/{rota}?a=b", json=corpo).status_code == 200
+    (saida,) = saidas
+    assert str(saida.url) == f"http://litellm:4000/v1/{rota}"
+    assert saida.headers["authorization"] == "Bearer sk-mestra"
+    assert json.loads(saida.content) == {
+        "model": "ia/m", "stream": True, "metadata": {"system_id": "sys123", "run_id": "run-1"}}
+
+
+def test_corpo_ilegivel_nao_segue(broker_http):
+    client, saidas = broker_http
+    for corpo in (b"", b"{", b"[1]"):
+        assert client.post("/v1/responses", content=corpo).status_code == 400
+    assert saidas == []
+
+
 def test_destination_allowed_respeita_allowlist():
     assert destination_allowed("http://litellm:4000/v1/responses", "litellm,localhost")
     assert destination_allowed("http://localhost:4000/v1", "litellm,localhost")

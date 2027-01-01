@@ -42,7 +42,10 @@ class UnknownRoutingMode(ValueError):
     """`k8s_routing_mode` fora de `ROUTING_MODES`, ou modo gateway sem o Gateway configurado."""
 
 from ..models import ExecutionMode, System
+from .base import INFERENCE_DIRECT as _INFERENCE_DIRECT
 from .base import ComputeUnitNotFound, WorkspaceWriteError
+from .base import inference_route as _inference_route
+from .base import uses_broker as _uses_broker
 
 log = logging.getLogger(__name__)
 
@@ -1035,16 +1038,6 @@ def _publish_allowlist(api: k8s.CoreV1Api, pod, system: System, settings) -> Non
                                  {"metadata": {"annotations": {_ALLOWLIST_ANNOTATION: digest}}})
 
 
-_INFERENCE_DIRECT = "provedor"
-
-
-def _uses_broker(system: System, settings) -> bool:
-    return settings.inference_broker_enabled and getattr(system, "kind", "agent") != "deploy_only"
-
-
-def _inference_route(system: System, settings) -> str:
-    """Endereço do broker de inferência, ou "provedor" quando o agente fala direto com ele."""
-    return settings.inference_broker_url if _uses_broker(system, settings) else _INFERENCE_DIRECT
 
 
 def _reads_allowlist_file(pod) -> bool:

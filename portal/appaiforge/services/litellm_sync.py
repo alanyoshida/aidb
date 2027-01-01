@@ -1,10 +1,14 @@
 """Sincroniza as chaves do catálogo com o LiteLLM (etapa 3, ADR 0020).
 
 O portal continua sendo a fonte única das chaves (cifradas no Postgres, ADR
-0007). Quando uma chave muda (ou no boot), o portal empurra os deployments
-para a API administrativa do LiteLLM; o container do agente nunca vê a chave.
+0007). Quando uma chave ou o catálogo muda (e no boot), o portal acerta os
+deployments pela API administrativa do LiteLLM, em segundo plano; o container
+do agente nunca vê a chave.
 """
 
+import hashlib
+import hmac
+import json
 import logging
 import threading
 import time
@@ -17,7 +21,6 @@ from . import catalog, provider_keys
 log = logging.getLogger(__name__)
 
 _RETRY_FIRST, _RETRY_MAX = 5.0, 60.0  # segundos entre as tentativas de `sync_in_background`
-_push_lock = threading.Lock()
 _background_guard = threading.Lock()
 _background: threading.Thread | None = None
 _requested = False  # pedido ainda não atendido pela thread; lido e escrito com `_background_guard`
@@ -57,7 +60,7 @@ def deployments_for(provider: dict, key: str) -> list[dict]:
     ]
 
 
-def _admin(method: str, path: str, payload: dict, timeout: float = 10.0) -> httpx.Response:
+def _admin(method: str, path: str, payload: dict | None = None, timeout: float = 10.0) -> httpx.Response:
     settings = get_settings()
     url = f"{settings.litellm_base_url.rstrip('/')}{path}"
     headers = {"Authorization": f"Bearer {settings.litellm_api_key}"}
@@ -75,64 +78,74 @@ def _enabled() -> bool:
     )
 
 
-def _delete_deployment(model_name: str, timeout: float = 10.0) -> None:
+def _fingerprint(deployment: dict) -> str:
+    """Muda quando o modelo, o endereço ou a chave mudam, e não revela nenhum deles. Inclui a chave mestra:
+    o LiteLLM cifra com ela o que guarda, e trocá-la exige enviar tudo de novo."""
+    settings = get_settings()
+    secret = f"{settings.secret_key}|{settings.litellm_api_key}".encode()
+    return hmac.new(secret, json.dumps(deployment, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+
+
+def _call(action: str, method: str, path: str, payload: dict | None = None) -> httpx.Response | None:
+    """Chama o LiteLLM; None se ele não respondeu a tempo. Sem conexão, a exceção encerra a passada.
+    O log não leva o corpo da resposta: o LiteLLM pode repetir nele os parâmetros enviados, com a chave."""
     try:
-        _admin("POST", "/model/delete", {"id": f"aidb:{model_name}"}, timeout=timeout)
-    except httpx.HTTPError:
-        pass
+        response = _admin(method, path, payload)
+    except httpx.ConnectError:
+        raise
+    except httpx.HTTPError as exc:
+        log.warning("litellm: falha ao %s: %s", action, type(exc).__name__)
+        return None
+    if response.status_code >= 400 and not (path == "/model/delete" and response.status_code in (400, 404)):
+        log.warning("litellm: falha ao %s: HTTP %s", action, response.status_code)
+    return response
 
 
-def sync_provider(provider_id: str, timeout: float = 10.0) -> bool:
-    """Empurra os deployments de um provedor com chave cadastrada. False se o LiteLLM não respondeu ou
-    falhou, caso em que vale tentar de novo; uma recusa dele (4xx) só vai para o log, porque repetir
-    não muda nada."""
+def sync_all() -> bool:
+    """Deixa no LiteLLM os modelos dos provedores com chave, e só eles: envia os que faltam ou mudaram e
+    apaga os demais que o portal enviou. False se sobrou algo para tentar de novo; a recusa (4xx) de um
+    modelo não conta, porque repetir não muda nada."""
     if not _enabled():
         return True
-    provider = catalog.get_provider(provider_id)
-    if provider is None:
-        return True
-    with _push_lock:  # a chave é lida com a trava: uma remoção ao mesmo tempo não é desfeita
-        key = provider_keys._stored_key(provider_id)
-        if not key:
-            return True
-        for deployment in deployments_for(provider, key):
-            name = deployment["model_name"]
-            _delete_deployment(name, timeout=timeout)
-            try:
-                response = _admin("POST", "/model/new", deployment, timeout=timeout)
-            except httpx.HTTPError as exc:
-                log.warning("litellm: falha ao sincronizar %s: %s", name, type(exc).__name__)
-                return False
-            if response.status_code >= 500:
-                log.warning("litellm: falha ao sincronizar %s: HTTP %s", name, response.status_code)
-                return False
-            if response.status_code >= 400:
-                # sem o corpo: o LiteLLM pode repetir nele os parâmetros enviados, com a chave
-                log.error("litellm: recusou %s: HTTP %s", name, response.status_code)
-    return True
-
-
-def remove_provider(provider_id: str, timeout: float = 3.0) -> None:
-    """Remove os deployments de um provedor que teve a chave removida."""
-    if not _enabled():
-        return
-    provider = catalog.get_provider(provider_id)
-    if provider is None:
-        return
-    with _push_lock:
-        for deployment in deployments_for(provider, key="removed"):
-            _delete_deployment(deployment["model_name"], timeout=timeout)
-
-
-def sync_all(timeout: float = 3.0) -> bool:
-    """Sincroniza todos os provedores com chave. Para no primeiro que falhar e devolve False."""
-    if not _enabled():
-        return True
-    return all(
-        sync_provider(provider["id"], timeout=timeout)
-        for provider in catalog.list_providers()
-        if provider_keys._stored_key(provider["id"])
-    )
+    done = True
+    wanted: dict[str, dict] = {}
+    unreadable: list[str] = []
+    for provider in catalog.list_providers():
+        try:
+            key = provider_keys._stored_key(provider["id"])
+        except Exception as exc:  # noqa: BLE001 - a chave de um provedor não impede o envio dos outros
+            log.warning("litellm: chave do provedor %s ilegível: %s", provider["id"], type(exc).__name__)
+            unreadable.append(f"aidb:{provider.get('provider_id') or provider['id']}/")
+            done = False
+            continue
+        for deployment in deployments_for(provider, key) if key else []:
+            deployment["model_info"]["aidb_fingerprint"] = _fingerprint(deployment)
+            wanted[deployment["model_info"]["id"]] = deployment
+    try:
+        listing = _call("listar os modelos", "GET", "/model/info")
+        if listing is None or listing.status_code != 200:
+            return False
+        current = {
+            info["id"]: info.get("aidb_fingerprint")
+            for info in (item.get("model_info") or {} for item in listing.json().get("data") or [])
+            if str(info.get("id", "")).startswith("aidb:")
+        }
+        for model_id in current.keys() - wanted.keys():
+            if model_id.startswith(tuple(unreadable)):
+                continue  # não se sabe se a chave saiu; o modelo fica como está
+            response = _call(f"apagar {model_id}", "POST", "/model/delete", {"id": model_id})
+            # 400 e 404: já não existia
+            done = done and response is not None and response.status_code in (200, 400, 404)
+        for model_id, deployment in wanted.items():
+            if current.get(model_id) == deployment["model_info"]["aidb_fingerprint"]:
+                continue
+            _call(f"trocar {model_id}", "POST", "/model/delete", {"id": model_id})
+            response = _call(f"enviar {model_id}", "POST", "/model/new", deployment)
+            done = done and response is not None and response.status_code < 500
+    except httpx.ConnectError:
+        log.warning("litellm: sem conexão")
+        return False
+    return done
 
 
 def sync_in_background() -> None:

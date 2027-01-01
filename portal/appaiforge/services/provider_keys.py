@@ -45,8 +45,7 @@ def set_key(provider: str, key: str, actor: User | None = None) -> None:
     )
     from . import litellm_sync
 
-    if not litellm_sync.sync_provider(provider):
-        litellm_sync.sync_in_background()
+    litellm_sync.sync_in_background()
 
 
 def remove_key(provider: str, actor: User | None = None) -> None:
@@ -62,7 +61,7 @@ def remove_key(provider: str, actor: User | None = None) -> None:
     )
     from . import litellm_sync
 
-    litellm_sync.remove_provider(provider)
+    litellm_sync.sync_in_background()
 
 
 def _stored_key(provider: str) -> str | None:

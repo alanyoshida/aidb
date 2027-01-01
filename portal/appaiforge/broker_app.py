@@ -18,6 +18,7 @@ from opentelemetry import trace
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .broker import (
+    INFERENCE_PATHS,
     apply_context,
     bearer_token,
     destination_allowed,
@@ -86,13 +87,14 @@ async def _forward(request: Request, path: str, context: dict | None = None) -> 
         return JSONResponse(status_code=403, content={"error": "destino de inferência não permitido"})
     headers = outbound_headers(dict(request.headers), settings.litellm_api_key)
     content = await request.body()
-    if context and content:
+    if context:
         try:
             body = json.loads(content)
-            if isinstance(body, dict):
-                content = json.dumps(apply_context(body, context)).encode()
-        except (ValueError, TypeError):
-            pass
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):  # sem corpo legível não há como fixar modelo e atribuição
+            return JSONResponse(status_code=400, content={"error": "o corpo precisa ser um objeto JSON"})
+        content = json.dumps(apply_context(body, context)).encode()
     client = httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=10.0))
     upstream_request = client.build_request(
         request.method, url, headers=headers, content=content or None
@@ -101,7 +103,8 @@ async def _forward(request: Request, path: str, context: dict | None = None) -> 
         upstream_response = await client.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:
         await client.aclose()
-        log.warning("broker: falha ao alcançar o LiteLLM: %s", exc)
+        # só o tipo: a mensagem de um cabeçalho inválido traria a chave mestra
+        log.warning("broker: falha ao alcançar o LiteLLM: %s", type(exc).__name__)
         return JSONResponse(status_code=502, content={"error": "backend de inferência indisponível"})
 
     run_id = context.get("run_id") if context else None
@@ -127,9 +130,9 @@ async def _forward(request: Request, path: str, context: dict | None = None) -> 
     )
 
 
-@app.api_route("/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@app.post("/v1/{path:path}")
 async def proxy_v1(path: str, request: Request) -> Response:
-    """Espelha o dialeto do agente: /v1/chat/completions, /v1/responses e /v1/messages."""
+    """Espelha o dialeto do agente, e só as rotas de `INFERENCE_PATHS`."""
     token = bearer_token(request.headers.get("authorization"))
     system_id = system_id_from_token(token)
     if token is None or system_id is None:
@@ -140,6 +143,9 @@ async def proxy_v1(path: str, request: Request) -> Response:
         return JSONResponse({"error": "sistema não encontrado ou broker sem autorização"}, status_code=401)
     if validate_token(token, int(context.get("version", 0))) != system_id:
         return JSONResponse({"error": "token de inferência inválido ou revogado"}, status_code=401)
+    if path not in INFERENCE_PATHS:
+        log.warning("broker: sistema %s pediu uma rota fora da inferência: %r", system_id, path[:200])
+        return JSONResponse({"error": "rota não permitida"}, status_code=404)
     if not context.get("run_id"):
         return JSONResponse({"error": "sistema sem execução ativa"}, status_code=409)
     if context.get("session_revoked"):

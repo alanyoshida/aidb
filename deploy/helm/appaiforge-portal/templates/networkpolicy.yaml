@@ -40,7 +40,7 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "appaiforge-portal.portalPodLabels" . | nindent 14 }}
-        {{- if and .Values.inferenceBroker.enabled .Values.inferenceBroker.litellm.create }}
+        {{- if and (.Values.inferenceBroker).enabled ((.Values.inferenceBroker).litellm).create }}
         - podSelector:
             matchLabels:
               {{- include "appaiforge-portal.litellmPodLabels" . | nindent 14 }}

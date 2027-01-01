@@ -12,3 +12,4 @@
 
 - [x] 3.1 Testes unitários e no cluster kind: chamada do agente até o provedor simulado, com uso registrado
 - [x] 3.2 Docs
+- [x] 3.3 Achados da revisão: rotas fechadas no broker, sincronização por diferença, Docker e validações do chart

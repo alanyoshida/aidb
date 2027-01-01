@@ -270,8 +270,10 @@ kubectl -n aidb-prod create secret generic apm-destino \
 Sem ele, a chave do provedor de LLM fica no ambiente do container do agente. Com ele, o agente tem só um token que não serve fora do broker ([ADR 0020](../../../docs/adr/0020-broker-de-inferencia-com-litellm.md)). Desligado por padrão.
 
 ```bash
-helm upgrade aidb deploy/helm/appaiforge-portal -n aidb --reuse-values --set inferenceBroker.enabled=true
+helm upgrade aidb deploy/helm/appaiforge-portal -n aidb --reset-then-reuse-values --set inferenceBroker.enabled=true
 ```
+
+Use `--reset-then-reuse-values` (Helm 3.14 ou mais novo) ou o seu arquivo de valores com `-f`. O `--reuse-values` não traz os valores novos do chart.
 
 Sobem dois Deployments: o broker, com a imagem do portal, e o [LiteLLM](https://docs.litellm.ai/), que guarda as chaves e fala com os provedores. O LiteLLM ocupou cerca de 700 MB de memória no teste. Na primeira subida ele cria as próprias tabelas e leva um ou dois minutos; o portal envia as chaves quando ele fica pronto.
 
@@ -290,9 +292,9 @@ Sobem dois Deployments: o broker, com a imagem do portal, e o [LiteLLM](https://
 
 **Rede.** Os sistemas com agente alcançam o broker, e só ele, mesmo com as faixas do cluster em `networkPolicy.egressExceptCidrs`. O LiteLLM só aceita o portal e o broker.
 
-**Banco.** O LiteLLM do chart usa usuário e banco `litellm` no Postgres do portal e não lê o banco do portal. Desligar o broker não apaga esse banco.
+**Banco.** O LiteLLM do chart usa usuário e banco `litellm` no Postgres do portal e não lê o banco do portal. Desligar o broker não apaga esse banco. Para isso, o banco do portal deixa de aceitar conexão de qualquer usuário: se um outro, como o de backup, conecta nele, dê a permissão com `GRANT CONNECT ON DATABASE appaiforge TO <usuário>`. Não use `litellm` em `postgres.user` nem em `postgres.database`, e mantenha `postgres.image` no 15 ou mais novo.
 
-**LiteLLM que já existe.** A `litellmMasterKey` é a chave mestra dele. Ele precisa de `store_model_in_db: true`, porque o portal cadastra os modelos pela API, e do callback de uso de [`deploy/litellm/custom_callbacks.py`](../../litellm/custom_callbacks.py), com `AIDB_USAGE_ENDPOINT` e `AIDB_USAGE_TOKEN`; sem o callback, o uso de tokens não aparece no portal.
+**LiteLLM que já existe.** A `litellmMasterKey` é a chave mestra dele, e é obrigatória. Use um LiteLLM por portal: cada portal apaga os modelos `aidb:` que não conhece. Ele precisa de `store_model_in_db: true`, porque o portal cadastra os modelos pela API, e do callback de uso de [`deploy/litellm/custom_callbacks.py`](../../litellm/custom_callbacks.py), com `AIDB_USAGE_ENDPOINT` e `AIDB_USAGE_TOKEN`; sem o callback, o uso de tokens não aparece no portal.
 
 Não vale num portal de produção (`portal.installationRole=production`), que não roda agentes: o chart recusa a combinação.
 
