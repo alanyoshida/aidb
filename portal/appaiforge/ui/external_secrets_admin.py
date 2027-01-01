@@ -174,7 +174,7 @@ def render_external_secrets_panel(user) -> None:
                 limit_feedback.set_text(str(exc))
                 return
             limit_dialog.close()
-            notify("Limite atualizado; vale na próxima chamada.", kind="positive")
+            notify("Limite atualizado; vale em até 5 segundos.", kind="positive")
             refresh()
 
         with ui.row().classes("w-full justify-end gap-2"):
@@ -221,10 +221,11 @@ def render_external_secrets_panel(user) -> None:
     def ask_revoke(secret: dict, grant: dict) -> None:
         def go() -> None:
             es.revoke_grant(grant["grant_id"], actor=user)
-            notify("Autorização revogada; a próxima chamada do sistema já é recusada.", kind="positive")
+            notify("Autorização revogada; as chamadas do sistema são recusadas em até 5 segundos.", kind="positive")
             refresh()
 
-        extra = " A API está ligada: a próxima chamada será recusada e o dono será avisado." if grant["active"] else ""
+        extra = (" A API está ligada: as chamadas serão recusadas em até 5 segundos e o dono será avisado."
+                 if grant["active"] else "")
         confirm.ask(f"Revogar {secret['name']}", f"Revogar a autorização para o sistema {grant['slug']}?{extra}",
                     "Revogar", go)
 
@@ -235,8 +236,8 @@ def render_external_secrets_panel(user) -> None:
             refresh()
 
         using = es.systems_using(secret["id"])
-        message = (f"Excluir {secret['name']}? Os sistemas abaixo deixam de alcançar a API e os donos das ativas "
-                   "são avisados." if using else f"Excluir {secret['name']}? Nenhum sistema usa este segredo.")
+        message = (f"Excluir {secret['name']}? Os sistemas abaixo deixam de alcançar a API em até 5 segundos e "
+                   "os donos das ativas são avisados." if using else f"Excluir {secret['name']}? Nenhum sistema usa este segredo.")
         confirm.ask("Excluir segredo", message, "Excluir", go, systems=using)
 
     # --- lista ----------------------------------------------------------------------------------

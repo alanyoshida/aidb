@@ -695,9 +695,9 @@ def _lock_for(system_id: str) -> threading.Lock:
 
 def refresh_gateways(system_ids: list[str]) -> None:
     """Confere o sidecar do gateway depois de revogar, excluir, editar o segredo, mudar o limite ou o
-    acesso à internet. O vigente busca a mudança no portal e não é tocado; só é trocado o de chave
-    não vigente, que pode ser do modelo antigo, com os valores no ambiente. Fora do request e
-    serializado por sistema."""
+    acesso à internet. O vigente busca a mudança no portal em até 5 segundos e não é tocado; só é
+    trocado o de chave não vigente, que pode ser do modelo antigo, com os valores no ambiente. Fora do
+    request e serializado por sistema."""
     ids = list(dict.fromkeys(system_ids))
     if not ids:
         return

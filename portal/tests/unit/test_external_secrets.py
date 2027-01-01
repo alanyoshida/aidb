@@ -576,6 +576,10 @@ class _Container:
         self.id = f"id-{len(host.events)}-{name}"
 
     def remove(self, force=False):
+        import docker
+
+        if self.host.fail == "remove":
+            raise docker.errors.APIError("remoção em andamento")
         self.host.events.append(("remove", self.name))
         del self.host.by_name[self.name]
 
@@ -738,6 +742,41 @@ def test_reconciliacao_conserta_criacao_que_falhou_depois_do_giro(ctx, host, cap
     assert sidecar.status == "running" and _vigente(ctx, sidecar)
     chave = sidecar.environment["APPAIFORGE_API_GATEWAY_KEY"]
     assert chave not in caplog.text and chave not in str(erro.value)
+
+
+def _sem_api_ativa() -> None:
+    with session_scope() as s:
+        s.execute(select(ExternalSecretGrant)).scalar_one().active = False
+
+
+@pytest.mark.parametrize("status", ["running", "exited"])
+def test_reconciliacao_remove_o_sidecar_de_sistema_sem_api_ativa(ctx, host, status):
+    host.put(SIDECAR, ctx["x"].id).status = status
+    _sem_api_ativa()
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR)] and _versao(ctx) == 0
+    host.events.clear()
+    _reconcile(ctx)  # já sem sidecar: nada a fazer
+    assert host.events == [] and SISTEMA in host.by_name
+
+
+def test_sem_api_ativa_sidecar_de_outro_dono_fica(ctx, host):
+    host.put(SIDECAR, "outro-sistema")
+    _sem_api_ativa()
+    _reconcile(ctx)
+    assert host.events == [] and SIDECAR in host.by_name
+
+
+def test_falha_ao_remover_o_sidecar_sem_api_ativa_so_avisa_e_e_repetida(ctx, host, caplog):
+    host.put(SIDECAR, ctx["x"].id)
+    _sem_api_ativa()
+    host.fail = "remove"
+    _reconcile(ctx)
+    avisos = [r for r in caplog.records if "seg-x" in r.getMessage() and "remoção em andamento" in r.getMessage()]
+    assert [r.levelname for r in avisos] == ["WARNING"] and SIDECAR in host.by_name
+    host.fail = None
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR)]
 
 
 def test_refresh_cria_o_sidecar_ausente(ctx, host):

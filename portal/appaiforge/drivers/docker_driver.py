@@ -365,19 +365,24 @@ class DockerProvisioningDriver:
         self, system_id: str, slug: str, system_container_id: str, system_restarted: bool = False
     ) -> None:
         """Mesmo racional do `_reconcile_dbgate_sidecar`: só existe com API externa ativa. O sidecar
-        com chave não vigente (modelo antigo, sem rótulo, ou chave trocada) também é recriado."""
+        com chave não vigente (modelo antigo, sem rótulo, ou chave trocada) também é recriado. Sem API
+        ativa, o que sobrou (a remoção ao revogar falhou, por exemplo) é removido."""
         from .. import provisioning as _p
         from ..services.external_secrets import has_active_apis
 
-        if not has_active_apis(system_id):
-            return
+        active = has_active_apis(system_id)
         client = _docker()
         try:
             sidecar = client.containers.get(_p.apigateway_sidecar_name(slug))
         except docker.errors.NotFound:
+            if not active:
+                return
             reason = "ausente"
         else:
             if owner_description(sidecar.labels, system_id, installation_id()) is not None:
+                return
+            if not active:
+                _remove_leftover_apigateway(sidecar, slug)
                 return
             if _apigateway_is_current(sidecar, system_id):
                 _revive_sidecar(sidecar, system_id, slug, system_restarted)
@@ -456,6 +461,18 @@ def _apigateway_is_current(sidecar, system_id: str) -> bool:
     from .. import api_gateway_key
 
     return sidecar.labels.get(_APIGW_KEY_LABEL) in api_gateway_key.accepted_fingerprints(system_id)
+
+
+def _remove_leftover_apigateway(sidecar, slug: str) -> None:
+    """Uma falha só vai para o log: a próxima passada da reconciliação tenta de novo."""
+    try:
+        sidecar.remove(force=True)
+    except docker.errors.NotFound:
+        pass
+    except Exception as exc:  # noqa: BLE001 - não pode impedir o resto da reconciliação do sistema
+        log.warning("reconciliação: gateway de saída de %s, sem API ativa, não pôde ser removido: %s", slug, exc)
+    else:
+        log.warning("reconciliação: gateway de saída de %s removido: nenhuma API ativa", slug)
 
 
 def _revive_sidecar(sidecar, system_id: str, slug: str, system_restarted: bool) -> None:
