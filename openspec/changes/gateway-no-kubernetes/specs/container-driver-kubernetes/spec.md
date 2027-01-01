@@ -20,7 +20,7 @@ O Pod de um sistema com API externa ativa SHALL ter um container do gateway, na 
 - **THEN** ela recria o Pod com o gateway
 
 ### Requirement: Saída do Pod para os destinos das APIs externas
-A política de rede do sistema SHALL liberar a porta do destino de cada API externa ativa, e SHALL deixar de liberá-la quando a API for revogada ou a internet do sistema for desligada. Para um destino interno declarado com Pods ou faixas, SHALL liberar somente esses Pods ou faixas, na porta declarada.
+A política de rede do sistema SHALL liberar a porta do destino de cada API externa ativa, e SHALL deixar de liberá-la quando a API for revogada ou a internet do sistema for desligada. Para um destino interno declarado com Pods ou faixas, SHALL liberar somente esses Pods ou faixas. A porta liberada para um destino interno SHALL ser a porta do Pod, quando declarada.
 
 #### Scenario: Destino em porta própria
 - **WHEN** a API ativa aponta para `https://api.exemplo.com:8443`

@@ -39,7 +39,7 @@ entram `fd00:ec2::254` e `100.100.100.200`, que estão em faixas privadas comuns
 
 **D8. A política de rede do destino interno é uma regra própria.** Libera só os Pods (namespace e rótulos) ou faixas
 declarados, sem entrar na regra geral de saída. A política vê a porta do Pod, não a do Service: `podPort` a informa quando
-são diferentes. Sem rótulos nem faixas declarados, o destino cai na regra geral, e `egressExceptCidrs` ainda vale.
+são diferentes. Sem rótulos nem faixas declarados, o destino cai na regra geral, também pela `podPort`, e `egressExceptCidrs` ainda vale.
 
 ## Risks / Trade-offs
 
