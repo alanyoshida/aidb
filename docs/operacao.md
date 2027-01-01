@@ -149,22 +149,22 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
 6. **Gateway de saída, no driver Docker** (a partir da versão com o [ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)). A reconciliação logo depois da subida troca cada gateway antigo, que guarda os valores no ambiente, por um que os busca no portal. Os sistemas não são recriados; as chamadas a APIs externas em andamento naquele instante caem.
-   - **Sem a imagem nova.** Se ela não está no host nem pode ser baixada, o gateway antigo segue atendendo com o que tem, o log do portal avisa e a reconciliação tenta de novo (depois de um download que falha, só passados 60 segundos). Se nesse intervalo alguém revogar ou excluir uma API, trocar um valor ou um limite ou mexer no acesso à internet do sistema, o gateway antigo é removido na hora, e **todas** as APIs daquele sistema param até a imagem aparecer.
-   - **Conferir a troca.** Descubra o identificador desta instalação (um host pode ter mais de uma) e liste os gateways dela:
+   - **Sem a imagem nova.** Se ela não está no host nem pode ser baixada, o gateway antigo segue atendendo com o que tem, o log do portal avisa e a reconciliação tenta de novo (depois de um download que falha, só passados 60 segundos). Se nesse intervalo alguém revogar ou excluir uma API, trocar um valor ou um limite ou mexer no acesso à internet do sistema, o gateway antigo é removido na hora, antes de procurar a imagem, e **todas** as APIs daquele sistema param até o novo ser criado: durante o download ou, se ele falhar, até a imagem aparecer.
+   - **Conferir a troca.** Com o compose de produção, na raiz do checkout, descubra o identificador desta instalação (um host pode ter mais de uma) e liste os gateways dela:
 
      ```bash
      ID=$(docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env exec -T postgres psql -U appaiforge -d appaiforge -tAc 'select installation_id from portal_instance')
-     docker ps -a --filter label=appaiforge.installation=$ID --filter label=appaiforge.role=apigateway-sidecar --format '{{.Names}} {{.Label "appaiforge.apigw-key"}}'
+     docker ps -a --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar --format '{{.Names}} {{.Label "appaiforge.apigw-key"}}'
      ```
 
-     Uma linha só com o nome é um gateway ainda não trocado; procure no log do portal por "gateway de saída". Quando toda linha tiver um valor `v1-...`, apague `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` de `deploy/production.env` e recrie o portal.
+     Se aparecer `ID: vazio`, a consulta ao banco falhou: corrija-a antes de seguir, porque uma lista vazia sem o identificador não quer dizer que tudo foi trocado. Uma linha só com o nome é um gateway ainda não trocado; procure no log do portal por "gateway de saída". Quando toda linha tiver um valor `v1-...`, apague `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` de `deploy/production.env` e recrie o portal.
    - **Voltar à versão anterior**, nesta ordem:
      1. Defina `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`, porque o compose antigo o exige. Uma instalação que nunca o teve precisa gerar um (`openssl rand -hex 32`). Se você fixa `APPAIFORGE_BASE_IMAGE`, volte-a também.
      2. Suba o portal antigo.
      3. Só então remova os gateways novos, que a reconciliação antiga não reconhece; ela os recria no modelo dela na passada seguinte (reinicie o portal para não esperar). Com o `ID` obtido acima:
 
         ```bash
-        docker ps -aq --filter label=appaiforge.installation=$ID --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
+        docker ps -aq --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
         ```
 
 #### O que muda para editores com o ADR 0038
@@ -317,7 +317,7 @@ spec:
 Só o driver Docker tem esse gateway: nada desta seção vale para o Kubernetes. Cada sistema com API externa ativa tem um container `appaiforge-sys-<slug>-apigw`, que busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
 
 - **O que exige trocar o gateway.** A reconciliação o troca, sem recriar o sistema, quando muda `APPAIFORGE_PORTAL_INTERNAL_URL`, `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, o conteúdo da CA extra ou a imagem base, quando a chave mestra usada pelo gateway sai do chaveiro e quando o container do sistema é outro. Revogar, trocar o valor, mudar o limite ou o acesso à internet não troca nada: o gateway vê a mudança em até 5 segundos.
-- **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). A imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa.
+- **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). A imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa. A exceção é o gateway de uma versão anterior ao ADR 0039: uma mudança pedida, como revogar, o remove antes de procurar a imagem.
 - **CA extra.** Com o arquivo ilegível ou fora de UTF-8, o gateway em execução segue com a CA que tem, e o log do portal avisa; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo voltar.
 - **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs appaiforge-sys-<slug>-apigw`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
 - **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.

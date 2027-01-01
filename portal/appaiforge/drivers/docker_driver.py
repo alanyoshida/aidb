@@ -186,7 +186,6 @@ class DockerProvisioningDriver:
             # o id gravado pode ser de um container já trocado: o sidecar criado nele nunca iniciaria
             system_container_id = _own_container(client, _p.system_container_name(system.slug), system.id).id
             name = _p.apigateway_sidecar_name(system.slug)
-            sidecar = None
             try:
                 sidecar = _own_container(client, name, system.id)
             except docker.errors.NotFound:
@@ -194,16 +193,17 @@ class DockerProvisioningDriver:
             else:
                 if _apigateway_is_current(sidecar, system.id, system_container_id):
                     return
-            if not _gateway_image_ready(client, system.slug):
                 # Alguém pediu uma mudança (revogar, por exemplo), e o do modelo antigo não consulta o
-                # portal: seguiria atendendo com o que tem no ambiente. Sem ele as chamadas param, e a
-                # reconciliação cria o novo quando a imagem aparecer.
-                if sidecar is not None and _APIGW_KEY_LABEL not in sidecar.labels:
+                # portal: seguiria atendendo com o que tem no ambiente, inclusive durante o download da
+                # imagem. Sem ele as chamadas param; se a imagem faltar, a reconciliação cria o novo
+                # quando ela aparecer.
+                if _APIGW_KEY_LABEL not in sidecar.labels:
                     if _remove_container_if_exists(client, name):
                         log.warning("gateway de saída antigo de %s removido: não recebe a mudança pedida", system.slug)
                     else:
                         log.error("gateway de saída antigo de %s não pôde ser removido e segue sem a mudança pedida",
                                   system.slug)
+            if not _gateway_image_ready(client, system.slug):
                 return
         self._provision_apigateway_sidecar(system, system_container_id)
 
@@ -352,8 +352,9 @@ class DockerProvisioningDriver:
             return
         # Girar invalida na hora a chave do sidecar em execução. Vem antes da remoção para que, se
         # falhar, ele continue atendendo; quem troca um em execução confere antes a imagem
-        # (`_gateway_image_ready`). Se a criação falhar depois do giro, o que sobrar (nada, ou
-        # um container com rótulo não vigente ou parado) é consertado pela reconciliação seguinte.
+        # (`_gateway_image_ready`), salvo o do modelo antigo, que `refresh_api_gateway` já removeu.
+        # Se a criação falhar depois do giro, o que sobrar (nada, ou um container com rótulo não
+        # vigente ou parado) é consertado pela reconciliação seguinte.
         key = api_gateway_key.rotate(system.id)
         env = _p.api_gateway_sidecar_env(system, key)
         config = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
@@ -489,8 +490,9 @@ _PULL_RETRY_SECONDS = 60
 
 def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
     """A imagem do gateway está no host ou pôde ser baixada. Conferida antes de girar a chave e
-    remover o gateway em execução. Depois de uma falha ao baixar, espera `_PULL_RETRY_SECONDS` para
-    tentar de novo; no host, procura sempre."""
+    remover o gateway em execução (menos o do modelo antigo, que `refresh_api_gateway` remove antes).
+    Depois de uma falha ao baixar, espera `_PULL_RETRY_SECONDS` para tentar de novo; no host, procura
+    sempre."""
     from .. import provisioning as _p
 
     image = _p.get_settings().base_image
@@ -508,7 +510,7 @@ def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
                 raise
             _failed_pulls.pop(image, None)
     except Exception as exc:  # noqa: BLE001 - não pode impedir o resto da reconciliação do sistema
-        log.warning("gateway de saída de %s não foi trocado: imagem %s indisponível: %s", slug, image, exc)
+        log.warning("gateway de saída de %s à espera da imagem %s, indisponível: %s", slug, image, exc)
         return False
     return True
 

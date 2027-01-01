@@ -40,7 +40,8 @@ gateway deixa de ser necessário, é removido, e as chamadas em andamento caem.
 
 **D8. O gateway acompanha a imagem do portal.** O portal e o gateway falam um formato próprio, então a troca da
 imagem base configurada também torna o gateway não vigente. A imagem é obtida antes de invalidar a chave: sem ela, o
-gateway em execução continua.
+gateway em execução continua. A exceção é o do modelo antigo, que não consulta o portal: quando alguém pede uma
+mudança (revogar, por exemplo), ele é removido antes de a imagem ser procurada, para as chamadas pararem na hora.
 
 ## Risks / Trade-offs
 

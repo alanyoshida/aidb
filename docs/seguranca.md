@@ -346,8 +346,8 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
   o acesso à internet vale para as chamadas seguintes em até esse prazo, sem recriar nada; as que já
   estavam em andamento terminam. Quando sai a última API ativa do sistema, o gateway é removido na
   hora, e as chamadas em andamento caem. Na atualização de uma versão anterior ao ADR 0039, o gateway
-  antigo não consulta o portal: uma mudança pedida o troca na hora e, sem a imagem base nova, ele é
-  removido, e todas as APIs do sistema param até ela aparecer.
+  antigo não consulta o portal: uma mudança pedida o remove na hora, e todas as APIs do sistema param
+  até o novo ser criado, o que espera a imagem base nova estar no host.
 - **Portal fora do ar, até 15 minutos.** Sem conseguir falar com o portal (rede, tempo limite de 3
   segundos ou erro), o gateway segue com a configuração e as credenciais que tem por até 15 minutos
   desde a última conferência, e depois responde 503. Nesse intervalo, uma revogação feita no portal

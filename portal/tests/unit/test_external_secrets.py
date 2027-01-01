@@ -992,6 +992,38 @@ def test_revogar_sem_a_imagem_remove_o_sidecar_antigo_e_a_reconciliacao_cria_o_n
     assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
 
 
+def test_mudanca_pedida_remove_o_sidecar_antigo_antes_de_baixar_a_imagem(ctx, host, monkeypatch):
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: durante um download demorado, atenderia a API revogada
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR), ("pull", "appaiforge/base:nova"), ("run", SIDECAR)]
+    assert _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_falha_ao_remover_o_sidecar_antigo_vai_para_o_log_e_a_troca_segue(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver.time, "sleep", lambda s: None)
+    antigo = host.put(SIDECAR, ctx["x"].id)
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    host.fail = "remove"
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [] and host.by_name[SIDECAR] is antigo and _versao(ctx) == 0
+    erros = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(erros) == 1 and "seg-x" in erros[0] and "não pôde ser removido" in erros[0]
+    assert host.images.tries == 1  # a imagem é procurada mesmo assim: com ela, a troca tenta remover de novo
+    assert "indisponível" in caplog.text and "não foi trocado" not in caplog.text
+
+    host.fail, host.images.missing = None, set()
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
 def test_refresh_sem_a_imagem_nao_toca_sidecar_antigo_de_outro_dono(ctx, host, monkeypatch):
     host.put(SIDECAR, "outro-sistema")
     host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True

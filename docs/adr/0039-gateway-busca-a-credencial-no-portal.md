@@ -49,6 +49,6 @@ Vale para o driver Docker. O Kubernetes ainda não oferece o gateway.
 - A chave do sistema fica no ambiente do sidecar: quem controla o Docker do host a lê.
 - Na atualização, portal e imagem base vão juntos, e a reconciliação troca os sidecars antigos. Mudar a
   imagem base configurada também troca o sidecar, porque ele e o portal falam um formato próprio.
-- A imagem é obtida antes de invalidar a chave. Sem ela, o sidecar em execução continua. Um antigo não
-  consulta o portal: se alguém pedir uma mudança (revogação, por exemplo), ele é removido, e as APIs do
-  sistema param até a reconciliação criar o novo.
+- A imagem é obtida antes de invalidar a chave. Sem ela, o sidecar em execução continua. A exceção é o
+  antigo, que não consulta o portal: se alguém pedir uma mudança (revogação, por exemplo), ele é removido
+  antes de a imagem ser procurada, e as APIs do sistema param até o novo ser criado.
