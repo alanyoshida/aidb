@@ -333,7 +333,7 @@ def test_forma_absoluta_e_host_forjado_nao_mudam_o_destino():
 
 def test_build_target_confere_host_porta_e_prefixo():
     route = Route(alias="a", secret_name="", base_url="https://api.exemplo.com/v1", header_name="Authorization",
-                  header_prefix="", credential_revision="r1", max_rpm=1)
+                  header_prefix="", max_rpm=1)
     assert build_target(route, "/chat", "q=1") == "https://api.exemplo.com/v1/chat?q=1"
     assert build_target(route, "", "") == "https://api.exemplo.com/v1"
     for bad in ("/@evil.com", "/../x", "/a#b"):
@@ -587,12 +587,67 @@ def test_registro_envia_o_lote_selado_com_a_chave_do_sistema():
     run(scenario())
 
 
+PORTAL_MAX_BODY = 1024 * 1024  # maior corpo que o portal aceita em `calls`
+
+
+@pytest.mark.parametrize("char", ["\x01", "é", "\U0001f600"])  # \x01 vira \\u0001, o que mais ocupa no JSON
+def test_o_pior_lote_selado_cabe_no_limite_do_portal(char):
+    async def scenario():
+        sizes = []
+
+        def answer(request, body):
+            sizes.append((len(request["calls"]), len(body)))
+            return reply_with({"recorded": 1})(request, body)
+
+        async with PortalServer(answer) as server:
+            recorder = PortalRecorder(server.client)
+            for _ in range(450):
+                recorder.record({"alias": char * 5_000, "secret_name": char * 5_000, "method": char * 5_000,
+                                 "path": char * 5_000, "status": 2**31, "outcome": "credential_unavailable",
+                                 "request_bytes": 2**63, "response_bytes": 2**63, "duration_ms": 2**63})
+            while recorder.pending:
+                await recorder.flush()
+            assert [n for n, _ in sizes] == [200, 200, 50]
+            assert max(size for _, size in sizes) <= PORTAL_MAX_BODY
+            call = server.requests[0][2]["calls"][0]
+            assert {k: len(v) for k, v in call.items() if isinstance(v, str) and k != "outcome"} == {
+                "alias": 120, "secret_name": 120, "method": 10, "path": 300}
+
+    run(scenario())
+
+
+def test_chamada_normal_junto_de_metodos_gigantes_e_registrada():
+    async def scenario():
+        def answer(request, body):
+            return (413, b"") if len(body) > PORTAL_MAX_BODY else reply_with({"recorded": 1})(request, body)
+
+        logs = []
+        async with PortalServer(answer) as server:
+            recorder = PortalRecorder(server.client, log=lambda *a: logs.append(a))
+            async with Harness(recorder=recorder.record) as h:
+                for _ in range(20):
+                    out = await h.raw(b"A" * 65_000 + b" /inexistente/x HTTP/1.1\r\nHost: x\r\n\r\n")
+                    assert out.startswith(b"HTTP/1.1 404")
+                assert (await h.client.get("/openai/eco")).status_code == 200
+                for _ in range(200):
+                    if len(recorder.pending) == 21:
+                        break
+                    await asyncio.sleep(0.01)
+                await recorder.flush()
+            assert logs == []
+            [(_, _, request)] = server.requests
+            assert [c["method"] for c in request["calls"]] == ["A" * 10] * 20 + ["GET"]
+            assert request["calls"][-1]["outcome"] == "ok"
+
+    run(scenario())
+
+
 # ---------- rota e marcadores ----------
 
 def test_rota_montada_da_configuracao():
     route = Route.from_config(route_config("https://api.openai.com/v1", max_rpm=5))
     assert (route.alias, route.host, route.port, route.prefix, route.max_rpm) == ("openai", "api.openai.com", 443, "/v1", 5)
-    assert (route.header_prefix, route.credential_revision) == ("Bearer ", "r1")
+    assert route.header_prefix == "Bearer "
 
 
 @pytest.mark.parametrize("value, prefix, expected", [
@@ -899,8 +954,10 @@ def test_sidecar_atende_com_o_estado_do_portal_e_encerra_em_ordem(monkeypatch, c
     assert portal.key not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("failure", ["lento", "fora"])
-def test_ultimo_registro_que_falha_ou_demora_nao_impede_o_encerramento(monkeypatch, failure):
+@pytest.mark.parametrize("failure, message", [
+    ("lento", "não terminou em 0.2 s"), ("fora", "não enviado ao portal: fora do ar"),
+    ("inesperada", "falhou: RuntimeError")])
+def test_ultimo_registro_que_falha_ou_demora_nao_impede_o_encerramento(monkeypatch, capsys, failure, message):
     original, attempts = PortalClient.call, []
 
     async def call(self, op, payload):
@@ -909,6 +966,8 @@ def test_ultimo_registro_que_falha_ou_demora_nao_impede_o_encerramento(monkeypat
         attempts.append(payload)
         if failure == "lento":
             await asyncio.sleep(60)
+        if failure == "inesperada":
+            raise RuntimeError("conteúdo que não pode ir para o log")
         raise PortalUnavailable("fora do ar")
 
     monkeypatch.setattr(PortalClient, "call", call)
@@ -916,6 +975,8 @@ def test_ultimo_registro_que_falha_ou_demora_nao_impede_o_encerramento(monkeypat
     events, _, elapsed = run(_run_sidecar_until_sigterm(monkeypatch))
     assert events == [("PortalState", False), ("PortalClient", False)]
     assert len(attempts) == 1 and elapsed < 1
+    output = capsys.readouterr().out
+    assert output.count("registro") == 1 and message in output and "não pode ir para o log" not in output
 
 
 def test_encerrar_o_registro_espera_o_lote_em_curso_e_envia_o_restante():
@@ -938,7 +999,7 @@ def test_encerrar_o_registro_espera_o_lote_em_curso_e_envia_o_restante():
         recorder.stop()
         gate.set()
         await asyncio.wait_for(running, timeout=2)
-        assert sent == [1, 500, 100]
+        assert sent == [1, 200, 200, 200]
     run(scenario())
 
 

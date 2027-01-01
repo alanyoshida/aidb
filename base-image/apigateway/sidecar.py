@@ -67,9 +67,13 @@ async def main_async() -> None:
     await state.aclose()
     await gateway.aclose()
     recorder.stop()
-    await asyncio.wait({recorder_task}, timeout=LAST_SEND_TIMEOUT)
+    done, _ = await asyncio.wait({recorder_task}, timeout=LAST_SEND_TIMEOUT)
+    if not done:
+        log(f"o último envio do registro de chamadas não terminou em {LAST_SEND_TIMEOUT} s; o que faltava se perdeu")
     recorder_task.cancel()
-    await asyncio.gather(recorder_task, return_exceptions=True)
+    [result] = await asyncio.gather(recorder_task, return_exceptions=True)
+    if isinstance(result, Exception):  # só o tipo: a mensagem poderia trazer conteúdo
+        log("o último envio do registro de chamadas falhou:", type(result).__name__)
     await portal.aclose()
 
 

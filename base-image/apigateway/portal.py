@@ -92,7 +92,9 @@ class PortalClient:
 
     async def _exchange(self, op: str, payload: dict) -> dict:
         nonce = secrets.token_hex(16)
-        body = self._fernet.encrypt(json.dumps({**payload, "op": op, "nonce": nonce}).encode())
+        # sem `ensure_ascii`, nenhum caractere ocupa mais de 6 bytes (um emoji escapado ocuparia 12)
+        text = json.dumps({**payload, "op": op, "nonce": nonce}, ensure_ascii=False)
+        body = self._fernet.encrypt(text.encode())
         response = await self._http.post(self._base + op, content=body, headers=self._headers)
         if response.status_code == 401:
             raise PortalDenied("o portal recusou a chave do gateway")

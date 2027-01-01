@@ -64,7 +64,6 @@ class Route:
     header_name: str
     header_prefix: str
     max_rpm: int
-    credential_revision: str
     host: str = field(init=False)
     port: int = field(init=False)
     prefix: str = field(init=False)
@@ -79,7 +78,8 @@ class Route:
 
     @classmethod
     def from_config(cls, config: RouteConfig) -> "Route":
-        return cls(**vars(config))
+        return cls(config.alias, config.secret_name, config.base_url, config.header_name, config.header_prefix,
+                   config.max_rpm)
 
     @property
     def netloc(self) -> str:
@@ -270,8 +270,8 @@ class Gateway:
         raw_path, _, query = target.partition("?")
         alias, slash, rest = raw_path.lstrip("/").partition("/")
         alias = alias.lower()
-        entry["alias"] = alias[:120]
-        entry["path"] = (raw_path or "/")[:300]
+        entry["alias"] = alias
+        entry["path"] = raw_path or "/"
         try:
             route, url, pinned_ip, value = await self._admit(alias, (slash + rest) if slash else "", query, entry)
         except CredentialUnavailable:
@@ -323,7 +323,7 @@ class Gateway:
                 self.log("destino inválido na configuração do alias", alias)
                 raise self._no_credential() from None
             url = build_target(route, rest, query)
-            entry["path"] = urlsplit(url).path[:300]
+            entry["path"] = urlsplit(url).path
             if not self.state.internet_enabled:
                 raise GatewayError(503, "o acesso à internet deste sistema está desligado", "internet_off")
             if attempt == 0:
@@ -508,6 +508,12 @@ async def serve(host: str, port: int, gateway: Gateway) -> asyncio.base_events.S
     return await asyncio.start_server(gateway.handle, host, port, limit=MAX_HEAD_BYTES)
 
 
+# Tamanhos que o portal guarda (`record_calls`): o resto seria descartado lá, depois de ocupar o lote.
+_TEXT_LIMITS = {"alias": 120, "secret_name": 120, "method": 10, "path": 300}
+# Com os textos cortados, o pior lote selado deste tamanho cabe em 1 MiB, o máximo que o portal aceita.
+_SEND_BATCH = 200
+
+
 class PortalRecorder:
     """Envia o registro das chamadas ao portal em lote (D9), desacoplado das chamadas: se o portal
     estiver fora, perde-se só o registro."""
@@ -528,7 +534,7 @@ class PortalRecorder:
         self.wakeup.set()
 
     def record(self, entry: dict) -> None:
-        self.pending.append(dict(entry))
+        self.pending.append({k: v[:_TEXT_LIMITS[k]] if k in _TEXT_LIMITS else v for k, v in entry.items()})
         if len(self.pending) > 1000:
             del self.pending[: len(self.pending) - 1000]
         if len(self.pending) >= self.batch:
@@ -537,7 +543,7 @@ class PortalRecorder:
     async def flush(self) -> None:
         if not self.pending:
             return
-        calls, self.pending = self.pending[:500], self.pending[500:]
+        calls, self.pending = self.pending[:_SEND_BATCH], self.pending[_SEND_BATCH:]
         try:
             await self.portal.call("calls", {"calls": calls})
         except (PortalUnavailable, PortalDenied) as exc:
