@@ -167,6 +167,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
         docker ps -aq --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
         ```
 7. **APIs externas no Kubernetes** (a partir da versão com o [ADR 0040](adr/0040-gateway-de-saida-no-kubernetes.md)). Atualizar não pede nada além da imagem base da versão nova: se você a fixa em `portal.baseImage`, mude-a junto. Antes de **voltar para uma versão anterior**, desligue todas as APIs externas em cada app. A versão antiga não conhece o gateway no Kubernetes: o Pod volta sem ele na recriação seguinte, e uma API que ficou ligada para de responder. Nos dois drivers, a versão antiga também não atende destinos em `http` nem lê a lista de destinos internos.
+8. **Proxy de saída no Kubernetes.** A partir da versão em que mudar os domínios não recria o Pod, a Role do portal precisa também de `update` em `configmaps` e `patch` em `pods`, no namespace dos sistemas. O chart já as concede; se você usa `rbac.create=false`, some-as à sua Role **antes** de atualizar, senão o portal não cria Pods de sistema. A reconciliação recria cada Pod de sistema uma vez.
 
 #### O que muda para editores com o ADR 0038
 

@@ -622,9 +622,9 @@ todos pra `writable_files` quebrou a primeira chamada ao modelo nos dois drivers
 Docker — regressão real de escopo amplo, revertida pra um fix mínimo antes de prosseguir).
 
 **Limitações conhecidas, aceitas nesta etapa**: `pids_limit` sem bloqueio rígido por container no
-driver Kubernetes (sem equivalente de 1ª classe no Kubernetes); `refresh_https_allowlist` recria
-o Pod inteiro no driver Kubernetes (no Docker, só o sidecar do proxy é recriado — os três
-containers do Pod compartilham env imutável depois de criado).
+driver Kubernetes (sem equivalente de 1ª classe no Kubernetes).
+Mudar os destinos do proxy de saída recriava o Pod inteiro nesta etapa; resolvido depois pela change
+`proxy-sem-recriar-pod`.
 
 **Entrega verificável**: suíte completa roda limpa nos dois drivers — 384 testes unitários e 49 de
 integração (Docker: 36 + paridade Docker; Kubernetes: 9 do driver + paridade + E2E completo com

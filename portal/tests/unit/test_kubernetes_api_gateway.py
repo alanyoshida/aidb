@@ -27,7 +27,7 @@ NS = "sis"
 POD = "appaiforge-sys-gw-x"
 KEY_ENV = "APPAIFORGE_API_GATEWAY_KEY"
 RECRIAR_SISTEMAS = es._refresh_systems  # a função de verdade, que a fixture `ctx` substitui
-ANOTACOES = {"appaiforge.apigw-key", "appaiforge.apigw-config"}
+ANOTACOES = {"appaiforge.egress-allowlist", "appaiforge.apigw-key", "appaiforge.apigw-config"}
 
 
 class Cluster:
@@ -35,6 +35,7 @@ class Cluster:
 
     def __init__(self):
         self.pods, self.secrets, self.policies, self.calls = {}, {}, {}, []
+        self.config_maps = {}
         self.fail_once = ""  # a próxima escrita com este nome em `calls` falha
 
     def _write(self, call) -> None:
@@ -66,10 +67,22 @@ class Cluster:
         return None
 
     def delete_namespaced_config_map(self, name, namespace):
-        raise ApiException(status=404)
+        if self.config_maps.pop(name, None) is None:
+            raise ApiException(status=404)
 
     def create_namespaced_config_map(self, namespace, body):
-        pass
+        self.config_maps[body.metadata.name] = body.data
+
+    def replace_namespaced_config_map(self, name, namespace, body):
+        if name not in self.config_maps:
+            raise ApiException(status=404)
+        self._write("allowlist")
+        self.config_maps[name] = body.data
+
+    def patch_namespaced_pod(self, name, namespace, body):
+        self._write("pod:patch")
+        self.pods[name].metadata.annotations = {
+            **(self.pods[name].metadata.annotations or {}), **body["metadata"]["annotations"]}
 
     def replace_namespaced_secret(self, name, namespace, body):
         self._write("secret")
@@ -226,7 +239,7 @@ def test_gateway_sem_root_em_todo_modo_que_aceita_apis(ctx, cluster, kind, mode)
 def test_pod_sem_api_ativa_nao_tem_gateway_nem_gira_a_chave(ctx, cluster):
     _provisionar(ctx)
     assert "apigateway" not in cluster.containers()
-    assert not cluster.pods[POD].metadata.annotations
+    assert set(cluster.pods[POD].metadata.annotations) == {"appaiforge.egress-allowlist"}
     assert not any(k.startswith("apigateway.") for k in cluster.secrets[f"{POD}-env"])
     assert _versao(ctx) == 0
 
@@ -294,7 +307,7 @@ def test_gateway_sobrando_nao_diverge(ctx, cluster, config):
     assert _drift(ctx, cluster) == ""
     cluster.calls.clear()
     kd.KubernetesProvisioningDriver().reconcile_one(ctx.id, "gw-x")
-    assert cluster.calls == ["policy"]
+    assert cluster.calls == ["policy", "allowlist"]
 
 
 def test_imagem_antiga_do_gateway_em_uso_diverge(ctx, cluster):

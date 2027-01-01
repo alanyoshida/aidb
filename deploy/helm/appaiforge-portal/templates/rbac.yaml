@@ -19,10 +19,11 @@ metadata:
     {{- include "appaiforge-portal.labels" . | nindent 4 }}
 rules:
   # provision()/remove()/reconcile_one()/is_healthy(): create_namespaced_pod,
-  # delete_namespaced_pod (_delete_pod_if_exists), read_namespaced_pod.
+  # delete_namespaced_pod (_delete_pod_if_exists), read_namespaced_pod. _publish_allowlist:
+  # patch_namespaced_pod, só a anotação que faz o kubelet reler a lista do proxy de saída.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "create", "delete"]
+    verbs: ["get", "create", "delete", "patch"]
   # git_backend (KubernetesGitBackend, exec no container `git` do pod) e
   # write_workspace_files -> connect_get_namespaced_pod_exec faz upgrade de
   # WebSocket via GET (não a rota SPDY baseada em POST que `kubectl exec` usa) —
@@ -37,9 +38,10 @@ rules:
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "create", "delete"]
   # _upsert_config_map / remove(): delete_namespaced_config_map, create_namespaced_config_map.
+  # _upsert_allowlist: replace_namespaced_config_map, para trocar a lista do proxy sem recriar o Pod.
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create", "delete"]
+    verbs: ["create", "update", "delete"]
   # _upsert_secret / remove(): replace_namespaced_secret (fallback create se 404) e
   # delete_namespaced_secret, para as credenciais do env de cada sistema. Sem "get" nem "list": o
   # portal escreve sem ler.

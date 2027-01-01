@@ -14,6 +14,7 @@ config (ConfigMap via API) mas deixou a escrita no workspace sem resolução —
 dentro do container do agente (mesmo mecanismo que `checkpoints._git_via_exec` já usava só para
 git), e `delete_workspace_pvc()` remove a PVC na exclusão definitiva do sistema."""
 
+import hashlib
 import io
 import json
 import logging
@@ -61,6 +62,13 @@ GITDIR_PVC_GB = 1
 API_GATEWAY_CONTAINER = "apigateway"
 _APIGW_KEY_ANNOTATION = "appaiforge.apigw-key"
 _APIGW_CONFIG_ANNOTATION = "appaiforge.apigw-config"
+
+# Lista de destinos do proxy de saída: um ConfigMap montado só no container dele, que a relê com o
+# proxy no ar (change proxy-sem-recriar-pod). O ambiente de um container não muda sem recriar o Pod.
+HTTPS_PROXY_CONTAINER = "httpsproxy"
+_ALLOWLIST_MOUNT = "/etc/httpsproxy"
+_ALLOWLIST_KEY = "allowed-hosts.json"
+_ALLOWLIST_ANNOTATION = "appaiforge.egress-allowlist"
 
 _auth_mode_logged = False
 
@@ -134,13 +142,14 @@ class KubernetesProvisioningDriver:
         _ensure_workspace_pvc(api, namespace, system.slug, settings.container_disk_gb)
         _ensure_gitdir_pvc(api, namespace, system.slug)
         _upsert_config_map(api, namespace, system.slug, settings.configs_dir)
+        allowlist = _upsert_allowlist(api, namespace, system)
 
         containers = [_agent_container(system, profile, env, settings)]
         if manifest:
             containers.append(_dbgate_container(system, manifest, settings))
-        containers.append(_httpsproxy_container(system, settings))
+        containers.append(_httpsproxy_container(settings))
         containers.append(_git_container(system, settings))
-        annotations = None
+        annotations = {_ALLOWLIST_ANNOTATION: allowlist}
         if has_active_apis(system.id):
             # O Pod antigo já foi apagado: girar não tira a chave de um gateway em execução. Se a
             # criação falhar daqui em diante, a reconciliação recria o Pod com outra chave.
@@ -148,7 +157,7 @@ class KubernetesProvisioningDriver:
             gateway = _apigateway_container(system, key, settings)
             containers.append(gateway)
             config = {e.name: e.value for e in gateway.env if e.name != "APPAIFORGE_API_GATEWAY_KEY"}
-            annotations = {
+            annotations |= {
                 _APIGW_KEY_ANNOTATION: api_gateway_key.fingerprint(key),
                 _APIGW_CONFIG_ANNOTATION: _p.api_gateway_config_fingerprint(config),
             }
@@ -185,6 +194,11 @@ class KubernetesProvisioningDriver:
                         name="config",
                         config_map=k8s.V1ConfigMapVolumeSource(name=_config_map_name(system.slug)),
                     ),
+                    # montado SÓ no container `httpsproxy`
+                    k8s.V1Volume(
+                        name="allowlist",
+                        config_map=k8s.V1ConfigMapVolumeSource(name=_allowlist_name(system.slug)),
+                    ),
                     # repositório git do sistema, montado SÓ no container `git` (change
                     # `isolate-workspace-repository`, design D2)
                     k8s.V1Volume(
@@ -207,11 +221,12 @@ class KubernetesProvisioningDriver:
         name = _p.system_container_name(system.slug)
         api = _api()
         _delete_pod_if_exists(api, namespace, name)
-        try:
-            api.delete_namespaced_config_map(_config_map_name(system.slug), namespace)
-        except ApiException as exc:
-            if exc.status != 404:
-                raise
+        for config_map in (_config_map_name(system.slug), _allowlist_name(system.slug)):
+            try:
+                api.delete_namespaced_config_map(config_map, namespace)
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
         try:
             api.delete_namespaced_secret(_secret_name(system.slug), namespace)
         except ApiException as exc:
@@ -256,6 +271,9 @@ class KubernetesProvisioningDriver:
         system = get_system(system_id)
         if system is not None:
             _apply_network_policy(system, settings)
+            # idem para a lista do proxy: cobre a troca que falhou e a mudança do broker ou do
+            # endereço do provedor de LLM
+            _publish_allowlist(api, pod, system, settings)
         # Os sidecars vivem no MESMO Pod que o container do agente — não há "sidecar sumiu mas o
         # Pod continua" como existe no driver Docker (containers independentes). Se o Pod existe,
         # os containers dele existem; divergência de container individual dentro do Pod (ex.: um
@@ -288,16 +306,30 @@ class KubernetesProvisioningDriver:
         """Nada a buscar: o kubelet baixa a imagem ao criar o Pod."""
 
     def refresh_https_allowlist(self, system: System) -> None:
-        """**Limitação conhecida** (design.md, D5-adjacente — achado durante a implementação):
-        no driver Docker, isto recria só o sidecar do proxy, sem afetar o container do agente. No
-        driver Kubernetes todos os containers vivem no mesmo Pod e a env de um container é imutável
-        depois de criado — não há como atualizar só `ALLOWED_HOSTS` do sidecar `httpsproxy` sem
-        recriar o Pod inteiro. Aceito como lacuna desta etapa (mesma categoria da lacuna de
-        `pids_limit`): reaplica via `provision()` completo, o que também reinicia a sessão do
-        agente — diferente do driver Docker, onde essa operação é deliberadamente mais leve."""
+        """Atualiza a lista de destinos do proxy de saída e a política de rede, sem recriar o Pod
+        (change proxy-sem-recriar-pod). Um Pod de antes disso, com a lista no ambiente, é recriado."""
         from .. import provisioning as _p
+        from ..services.systems import get_system
 
-        _p.provision_system(system)
+        settings = _p.get_settings()
+        name = _p.system_container_name(system.slug)
+        api = _api()
+        try:
+            pod = api.read_namespaced_pod(name, settings.k8s_namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                return  # a reconciliação cria o Pod já com a lista atual
+            raise
+        # relido: quem esperou a trava pode trazer um sistema de antes de a internet ser desligada
+        current = get_system(system.id)
+        if current is None:
+            return
+        if not _reads_allowlist_file(pod):
+            _p.provision_system(current)
+            return
+        # a política antes: ao desligar a internet, ela já fecha as portas enquanto a lista não chega
+        _apply_network_policy(current, settings)
+        _publish_allowlist(api, pod, current, settings)
 
     def publish(self, system: System) -> None:
         """Garante o Service e a rota de `/apps/{slug}` no modo de roteamento configurado
@@ -947,6 +979,46 @@ def _config_map_name(slug: str) -> str:
     return f"{_p.system_container_name(slug)}-config"
 
 
+def _allowlist_name(slug: str) -> str:
+    from .. import provisioning as _p
+
+    return f"{_p.system_container_name(slug)}-egress"
+
+
+def _upsert_allowlist(api: k8s.CoreV1Api, namespace: str, system: System) -> str:
+    """Grava a lista de destinos do proxy de saída e devolve o resumo dela. Substitui no lugar, sem
+    apagar antes: o kubelet pode estar lendo o ConfigMap."""
+    from ..services.network_policy import final_https_allowlist
+
+    content = json.dumps(sorted(set(final_https_allowlist(system))))
+    name = _allowlist_name(system.slug)
+    body = k8s.V1ConfigMap(
+        metadata=k8s.V1ObjectMeta(name=name, labels={"appaiforge.managed": "true"}),
+        data={_ALLOWLIST_KEY: content},
+    )
+    try:
+        api.replace_namespaced_config_map(name, namespace, body)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+        api.create_namespaced_config_map(namespace, body)
+    return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
+def _publish_allowlist(api: k8s.CoreV1Api, pod, system: System, settings) -> None:
+    """Leva a lista atual ao proxy de um Pod em execução. Mudar a anotação faz o kubelet conferir o
+    Pod, e com ele o ConfigMap, na hora; sem isso, a lista nova levaria até mais de um minuto."""
+    digest = _upsert_allowlist(api, settings.k8s_namespace, system)
+    if (pod.metadata.annotations or {}).get(_ALLOWLIST_ANNOTATION) != digest:
+        api.patch_namespaced_pod(pod.metadata.name, settings.k8s_namespace,
+                                 {"metadata": {"annotations": {_ALLOWLIST_ANNOTATION: digest}}})
+
+
+def _reads_allowlist_file(pod) -> bool:
+    proxy = next((c for c in pod.spec.containers or [] if c.name == HTTPS_PROXY_CONTAINER), None)
+    return proxy is not None and any(m.mount_path == _ALLOWLIST_MOUNT for m in proxy.volume_mounts or [])
+
+
 def _delete_pod_if_exists(api: k8s.CoreV1Api, namespace: str, name: str) -> None:
     try:
         api.delete_namespaced_pod(name, namespace, grace_period_seconds=0)
@@ -1159,6 +1231,8 @@ def _spec_drift(pod, system_id: str, settings) -> str:
     for name, image in expected.items():
         if images.get(name) != image:
             return f"imagem do container {name}: {images.get(name)} -> {image}"
+    if not _reads_allowlist_file(pod):
+        return "proxy de saída com a lista de destinos no ambiente"
     return _apigateway_drift(pod, system_id) if uses_apis else ""
 
 
@@ -1230,20 +1304,20 @@ def _dbgate_container(system: System, manifest: list[dict], settings) -> k8s.V1C
     )
 
 
-def _httpsproxy_container(system: System, settings) -> k8s.V1Container:
+def _httpsproxy_container(settings) -> k8s.V1Container:
     from .. import provisioning as _p
-    from ..services.network_policy import final_https_allowlist
 
-    allow = final_https_allowlist(system)
     env = {
         "LISTEN_PORT": str(_p.HTTPS_PROXY_PORT),
-        "ALLOWED_HOSTS": json.dumps(allow),
+        "ALLOWED_HOSTS_FILE": f"{_ALLOWLIST_MOUNT}/{_ALLOWLIST_KEY}",
     }
     return k8s.V1Container(
-        name="httpsproxy",
+        name=HTTPS_PROXY_CONTAINER,
         image=settings.base_image,
         command=["python", "/opt/httpproxy/sidecar.py"],
         env=[k8s.V1EnvVar(name=k, value=v) for k, v in env.items()],
+        # o diretório, e não `sub_path`: com ele o kubelet não atualiza o arquivo
+        volume_mounts=[k8s.V1VolumeMount(name="allowlist", mount_path=_ALLOWLIST_MOUNT, read_only=True)],
     )
 
 

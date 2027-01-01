@@ -349,7 +349,7 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
 - **Revogação em até 5 segundos.** Antes de atender uma chamada, se a última conferência tem mais de
   5 segundos, o gateway confere de novo no portal. Revogar, trocar o valor, mudar o limite ou desligar
   o acesso à internet vale para as chamadas seguintes em até esse prazo; as que já estavam em andamento
-  terminam. Nada é recriado, salvo no Kubernetes ao mudar o acesso à internet, que recria o Pod. Quando sai a última API ativa do sistema, no Docker o
+  terminam. Nada é recriado. Quando sai a última API ativa do sistema, no Docker o
   gateway é removido na hora, e as chamadas em andamento caem; no Kubernetes ele fica no Pod, recusando
   tudo, até a próxima recriação. Na atualização de uma versão anterior ao ADR 0039, o gateway
   antigo não consulta o portal: uma mudança pedida o remove na hora, e todas as APIs do sistema param
@@ -545,7 +545,7 @@ O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `
 
 ### Credenciais dos sistemas em Secret
 
-As credenciais que os containers do Pod recebem (banco, provedor de LLM, identidade, tokens internos, chave do gateway de saída) ficam num Secret por sistema, não no spec do Pod: quem só lê Pods não as vê. O portal precisa de `create`, `update` e `delete` em `secrets` no namespace dos sistemas, e não de leitura. Um Pod criado por uma versão anterior mantém os valores no spec até ser recriado.
+As credenciais que os containers do Pod recebem (banco, provedor de LLM, identidade, tokens internos, chave do gateway de saída) ficam num Secret por sistema, não no spec do Pod: quem só lê Pods não as vê. O portal precisa de `create`, `update` e `delete` em `secrets` no namespace dos sistemas, e não de leitura. A lista de destinos do proxy de saída não é segredo: fica num ConfigMap montado só no container do proxy, fora do alcance do agente. Para trocá-la sem recriar o Pod, o portal usa `update` em `configmaps` e `patch` em `pods`. Um Pod criado por uma versão anterior mantém os valores no spec até ser recriado.
 
 ### O que continua aberto
 

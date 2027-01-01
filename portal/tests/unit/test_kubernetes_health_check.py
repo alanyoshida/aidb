@@ -80,7 +80,8 @@ def _pod(images: dict, secrets: list[str]):
     from types import SimpleNamespace
 
     return SimpleNamespace(spec=SimpleNamespace(
-        containers=[SimpleNamespace(name=n, image=i) for n, i in images.items()],
+        containers=[SimpleNamespace(name=n, image=i, volume_mounts=[SimpleNamespace(mount_path="/etc/httpsproxy")]
+                                    if n == "httpsproxy" else None) for n, i in images.items()],
         image_pull_secrets=[SimpleNamespace(name=s) for s in secrets] or None,
     ))
 
