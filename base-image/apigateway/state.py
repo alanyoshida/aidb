@@ -75,11 +75,14 @@ class PortalState:
         self._attempted_at: float | None = None
         self._confirmed_at: float | None = None
         self._denials = 0
+        self._closed = False
         self._consulting: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()  # o laço de eventos só guarda referência fraca
 
     async def aclose(self) -> None:
-        """Cancela as consultas em curso; quem as espera recebe `CredentialUnavailable`."""
+        """Cancela as consultas em curso. Quem as espera, e quem chamar depois, recebe
+        `CredentialUnavailable`, e nenhuma outra consulta começa."""
+        self._closed = True
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -92,11 +95,16 @@ class PortalState:
         if force and _running(self._consulting):
             # a consulta em curso pode ter saído antes da mudança que se quer enxergar
             await asyncio.wait({self._consulting})
-        if not _running(self._consulting) and (force or self._check_due()):
+        if not self._closed and not _running(self._consulting) and (force or self._check_due()):
             self._consulting = self._spawn(self._consult())
         if _running(self._consulting):
             await asyncio.wait({self._consulting})
-        if self._confirmed_at is None or self._clock() - self._confirmed_at > OFFLINE_TOLERANCE:
+        self._require_config()
+
+    def _require_config(self) -> None:
+        """Recusa se não há configuração confirmada dentro do prazo, ou se o estado foi encerrado."""
+        if (self._closed or self._confirmed_at is None
+                or self._clock() - self._confirmed_at > OFFLINE_TOLERANCE):
             raise CredentialUnavailable("sem configuração do portal")
 
     def _check_due(self) -> bool:
@@ -146,6 +154,7 @@ class PortalState:
         A busca pode reler a configuração. Quem guardou a rota antes de chamar deve lê-la de novo,
         para não mandar a chave nova ao destino antigo (D5).
         """
+        self._require_config()
         entry = self._entries.get(alias)
         if entry is None:
             raise CredentialUnavailable("API externa não disponível neste sistema")
@@ -154,6 +163,7 @@ class PortalState:
                 await asyncio.wait({fetching})
         elif self._renewal_due(entry):
             self._fetch_task(alias, entry)
+        self._require_config()  # a espera pode ter passado do prazo ou do encerramento
         if not self._usable(alias, entry):
             raise CredentialUnavailable("credencial não obtida do portal")
         return entry.credential
@@ -192,7 +202,8 @@ class PortalState:
                 and self.routes[alias].credential_revision == entry.asked_revision)
 
     async def _fetch(self, alias: str, entry: _Entry) -> None:
-        if entry.rejected:
+        before, answers_rejection = entry.credential, entry.rejected
+        if answers_rejection:
             entry.rejected_fetch_at = self._clock()
         try:
             if not await self._fetch_once(alias, entry):
@@ -206,7 +217,9 @@ class PortalState:
         except CredentialUnavailable:
             pass  # a releitura não deixou configuração em uso; `_consult` já registrou o motivo
         finally:
-            entry.rejected = False
+            # um 401 que chegou durante uma busca que falhou ainda é do valor em uso: fica para a próxima
+            if answers_rejection or entry.credential is not before:
+                entry.rejected = False
 
     async def _fetch_once(self, alias: str, entry: _Entry) -> bool:
         """Busca e guarda. False se o que o portal tem não é o que a rota em memória cita; nesse caso

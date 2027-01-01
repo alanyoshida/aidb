@@ -479,6 +479,124 @@ def test_releitura_forcada_nao_aproveita_consulta_que_ja_estava_em_curso():
     run(scenario())
 
 
+def test_credencial_respeita_os_15_minutos_mesmo_sem_refresh():
+    async def scenario():
+        portal, clock, state = make()
+        await use(state)
+        clock.now = 899
+        assert (await state.credential("crm")).value == SECRET
+        clock.now = 901
+        with pytest.raises(CredentialUnavailable):
+            await state.credential("crm")
+        assert portal.count["credential"] == 1  # nem busca: a configuração já não vale
+    run(scenario())
+
+
+def test_prazo_que_vence_durante_a_busca_tambem_recusa():
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        portal.gate = asyncio.Event()
+        clock.now = 899
+        asking = asyncio.create_task(state.credential("crm"))
+        await settle()
+        clock.now = 901
+        portal.gate.set()
+        with pytest.raises(CredentialUnavailable):
+            await asking
+    run(scenario())
+
+
+def test_401_durante_uma_renovacao_que_falha_nao_se_perde():
+    async def scenario():
+        portal, clock, state = make(crm=("r1", SECRET, 100))
+        await use(state)
+        clock.now = 81
+        await state.refresh()
+        portal.down("credential")
+        portal.gate = gate = asyncio.Event()
+        await state.credential("crm")  # dispara a renovação em segundo plano
+        await settle()
+        state.rejected("crm")
+        gate.set()
+        await settle()
+        assert portal.count["credential"] == 2
+        portal.failing, portal.gate = {}, None
+        portal.secrets["crm"] = ("r1", "renovado", 100)
+        clock.now = 86.1
+        # com o 401 lembrado, a chamada espera o valor novo em vez de sair com o recusado
+        assert await use(state) == "renovado"
+    run(scenario())
+
+
+def test_401_durante_uma_renovacao_que_da_certo_nao_repete_a_busca():
+    async def scenario():
+        portal, clock, state = make(crm=("r1", SECRET, 100))
+        await use(state)
+        clock.now = 81
+        await state.refresh()
+        portal.secrets["crm"] = ("r1", "renovado", 100)
+        portal.gate = asyncio.Event()
+        await state.credential("crm")
+        await settle()
+        state.rejected("crm")  # é do valor anterior
+        portal.gate.set()
+        await settle()
+        assert await use(state) == "renovado"
+        assert portal.count["credential"] == 2
+    run(scenario())
+
+
+def test_credencial_que_chega_depois_de_a_rota_sumir_e_descartada():
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        portal.gate = gate = asyncio.Event()
+        asking = asyncio.create_task(state.credential("crm"))
+        await settle()
+        kept, portal.gate = dict(portal.secrets), None
+        portal.secrets.clear()
+        clock.now = 6
+        await state.refresh()
+        assert state.routes == {}
+        portal.secrets.update(kept)
+        config = portal.config
+        portal.config = lambda: {"revision": "vazia", "internet_enabled": True, "routes": []}
+        gate.set()
+        with pytest.raises(CredentialUnavailable):
+            await asking
+        # liberada de novo com a mesma revisão: a resposta atrasada não ficou guardada
+        portal.config = config
+        clock.now = 12
+        asked = portal.count["credential"]
+        assert await use(state) == SECRET
+        assert portal.count["credential"] == asked + 1
+    run(scenario())
+
+
+def test_credencial_que_chega_depois_de_recusa_na_configuracao_e_descartada():
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        portal.gate = gate = asyncio.Event()
+        asking = asyncio.create_task(state.credential("crm"))
+        await settle()
+        portal.gate, portal.failing = None, {"config": PortalDenied("recusado")}
+        clock.now = 6
+        with pytest.raises(CredentialUnavailable):
+            await state.refresh()
+        gate.set()
+        with pytest.raises(CredentialUnavailable):
+            await asking
+        assert state.routes == {}
+        portal.failing = {}
+        clock.now = 12
+        asked = portal.count["credential"]
+        assert await use(state) == SECRET
+        assert portal.count["credential"] == asked + 1
+    run(scenario())
+
+
 # ---------- estado: concorrência ----------
 
 def test_cem_chamadas_simultaneas_fazem_uma_consulta():
@@ -527,6 +645,35 @@ def test_encerrar_cancela_o_segundo_plano_e_solta_quem_espera():
             await waiting
         assert asyncio.all_tasks() == {asyncio.current_task()}
         assert unhandled == []
+    run(scenario())
+
+
+@pytest.mark.parametrize("waiting_for", ["config", "forced", "rejected"])
+def test_encerrado_nao_cria_tarefa_e_recusa_quem_esperava(waiting_for):
+    async def scenario():
+        portal, clock, state = make()
+        await use(state)  # há configuração e valor em memória, e mesmo assim recusa
+        clock.now = 6
+        if waiting_for == "rejected":
+            await state.refresh()
+            state.rejected("crm")
+        portal.gate = asyncio.Event()
+        calls = [asyncio.create_task(state.credential("crm") if waiting_for == "rejected" else state.refresh())]
+        await settle()
+        if waiting_for == "forced":
+            # espera a consulta em curso para então fazer a sua
+            calls.append(asyncio.create_task(state.refresh(force=True)))
+            await settle()
+        asked = portal.count.copy()
+        await state.aclose()
+        results = await asyncio.gather(*calls, return_exceptions=True)
+        assert {type(r) for r in results} == {CredentialUnavailable}
+        clock.now = 20
+        for late in (state.refresh, lambda: state.refresh(force=True), lambda: state.credential("crm")):
+            with pytest.raises(CredentialUnavailable):
+                await late()
+        assert portal.count == asked
+        assert asyncio.all_tasks() == {asyncio.current_task()}
     run(scenario())
 
 
