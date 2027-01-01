@@ -133,7 +133,8 @@ async def _forward(request: Request, path: str, context: dict | None = None) -> 
 @app.post("/v1/{path:path}")
 async def proxy_v1(path: str, request: Request) -> Response:
     """Espelha o dialeto do agente, e só as rotas de `INFERENCE_PATHS`."""
-    token = bearer_token(request.headers.get("authorization"))
+    # a CLI do Claude e o opencode mandam a credencial da Anthropic em `x-api-key`
+    token = bearer_token(request.headers.get("authorization")) or request.headers.get("x-api-key")
     system_id = system_id_from_token(token)
     if token is None or system_id is None:
         return JSONResponse({"error": "token de inferência ausente ou malformado"}, status_code=401)

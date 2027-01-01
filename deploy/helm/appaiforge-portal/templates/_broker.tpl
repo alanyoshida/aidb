@@ -54,7 +54,7 @@ http://{{ include "appaiforge-portal.litellmName" . }}.{{ .Release.Namespace }}.
 {{- if eq .Values.portal.installationRole "production" -}}
 {{- fail "inferenceBroker.enabled=true não tem uso com portal.installationRole=production: um portal de produção não roda agentes, e só eles usam o broker" -}}
 {{- end -}}
-{{- if and (not $b.litellm.create) (not (regexMatch "^https?://[^/]+" $b.litellm.baseUrl)) -}}
+{{- if and (not $b.litellm.create) (not (regexMatch "^https?://[^/]+" (default "" $b.litellm.baseUrl))) -}}
 {{- fail "inferenceBroker.litellm.create=false exige inferenceBroker.litellm.baseUrl, com http:// ou https://" -}}
 {{- end -}}
 {{- if and (not $b.litellm.create) (not .Values.secrets.existingSecret) (not .Values.secrets.litellmMasterKey) -}}

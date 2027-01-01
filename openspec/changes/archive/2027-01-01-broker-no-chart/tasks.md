@@ -12,4 +12,5 @@
 
 - [x] 3.1 Testes unitários e no cluster kind: chamada do agente até o provedor simulado, com uso registrado
 - [x] 3.2 Docs
-- [x] 3.3 Achados da revisão: rotas fechadas no broker, sincronização por diferença, Docker e validações do chart
+- [x] 3.3 Conversa no cluster com o OpenCode e com o Claude Code pelo broker
+- [x] 3.4 Achados da revisão: rotas fechadas no broker, sincronização por diferença, Docker e validações do chart

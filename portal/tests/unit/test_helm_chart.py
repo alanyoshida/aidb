@@ -832,3 +832,6 @@ def test_arquivos_do_litellm_sao_os_do_compose():
     files = {p.name: p.read_text() for p in (REPO / "deploy/litellm").iterdir() if p.is_file()}
     (config,) = _named(_docs(*BROKER), "ConfigMap", "-litellm")
     assert config["data"] == files
+    # Claude Code com provedor do formato OpenAI: muitos só têm /chat/completions
+    litellm = yaml.safe_load(files["config.yaml"])["litellm_settings"]
+    assert litellm["use_chat_completions_url_for_anthropic_messages"] is True

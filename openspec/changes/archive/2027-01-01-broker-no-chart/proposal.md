@@ -13,6 +13,7 @@ isso no Docker, mas o chart não o implanta e fixa a opção como desligada.
 - Dois defeitos antigos, achados no teste de ponta a ponta e corrigidos: o agente chamava sem credencial os provedores
   compatíveis com OpenAI cadastrados pelo admin, e o uso de tokens saía em dobro com o broker ligado.
 
+- Com o broker ligado, sistemas com provedor Anthropic (Claude Code e OpenCode) recebiam 401 ou 404; passam a funcionar.
 - **Segurança, também no Docker:** com o próprio token, o agente chegava à API administrativa do LiteLLM por um caminho
   com `..`, e o broker chamava com a chave mestra. Agora só passam as rotas de inferência, de uma lista fechada.
 - Remover uma chave, buscar modelos ou editar um provedor passa a valer no LiteLLM sem reiniciar o portal.

@@ -522,10 +522,9 @@ def test_broker_ligado_aponta_config_para_o_broker(editor, tmp_path, monkeypatch
     assert _config(tmp_path, glm)["provider"]["zhipuai"]["options"]["baseURL"] == "http://broker:4001/v1"
 
     anthropic = create_system(admin_user(), "BA", "prov-broker-anthropic", provider="anthropic", model="claude-3-5-sonnet-latest")
-    assert _config(tmp_path, anthropic)["provider"]["anthropic"]["options"]["baseURL"] == "http://broker:4001"
+    assert _config(tmp_path, anthropic)["provider"]["anthropic"]["options"]["baseURL"] == "http://broker:4001/v1"
 
-    assert _broker_base("zhipuai") == "http://broker:4001/v1"
-    assert _broker_base("anthropic") == "http://broker:4001"
+    assert _broker_base("claude-code") == "http://broker:4001"  # a CLI acrescenta /v1/messages
 
 
 def test_broker_credential_env_injeta_token_e_nao_chave(editor, monkeypatch):

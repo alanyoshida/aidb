@@ -62,12 +62,15 @@ def test_deployments_anthropic_nativo():
 def litellm(monkeypatch):
     """Um provedor com chave e um LiteLLM simulado, que guarda os modelos em `modelos`. `respostas` dá o
     status de cada POST /model/new (None = sem conexão)."""
-    estado = SimpleNamespace(respostas=[], enviados=[], esperas=[], modelos={}, apagar=200, chaves={"openrouter": "segredo"})
+    estado = SimpleNamespace(respostas=[], enviados=[], esperas=[], modelos={}, apagar=200, em_uso={},
+                             chaves={"openrouter": "segredo"}, sem_lista=False)
     estado.provedores = [
         {"id": "openrouter", "provider_id": "openrouter", "kind": "native", "base_url": None, "models": ["m"]},
     ]
 
     def admin(method, path, payload=None, timeout=10.0):
+        if path == "/model/info" and estado.sem_lista and not estado.modelos:
+            return httpx.Response(500)
         if path == "/model/info":
             return httpx.Response(200, json={"data": [{"model_info": i} for i in estado.modelos.values()]})
         if path == "/model/delete":
@@ -92,7 +95,9 @@ def litellm(monkeypatch):
     monkeypatch.setattr(litellm_sync, "_admin", admin)
     monkeypatch.setattr(litellm_sync.catalog, "list_providers", lambda: estado.provedores)
     monkeypatch.setattr(litellm_sync.provider_keys, "_stored_key", chave)
-    monkeypatch.setattr(litellm_sync.time, "sleep", estado.esperas.append)
+    monkeypatch.setattr(litellm_sync, "_models_in_use", lambda: estado.em_uso)
+    monkeypatch.setattr(litellm_sync, "_wake",
+                        SimpleNamespace(set=lambda: None, clear=lambda: None, wait=estado.esperas.append))
     return estado
 
 
@@ -113,6 +118,36 @@ def test_so_mexe_no_que_mudou(litellm):
     litellm.provedores[0]["models"] = ["m", "n"]  # "Buscar modelos"
     assert litellm_sync.sync_all()
     assert litellm.enviados[3:] == ["openrouter/n"]
+
+
+def test_modelo_em_uso_fica_mesmo_fora_da_lista_do_provedor(litellm):
+    litellm.em_uso = {"openrouter": {"m"}, "sem-chave": {"z"}}
+    assert litellm_sync.sync_all()
+    litellm.provedores[0]["models"] = ["novo"]
+    assert litellm_sync.sync_all()
+    assert set(litellm.modelos) == {"aidb:openrouter/m", "aidb:openrouter/novo"}
+
+
+def test_litellm_sem_nenhum_modelo_recebe_o_primeiro(litellm):
+    litellm.sem_lista = True
+    litellm_sync.sync_in_background()
+    _espera_terminar()
+    assert litellm.enviados == ["openrouter/m"] and litellm.esperas == [5.0]
+
+
+def test_pedido_novo_encurta_a_espera(litellm, monkeypatch):
+    litellm.respostas = [503, 503, 503]
+    respostas = iter([False, True, False])  # True: um pedido chegou durante a espera
+    esperas = []
+
+    def wait(segundos):
+        esperas.append(segundos)
+        return next(respostas)
+
+    monkeypatch.setattr(litellm_sync, "_wake", SimpleNamespace(set=lambda: None, clear=lambda: None, wait=wait))
+    litellm_sync.sync_in_background()
+    _espera_terminar()
+    assert esperas == [5.0, 10.0, 5.0]
 
 
 def test_chave_mestra_nova_reenvia_tudo(litellm, monkeypatch):
@@ -149,24 +184,28 @@ def test_provedor_com_problema_nao_trava_os_outros(litellm, caplog):
 
 
 def test_toda_mudanca_de_chave_ou_catalogo_sincroniza_em_segundo_plano(clean_db, monkeypatch):
-    from appaiforge.services import catalog, provider_keys
+    from appaiforge.services import catalog, provider_keys, systems
     from tests.conftest import admin_user
 
     pedidos = []
     monkeypatch.setattr(litellm_sync, "sync_in_background", lambda: pedidos.append(1))
     monkeypatch.setattr(litellm_sync, "_admin", lambda *_a, **_k: pytest.fail("a interface não espera o LiteLLM"))
+    monkeypatch.setattr(systems, "_reprovision_async", lambda _id: None)
     admin = admin_user()
     catalog.create_provider("ia", "IA", "openai-compatible", base_url="http://ia/v1", actor=admin)
     for muda in (
         lambda: provider_keys.set_key("ia", "k", actor=admin),
         lambda: catalog.set_models("ia", ["a"], actor=admin),
         lambda: catalog.update_provider("ia", "IA", "http://nova/v1", actor=admin),
+        lambda: systems.create_system(admin, "S", "sync-s", provider="ia", model="fora-da-lista"),
+        lambda: systems.set_provider(systems.get_system_by_slug("sync-s").id, "ia", "outro", admin),
         lambda: provider_keys.remove_key("ia", actor=admin),
         lambda: catalog.delete_provider("ia", actor=admin),
     ):
         pedidos.clear()
         muda()
         assert pedidos == [1]
+    assert litellm_sync._models_in_use()["ia"] == {"outro"}
 
 
 def _espera_terminar():

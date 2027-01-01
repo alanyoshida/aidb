@@ -16,7 +16,7 @@ O chart SHALL implantar o broker de inferência quando ligado, com um LiteLLM pr
 - **THEN** o Postgres recusa a conexão
 
 ### Requirement: Envio das chaves até o backend aceitar
-O portal SHALL manter no backend de LLM os modelos dos provedores com chave, e só eles, a cada mudança de chave ou de catálogo, sem bloquear a interface e sem tocar no que não mudou. Enquanto o backend não responder ou falhar, SHALL repetir o que falta, com intervalos crescentes. Um provedor com problema SHALL NOT impedir os demais. A recusa de um modelo SHALL ir para o log sem o corpo da resposta.
+O portal SHALL manter no backend de LLM os modelos dos provedores com chave, do catálogo e em uso pelos sistemas, e só eles, a cada mudança de chave ou de catálogo, sem bloquear a interface e sem tocar no que não mudou. Enquanto o backend não responder ou falhar, SHALL repetir o que falta, com intervalos crescentes. Um provedor com problema SHALL NOT impedir os demais. A recusa de um modelo SHALL ir para o log sem o corpo da resposta.
 
 #### Scenario: Backend mais lento que o portal
 - **WHEN** o portal inicia antes de o backend de LLM estar pronto
@@ -29,6 +29,17 @@ O portal SHALL manter no backend de LLM os modelos dos provedores com chave, e s
 #### Scenario: Modelos atualizados
 - **WHEN** o admin busca os modelos de um provedor ou muda o endereço dele
 - **THEN** o backend passa a ter a lista e o endereço novos, sem reiniciar o portal
+
+#### Scenario: Modelo em uso fora da lista
+- **WHEN** a lista buscada no provedor não traz o modelo que um sistema usa
+- **THEN** o modelo continua no backend, e o sistema continua respondendo
+
+### Requirement: Token do sistema nos dois dialetos
+O broker SHALL aceitar o token do sistema em `Authorization: Bearer` ou em `x-api-key`, e a configuração de cada agente SHALL apontar para o broker no formato que o agente usa.
+
+#### Scenario: Sistema com provedor Anthropic
+- **WHEN** o Claude Code ou o OpenCode de um sistema chama o provedor Anthropic com o broker ligado
+- **THEN** o broker reconhece o token e encaminha a chamada
 
 ### Requirement: Só rotas de inferência pelo broker
 O broker SHALL encaminhar só as rotas de inferência do agente, de uma lista fechada, e SHALL recusar qualquer outro caminho ou método, inclusive com segmentos `..` codificados. Ele SHALL repassar só os cabeçalhos conhecidos e SHALL descartar do corpo os campos de controle do backend que trocam o modelo, a atribuição ou o registro de uso.

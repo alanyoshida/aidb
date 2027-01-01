@@ -11,11 +11,13 @@ import hmac
 import json
 import logging
 import threading
-import time
 
 import httpx
+from sqlalchemy import select
 
 from ..config import get_settings
+from ..db import session_scope
+from ..models import System
 from . import catalog, provider_keys
 
 log = logging.getLogger(__name__)
@@ -23,6 +25,7 @@ log = logging.getLogger(__name__)
 _RETRY_FIRST, _RETRY_MAX = 5.0, 60.0  # segundos entre as tentativas de `sync_in_background`
 _background_guard = threading.Lock()
 _background: threading.Thread | None = None
+_wake = threading.Event()  # encurta a espera entre tentativas quando chega um pedido
 _requested = False  # pedido ainda não atendido pela thread; lido e escrito com `_background_guard`
 
 
@@ -101,8 +104,18 @@ def _call(action: str, method: str, path: str, payload: dict | None = None) -> h
     return response
 
 
+def _models_in_use() -> dict[str, set[str]]:
+    """Modelos dos sistemas, por provedor: um modelo em uso pode ter saído da lista do provedor."""
+    used: dict[str, set[str]] = {}
+    with session_scope() as s:
+        for provider, model in s.execute(select(System.provider, System.model).distinct()):
+            if model:
+                used.setdefault(provider, set()).add(model)
+    return used
+
+
 def sync_all() -> bool:
-    """Deixa no LiteLLM os modelos dos provedores com chave, e só eles: envia os que faltam ou mudaram e
+    """Deixa no LiteLLM os modelos, do catálogo e em uso, dos provedores com chave, e só eles: envia os que faltam ou mudaram e
     apaga os demais que o portal enviou. False se sobrou algo para tentar de novo; a recusa (4xx) de um
     modelo não conta, porque repetir não muda nada."""
     if not _enabled():
@@ -110,7 +123,10 @@ def sync_all() -> bool:
     done = True
     wanted: dict[str, dict] = {}
     unreadable: list[str] = []
+    in_use = _models_in_use()
     for provider in catalog.list_providers():
+        listed = provider.get("models") or []
+        provider = {**provider, "models": [*listed, *sorted(in_use.get(provider["id"], set()) - set(listed))]}
         try:
             key = provider_keys._stored_key(provider["id"])
         except Exception as exc:  # noqa: BLE001 - a chave de um provedor não impede o envio dos outros
@@ -123,11 +139,15 @@ def sync_all() -> bool:
             wanted[deployment["model_info"]["id"]] = deployment
     try:
         listing = _call("listar os modelos", "GET", "/model/info")
-        if listing is None or listing.status_code != 200:
+        if listing is None or 400 <= listing.status_code < 500:
             return False
+        # sem nenhum modelo, um LiteLLM sem `model_list` responde 500 aqui: envia assim mesmo, e a
+        # próxima passada confere o que sobra
+        listed_ok = listing.status_code == 200
+        done = done and listed_ok
         current = {
             info["id"]: info.get("aidb_fingerprint")
-            for info in (item.get("model_info") or {} for item in listing.json().get("data") or [])
+            for info in (item.get("model_info") or {} for item in (listing.json().get("data") or [] if listed_ok else []))
             if str(info.get("id", "")).startswith("aidb:")
         }
         for model_id in current.keys() - wanted.keys():
@@ -156,6 +176,7 @@ def sync_in_background() -> None:
         return
     with _background_guard:
         _requested = True
+        _wake.set()
         if _background is not None:
             return
         _background = threading.Thread(target=_sync_until_done, daemon=True, name="litellm-sync")
@@ -171,6 +192,7 @@ def _sync_until_done() -> None:
                 _background = None
                 return
             _requested = False
+            _wake.clear()
         try:
             done = sync_all()
         except Exception:  # noqa: BLE001 - o banco pode falhar num instante; a próxima volta tenta de novo
@@ -180,5 +202,4 @@ def _sync_until_done() -> None:
             continue  # sai, salvo se outro pedido chegou enquanto isto rodava
         with _background_guard:
             _requested = True
-        time.sleep(wait)
-        wait = min(wait * 2, _RETRY_MAX)
+        wait = _RETRY_FIRST if _wake.wait(wait) else min(wait * 2, _RETRY_MAX)

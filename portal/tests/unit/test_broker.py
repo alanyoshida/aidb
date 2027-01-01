@@ -176,6 +176,16 @@ def test_rotas_de_inferencia_seguem_com_o_modelo_do_sistema(broker_http, rota):
         "model": "ia/m", "stream": True, "metadata": {"system_id": "sys123", "run_id": "run-1"}}
 
 
+def test_credencial_da_anthropic_em_x_api_key(broker_http):
+    client, saidas = broker_http
+    token = client.headers.pop("authorization").split()[1]
+    assert client.post("/v1/messages?beta=true", json={}, headers={"x-api-key": token}).status_code == 200
+    assert "x-api-key" not in saidas[0].headers
+    assert client.post("/v1/messages", json={}, headers={"x-api-key": "sys123.falso"}).status_code == 401
+    assert client.post("/v1/messages", json={}).status_code == 401
+    assert len(saidas) == 1
+
+
 def test_corpo_ilegivel_nao_segue(broker_http):
     client, saidas = broker_http
     for corpo in (b"", b"{", b"[1]"):

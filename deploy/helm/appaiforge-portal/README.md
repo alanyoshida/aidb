@@ -294,7 +294,7 @@ Sobem dois Deployments: o broker, com a imagem do portal, e o [LiteLLM](https://
 
 **Banco.** O LiteLLM do chart usa usuário e banco `litellm` no Postgres do portal e não lê o banco do portal. Desligar o broker não apaga esse banco. Para isso, o banco do portal deixa de aceitar conexão de qualquer usuário: se um outro, como o de backup, conecta nele, dê a permissão com `GRANT CONNECT ON DATABASE appaiforge TO <usuário>`. Não use `litellm` em `postgres.user` nem em `postgres.database`, e mantenha `postgres.image` no 15 ou mais novo.
 
-**LiteLLM que já existe.** A `litellmMasterKey` é a chave mestra dele, e é obrigatória. Use um LiteLLM por portal: cada portal apaga os modelos `aidb:` que não conhece. Ele precisa de `store_model_in_db: true`, porque o portal cadastra os modelos pela API, e do callback de uso de [`deploy/litellm/custom_callbacks.py`](../../litellm/custom_callbacks.py), com `AIDB_USAGE_ENDPOINT` e `AIDB_USAGE_TOKEN`; sem o callback, o uso de tokens não aparece no portal.
+**LiteLLM que já existe.** A `litellmMasterKey` é a chave mestra dele, e é obrigatória. Use um LiteLLM por portal: cada portal apaga os modelos `aidb:` que não conhece. Ele precisa de `store_model_in_db: true`, porque o portal cadastra os modelos pela API, e do callback de uso de [`deploy/litellm/custom_callbacks.py`](../../litellm/custom_callbacks.py), com `AIDB_USAGE_ENDPOINT` e `AIDB_USAGE_TOKEN`; sem o callback, o uso de tokens não aparece no portal. Para sistemas com Claude Code e um provedor do formato OpenAI, ligue nele também `litellm_settings.use_chat_completions_url_for_anthropic_messages`.
 
 Não vale num portal de produção (`portal.installationRole=production`), que não roda agentes: o chart recusa a combinação.
 
