@@ -316,8 +316,12 @@ class Gateway:
             config = self.state.routes.get(alias)
             if config is None:
                 raise GatewayError(404, "API externa não disponível neste sistema", "unavailable")
-            route = Route.from_config(config)
-            entry["secret_name"] = route.secret_name
+            entry["secret_name"] = config.secret_name
+            try:
+                route = Route.from_config(config)
+            except ValueError:
+                self.log("destino inválido na configuração do alias", alias)
+                raise self._no_credential() from None
             url = build_target(route, rest, query)
             entry["path"] = urlsplit(url).path[:300]
             if not self.state.internet_enabled:
@@ -516,6 +520,12 @@ class PortalRecorder:
         self.log = log
         self.pending: list[dict] = []
         self.wakeup = asyncio.Event()
+        self.stopping = False
+
+    def stop(self) -> None:
+        """Faz `run` terminar depois de enviar o que estiver pendente, sem esperar o intervalo."""
+        self.stopping = True
+        self.wakeup.set()
 
     def record(self, entry: dict) -> None:
         self.pending.append(dict(entry))
@@ -534,10 +544,12 @@ class PortalRecorder:
             self.log("registro de chamadas não enviado ao portal:", exc)
 
     async def run(self) -> None:
-        while True:
+        while not self.stopping:
             try:
                 await asyncio.wait_for(self.wakeup.wait(), timeout=self.interval)
             except asyncio.TimeoutError:
                 pass
             self.wakeup.clear()
+            await self.flush()
+        while self.pending:  # lote que falha é descartado: isto sempre termina
             await self.flush()

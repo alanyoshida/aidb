@@ -147,6 +147,14 @@ class Upstream:
             send("200 OK", b"{}", f"x-echo: {auth}\r\n")
         elif path == "/v1/erro":
             send("500 Internal Server Error", b'{"erro":"do destino"}')
+        elif path == "/v1/eco-segredo-partido":
+            writer.write(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+            half = len(auth) // 2
+            for piece in (auth[:half].encode(), auth[half:].encode()):
+                writer.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                await writer.drain()
+                await asyncio.sleep(0.1)  # chegam ao gateway em leituras separadas
+            writer.write(b"0\r\n\r\n")
         elif path == "/v1/nao-autorizado":
             send("401 Unauthorized", b'{"erro":"chave recusada"}')
         elif path == "/v1/lento":
@@ -517,6 +525,22 @@ def test_destino_que_ecoa_o_segredo_no_corpo_tem_a_resposta_interrompida():
     run(scenario())
 
 
+def test_segredo_partido_entre_dois_pedacos_tem_a_resposta_interrompida():
+    async def scenario():
+        async with Harness() as h:
+            received = b""
+            with pytest.raises(httpx.RemoteProtocolError):  # encerrada sem o fim da resposta
+                async with h.client.stream("GET", "/openai/eco-segredo-partido") as r:
+                    async for chunk in r.aiter_raw():
+                        received += chunk
+            # o primeiro pedaço passou sozinho: o corte foi no segundo, que completaria o valor
+            assert received == HEADER_VALUE[:len(HEADER_VALUE) // 2].encode()
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "leak_blocked"
+            _no_secret_anywhere(h)
+    run(scenario())
+
+
 def test_destino_que_ecoa_o_segredo_num_cabecalho_tem_o_cabecalho_descartado():
     async def scenario():
         async with Harness() as h:
@@ -632,6 +656,25 @@ def test_sem_credencial_responde_503_e_registra_credential_unavailable():
             assert h.upstream.requests == []
             assert (h.entries[0]["outcome"], h.entries[0]["status"]) == ("credential_unavailable", 503)
             assert h.entries[0]["secret_name"] == "OpenAI"
+    run(scenario())
+
+
+@pytest.mark.parametrize("base_url", ["http://api.exemplo.test/v1", "https://", "https://[::1/v1",
+                                      "https://api.exemplo.test:porta/v1"])
+def test_destino_malformado_na_configuracao_responde_503(base_url):
+    async def scenario():
+        checked = []
+
+        async def check(*args):
+            checked.append(args)
+
+        async with Harness(route={"base_url": base_url}, destination_check=check) as h:
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 503
+            assert r.json() == {"erro": "a credencial desta API não está disponível agora"}
+            assert checked == [] and h.upstream.requests == []
+            await h.wait_entries()
+            assert (h.entries[0]["outcome"], h.entries[0]["secret_name"]) == ("credential_unavailable", "OpenAI")
     run(scenario())
 
 
@@ -807,42 +850,95 @@ def test_sidecar_sem_chave_sai_com_erro_sem_imprimir_ambiente(key):
     assert not key or key not in output
 
 
+async def _run_sidecar_until_sigterm(monkeypatch) -> tuple[list, PortalServer, float]:
+    """Sobe o sidecar com um portal em loopback, faz uma chamada (404) e envia SIGTERM. Devolve os
+    encerramentos, com o servidor ainda atendendo ou não, o portal e quanto o encerramento levou."""
+    events, servers = [], []
+
+    async def serve_and_keep(*args):
+        servers.append(await serve(*args))
+        return servers[0]
+
+    def traced(cls):
+        original = cls.aclose
+
+        async def aclose(self):
+            events.append((cls.__name__, servers[0].is_serving()))
+            await original(self)
+        monkeypatch.setattr(cls, "aclose", aclose)
+
+    monkeypatch.setattr(sidecar, "serve", serve_and_keep)
+    traced(PortalState)
+    traced(PortalClient)
+    key = Fernet.generate_key().decode()
+    replies = {"config": {"revision": "c1", "internet_enabled": True, "routes": []}, "calls": {"recorded": 1}}
+    async with PortalServer(lambda request, body: reply_with(replies[request["op"]], key)(request, body), key) as portal:
+        for name, value in {"SYSTEM_ID": "sistema-1", "APPAIFORGE_API_GATEWAY_KEY": key, "LISTEN_PORT": "0",
+                            "APPAIFORGE_PORTAL_INTERNAL_URL": portal.url}.items():
+            monkeypatch.setenv(name, value)
+        running = asyncio.create_task(sidecar.main_async())
+        while not servers:
+            await asyncio.sleep(0.01)
+        port = servers[0].sockets[0].getsockname()[1]
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert (await client.get(f"http://127.0.0.1:{port}/crm/x")).status_code == 404
+        os.kill(os.getpid(), signal.SIGTERM)
+        started = time.monotonic()
+        await asyncio.wait_for(running, timeout=5)
+        return events[:2], portal, time.monotonic() - started
+
+
 def test_sidecar_atende_com_o_estado_do_portal_e_encerra_em_ordem(monkeypatch, capsys):
+    events, portal, elapsed = run(_run_sidecar_until_sigterm(monkeypatch))
+    assert events == [("PortalState", False), ("PortalClient", False)]
+    # o registro ainda pendente sai antes de o cliente do portal fechar
+    assert [request["op"] for _, _, request in portal.requests] == ["config", "calls"]
+    [call] = portal.requests[1][2]["calls"]
+    assert (call["alias"], call["outcome"]) == ("crm", "unavailable")
+    assert elapsed < 1
+    assert portal.key not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", ["lento", "fora"])
+def test_ultimo_registro_que_falha_ou_demora_nao_impede_o_encerramento(monkeypatch, failure):
+    original, attempts = PortalClient.call, []
+
+    async def call(self, op, payload):
+        if op != "calls":
+            return await original(self, op, payload)
+        attempts.append(payload)
+        if failure == "lento":
+            await asyncio.sleep(60)
+        raise PortalUnavailable("fora do ar")
+
+    monkeypatch.setattr(PortalClient, "call", call)
+    monkeypatch.setattr(sidecar, "LAST_SEND_TIMEOUT", 0.2)
+    events, _, elapsed = run(_run_sidecar_until_sigterm(monkeypatch))
+    assert events == [("PortalState", False), ("PortalClient", False)]
+    assert len(attempts) == 1 and elapsed < 1
+
+
+def test_encerrar_o_registro_espera_o_lote_em_curso_e_envia_o_restante():
     async def scenario():
-        events, servers = [], []
+        portal = FakePortal()
+        sent, gate = [], asyncio.Event()
 
-        async def serve_and_keep(*args):
-            servers.append(await serve(*args))
-            return servers[0]
+        async def call(op, payload):
+            await gate.wait()
+            sent.append(len(payload["calls"]))
+            return {"recorded": 1}
 
-        def traced(cls):
-            original = cls.aclose
-
-            async def aclose(self):
-                events.append((cls.__name__, servers[0].is_serving()))
-                await original(self)
-            monkeypatch.setattr(cls, "aclose", aclose)
-
-        monkeypatch.setattr(sidecar, "serve", serve_and_keep)
-        traced(PortalState)
-        traced(PortalClient)
-        key = Fernet.generate_key().decode()
-        config = {"revision": "c1", "internet_enabled": True, "routes": []}
-        async with PortalServer(reply_with(config, key), key) as portal:
-            for name, value in {"SYSTEM_ID": "sistema-1", "APPAIFORGE_API_GATEWAY_KEY": key, "LISTEN_PORT": "0",
-                                "APPAIFORGE_PORTAL_INTERNAL_URL": portal.url}.items():
-                monkeypatch.setenv(name, value)
-            running = asyncio.create_task(sidecar.main_async())
-            while not servers:
-                await asyncio.sleep(0.01)
-            port = servers[0].sockets[0].getsockname()[1]
-            async with httpx.AsyncClient(trust_env=False) as client:
-                assert (await client.get(f"http://127.0.0.1:{port}/crm/x")).status_code == 404
-            assert portal.requests[0][2]["op"] == "config"
-            os.kill(os.getpid(), signal.SIGTERM)
-            await asyncio.wait_for(running, timeout=5)
-            assert events[:2] == [("PortalState", False), ("PortalClient", False)]
-        assert key not in capsys.readouterr().out
+        portal.call = call
+        recorder = PortalRecorder(portal, interval=60, batch=1)
+        running = asyncio.create_task(recorder.run())
+        recorder.record({"alias": "a"})
+        await asyncio.sleep(0.01)  # o primeiro lote já saiu e espera o portal
+        for _ in range(600):
+            recorder.record({"alias": "a"})
+        recorder.stop()
+        gate.set()
+        await asyncio.wait_for(running, timeout=2)
+        assert sent == [1, 500, 100]
     run(scenario())
 
 

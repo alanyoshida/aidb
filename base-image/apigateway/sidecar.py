@@ -22,6 +22,8 @@ from gateway import Gateway, PortalRecorder, make_ssl_context, serve  # noqa: E4
 from portal import PortalClient  # noqa: E402
 from state import PortalState  # noqa: E402
 
+LAST_SEND_TIMEOUT = 3.0  # segundos para enviar, ao encerrar, o registro ainda pendente
+
 
 def log(*args) -> None:
     print("[apigateway-sidecar]", *args, flush=True)
@@ -63,9 +65,11 @@ async def main_async() -> None:
     await stop.wait()
     server.close()
     await state.aclose()
+    await gateway.aclose()
+    recorder.stop()
+    await asyncio.wait({recorder_task}, timeout=LAST_SEND_TIMEOUT)
     recorder_task.cancel()
     await asyncio.gather(recorder_task, return_exceptions=True)
-    await gateway.aclose()
     await portal.aclose()
 
 
