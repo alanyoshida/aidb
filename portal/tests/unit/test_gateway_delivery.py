@@ -13,7 +13,7 @@ from appaiforge import auth
 from appaiforge.api_gateway_routes import router
 from appaiforge.config import get_settings
 from appaiforge.db import session_scope
-from appaiforge.models import ExecutionMode, ExternalSecret, System, UserType
+from appaiforge.models import ExecutionMode, ExternalSecret, System, SystemStatus, UserType
 from appaiforge.services import external_secrets as es
 from appaiforge.services import gateway_delivery as delivery
 from appaiforge.services.systems import create_system
@@ -217,11 +217,58 @@ def test_corpo_acima_de_1_mib_e_413(client, ctx):
     assert client.post(BASE + "calls", content=grande[:-1], headers=headers).status_code == 401
 
 
+@pytest.mark.parametrize("rota", ["config", "credential"])
+def test_corpo_acima_de_4_kib_e_413_fora_do_registro(client, ctx, rota):
+    headers = {"x-aidb-apigw-system": ctx["x"].id}
+    assert client.post(BASE + rota, content=b"a" * 4097, headers=headers).status_code == 413
+    assert client.post(BASE + rota, content=b"a" * 4096, headers=headers).status_code == 401
+    assert client.post(BASE + "calls", content=b"a" * 4097, headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("system_id", [None, "", "inexistente", "A" * 32, "0" * 31, "0" * 33, "0" * 32 + "\n",
+                                       "é" * 32, "0" * 30_000])
+def test_sistema_fora_do_formato_e_401_sem_ir_ao_banco(client, ctx, monkeypatch, system_id):
+    consultas = []
+    monkeypatch.setattr(key, "open_request", lambda *a: consultas.append(a))
+    headers = {} if system_id is None else {"x-aidb-apigw-system": system_id.encode()}
+    for rota in ("config", "credential", "calls"):
+        assert client.post(BASE + rota, content=b"lixo", headers=headers).status_code == 401
+    assert consultas == []
+    client.post(BASE + "config", content=b"lixo", headers={"x-aidb-apigw-system": ctx["x"].id})
+    assert len(consultas) == 1
+
+
+def _pedir_tudo(client, ctx) -> list[int]:
+    return [pedir(client, ctx, "config")[0].status_code,
+            pedir(client, ctx, "credential", alias="open_ai")[0].status_code]
+
+
+@pytest.mark.parametrize(("status", "esperado"), [
+    (SystemStatus.provisioning, 200),  # a app pode chamar antes de o provisionamento terminar
+    (SystemStatus.active, 200),
+    (SystemStatus.error, 200),  # o monitor de saúde marca erro com o container no ar
+    (SystemStatus.archived, 401),
+])
+def test_so_sistema_arquivado_deixa_de_receber(client, ctx, status, esperado):
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).status = status
+    assert _pedir_tudo(client, ctx) == [esperado] * 2
+
+
+def test_sistema_com_agente_num_portal_de_producao_nao_recebe(client, ctx, monkeypatch):
+    monkeypatch.setenv("APPAIFORGE_INSTALLATION_ROLE", "production")
+    get_settings.cache_clear()
+    assert _pedir_tudo(client, ctx) == [401, 401]
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).kind = "deploy_only"
+    assert _pedir_tudo(client, ctx) == [200, 200]
+
+
 def test_leitura_para_ao_passar_do_limite():
     """O Content-Length pode mentir ou faltar: a leitura do corpo para no primeiro excesso."""
     import asyncio
 
-    from appaiforge.api_gateway_routes import _read_limited
+    from appaiforge.api_gateway_routes import _MAX_CALLS_BODY, _read_limited
 
     lidos = []
 
@@ -233,7 +280,7 @@ def test_leitura_para_ao_passar_do_limite():
                 lidos.append(1)
                 yield b"a" * 65536
 
-    assert asyncio.run(_read_limited(Pedido())) is None
+    assert asyncio.run(_read_limited(Pedido(), _MAX_CALLS_BODY)) is None
     assert len(lidos) == 17  # 16 partes cabem em 1 MiB; a 17ª estoura e encerra
 
 

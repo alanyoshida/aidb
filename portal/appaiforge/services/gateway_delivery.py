@@ -5,12 +5,10 @@ credencial (change `gateway-credencial-sob-demanda`). Quem chama são as rotas s
 import hashlib
 import json
 
-from sqlalchemy import select
-
-from ..db import session_scope
-from ..models import System
+from ..models import System, SystemStatus
 from ..security import decrypt_secret
 from .external_secrets import _active_apis, _ActiveApi
+from .systems import KIND_AGENT, get_system, is_production
 
 
 def credential_revision(api: _ActiveApi) -> str:
@@ -18,17 +16,27 @@ def credential_revision(api: _ActiveApi) -> str:
     return f"{api.secret_id}:{api.value_updated_at.isoformat()}"
 
 
+def served_system(system_id: str) -> System | None:
+    """O sistema, se o gateway dele pode receber configuração e credencial. Arquivado não pode, nem o
+    que tem agente num portal de produção: nenhum dos dois roda. Em provisionamento ou em erro pode,
+    porque a app já pode estar no ar."""
+    system = get_system(system_id)
+    if system is None or system.status == SystemStatus.archived:
+        return None
+    return None if system.kind == KIND_AGENT and is_production() else system
+
+
 def config_for(system_id: str) -> dict | None:
-    """Rotas ativas e estado da internet, sem valor nenhum; None se o sistema não existe.
+    """Rotas ativas e estado da internet, sem valor nenhum; None se o sistema não
+    é atendido (`served_system`).
 
     `revision` resume o restante: o gateway a devolve para saber se algo mudou.
     """
-    with session_scope() as s:
-        internet = s.execute(select(System.internet_enabled).where(System.id == system_id)).scalar_one_or_none()
-    if internet is None:
+    system = served_system(system_id)
+    if system is None:
         return None
     config = {
-        "internet_enabled": internet,
+        "internet_enabled": system.internet_enabled,
         "routes": [
             {
                 "alias": a.alias_key.lower(), "secret_name": a.secret_name, "base_url": a.base_url,
@@ -43,10 +51,13 @@ def config_for(system_id: str) -> dict | None:
 
 
 def credential_for(system_id: str, alias: str) -> dict | None:
-    """Valor decifrado da API ativa no sistema com esse alias; None se não há.
+    """Valor decifrado da API ativa no sistema com esse alias; None se não há ou se o sistema
+    não é atendido.
 
     `expires_in` é None: o valor do catálogo não vence.
     """
+    if served_system(system_id) is None:
+        return None
     for a in _active_apis(system_id):
         if a.alias_key.lower() == alias:
             return {"value": decrypt_secret(a.value_encrypted), "revision": credential_revision(a),

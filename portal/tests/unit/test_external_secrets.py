@@ -1215,6 +1215,8 @@ def test_rota_interna_exige_token(client, ctx):
     body = {"system_id": ctx["x"].id, "calls": [{"alias": "a", "method": "GET", "path": "/", "outcome": "ok"}]}
     assert client.post(url, json=body).status_code == 401
     assert client.post(url, json=body, headers={"x-aidb-apigw-token": "errado"}).status_code == 401
+    # fora do ASCII também é recusa, não erro 500
+    assert client.post(url, json=body, headers={"x-aidb-apigw-token": "é".encode()}).status_code == 401
     r = client.post(url, json=body, headers={"x-aidb-apigw-token": "token-de-teste"})
     assert r.status_code == 200 and r.json() == {"recorded": 1}
     assert client.post(url, content=b"nao-json", headers={"x-aidb-apigw-token": "token-de-teste"}).status_code == 400
