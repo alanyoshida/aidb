@@ -9,6 +9,7 @@ import pytest
 from kubernetes import client as k8s
 from kubernetes.client.rest import ApiException
 from sqlalchemy import delete
+from tests.conftest import ca_pem
 
 from appaiforge import api_gateway_key, auth, provisioning
 from appaiforge.config import get_settings
@@ -300,16 +301,33 @@ def test_imagem_antiga_do_gateway_em_uso_diverge(ctx, cluster):
     assert "apigateway" in _drift(ctx, cluster)
 
 
-def test_ca_ilegivel_nao_recria(ctx, cluster, config, tmp_path):
+def test_ca_ruim_nao_recria(ctx, cluster, config, tmp_path):
     ca = tmp_path / "ca.pem"
-    ca.write_text("PEM-1")
+    ca.write_text("# Organização\n" + ca_pem("um"))
     config(API_GATEWAY_EXTRA_CA_FILE=str(ca))
     _ligar(ctx)
     _provisionar(ctx)
+    assert _drift(ctx, cluster) == ""
     ca.unlink()
     assert _drift(ctx, cluster) == ""
-    ca.write_text("PEM-2")
+    ca.write_text("isto não é um certificado")
+    assert _drift(ctx, cluster) == ""
+    ca.write_text(ca_pem("dois"))
     assert "configuração do gateway" in _drift(ctx, cluster)
+
+
+def test_gateway_em_laco_com_ca_ruim_recria_o_pod_uma_vez(ctx, cluster, config, tmp_path, monkeypatch):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("# organização")
+    config(API_GATEWAY_EXTRA_CA_FILE=str(ca))
+    _ligar(ctx)
+    with monkeypatch.context() as m:  # como um portal que não validava a CA
+        m.setattr(provisioning, "_gateway_extra_ca", lambda current: "# organização")
+        _provisionar(ctx)
+    assert "configuração do gateway" in _drift(ctx, cluster)
+    _provisionar(ctx)
+    assert {e.name: e.value for e in cluster.containers()["apigateway"].env}["GATEWAY_EXTRA_CA_PEM"] == ""
+    assert _drift(ctx, cluster) == ""
 
 
 @pytest.mark.parametrize("etapa", ["secret", "pod:create"])

@@ -5,6 +5,7 @@ uma única vez e aponta APPAIFORGE_DATABASE_URL para ele (tabelas esvaziadas a c
 fixture `clean_db`).
 """
 
+import functools
 import os
 
 import pytest
@@ -52,6 +53,26 @@ _BACKGROUND_THREAD_PREFIXES = (
     "agent-", "provision-", "refresh-provider-", "refresh-conn-", "refresh-httpsproxy-", "deploy-hook-",
 )
 _BACKGROUND_THREAD_WAIT = 10.0
+
+
+@functools.lru_cache
+def ca_pem(name: str) -> str:
+    """Certificado de CA de verdade, em PEM; o mesmo nome devolve o mesmo certificado."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now, key = datetime.datetime.now(datetime.timezone.utc), ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(hours=2))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
 
 
 @pytest.fixture(scope="session")
