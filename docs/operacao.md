@@ -166,6 +166,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
         ```bash
         docker ps -aq --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
         ```
+7. **APIs externas no Kubernetes** (a partir da versão com o [ADR 0040](adr/0040-gateway-de-saida-no-kubernetes.md)). Atualizar não pede nada além da imagem base da versão nova: se você a fixa em `portal.baseImage`, mude-a junto. Antes de **voltar para uma versão anterior**, desligue todas as APIs externas em cada app. A versão antiga não conhece o gateway no Kubernetes: o Pod volta sem ele na recriação seguinte, e uma API que ficou ligada para de responder. Nos dois drivers, a versão antiga também não atende destinos em `http` nem lê a lista de destinos internos.
 
 #### O que muda para editores com o ADR 0038
 
@@ -314,14 +315,59 @@ spec:
 
 ## Gateway de saída para APIs externas
 
-Só o driver Docker tem esse gateway: nada desta seção vale para o Kubernetes. Cada sistema com API externa ativa tem um container `appaiforge-sys-<slug>-apigw`, que busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
+Cada sistema com API externa ativa tem um gateway: no Docker, o container `appaiforge-sys-<slug>-apigw`; no Kubernetes, o container `apigateway` do Pod `appaiforge-sys-<slug>`. Ele busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
 
-- **O que exige trocar o gateway.** A reconciliação o troca, sem recriar o sistema, quando muda `APPAIFORGE_PORTAL_INTERNAL_URL`, `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, o conteúdo da CA extra ou a imagem base, quando a chave mestra usada pelo gateway sai do chaveiro e quando o container do sistema é outro. Revogar, trocar o valor, mudar o limite ou o acesso à internet não troca nada: o gateway vê a mudança em até 5 segundos.
-- **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). A imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa. A exceção é o gateway de uma versão anterior ao ADR 0039: uma mudança pedida, como revogar, o remove antes de procurar a imagem.
+- **Ligar ou desligar uma API** recria o container ou o Pod do sistema e reinicia o agente, nos dois drivers.
+- **O que exige trocar o gateway.** No Docker, a reconciliação o troca sem recriar o sistema; no Kubernetes, ela recria o Pod, o que reinicia a app e o agente. Acontece quando muda `APPAIFORGE_PORTAL_INTERNAL_URL`, `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, o conteúdo da CA extra ou a imagem base, quando a chave mestra usada pelo gateway sai do chaveiro e, no Docker, quando o container do sistema é outro. Revogar, excluir, trocar o valor ou o destino e mudar o limite não trocam nada: o gateway vê a mudança em até 5 segundos. O acesso à internet também chega a ele assim, mas no Kubernetes ligá-lo ou desligá-lo já recria o Pod, por causa do proxy de saída.
+- **Última API revogada.** No Docker, o gateway é removido. No Kubernetes, ele fica no Pod, recusando tudo, até a próxima recriação.
+- **Gateway caído, no Kubernetes.** O Pod sai do Service, e a app deixa de responder até o kubelet religar o container. Já é assim com os outros containers auxiliares.
+- **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). No Docker, a imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa. A exceção é o gateway de uma versão anterior ao ADR 0039: uma mudança pedida, como revogar, o remove antes de procurar a imagem.
 - **CA extra.** Com o arquivo ilegível ou fora de UTF-8, o gateway em execução segue com a CA que tem, e o log do portal avisa; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo voltar.
-- **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs appaiforge-sys-<slug>-apigw`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
+- **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs appaiforge-sys-<slug>-apigw` ou `kubectl -n <namespace dos sistemas> logs appaiforge-sys-<slug> -c apigateway`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
 - **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.
 - **Depois de uma falha.** Quando a busca de uma credencial falha, as chamadas podem ser recusadas por até 5 segundos depois de o portal voltar.
+
+### Destinos internos
+
+Por padrão, uma API externa só pode apontar para um endereço `https` público. Para usar um serviço da rede interna, como um LiteLLM no cluster, quem instala o portal declara o destino. Só os declarados podem ser `http` ou ficar em rede privada. Vale nos dois drivers:
+
+- **Helm:** `apiGateway.internalDestinations`, uma lista em YAML.
+- **Compose:** `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS`, a mesma lista em JSON, numa linha só.
+
+Exemplo com um LiteLLM no namespace `ia`, cujo Service escuta na porta 80 e o Pod na 4000:
+
+```yaml
+apiGateway:
+  internalDestinations:
+    - scheme: http
+      host: litellm.ia.svc.cluster.local
+      port: 80
+      namespace: ia
+      podLabels:
+        app.kubernetes.io/name: litellm
+      podPort: 4000
+```
+
+Depois do `helm upgrade`, um admin cadastra o segredo em **Administração → Segredos externos** com o destino `http://litellm.ia.svc.cluster.local`, o cabeçalho `Authorization`, o prefixo `Bearer ` e a chave do LiteLLM, e o autoriza para o sistema. Confira os rótulos do Pod com `kubectl -n ia get pods --show-labels`. Se o namespace do LiteLLM tem `NetworkPolicy` de entrada, ela também precisa aceitar os Pods dos sistemas.
+
+| Campo | O quê |
+|---|---|
+| `host` | nome ou IP, sem esquema, porta nem caminho (obrigatório) |
+| `port` | porta do endereço cadastrado; num serviço do cluster, a do Service (obrigatório) |
+| `scheme` | `https` (padrão) ou `http` |
+| `namespace` e `podLabels` | os Pods que a política de rede libera. Só valem juntos |
+| `podPort` | porta do Pod, quando difere da do Service. A política de rede vê a do Pod. Sem ela, vale `port`. Só tem efeito com Pods ou `cidrs` |
+| `cidrs` | faixas de IP que a política de rede libera, para um destino fora do cluster |
+
+- **O endereço casa por esquema, host e porta exatos.** O caminho é livre: `http://litellm.ia.svc.cluster.local/v1` também é aceito. Outra porta do mesmo host, não.
+- **No Docker**, `namespace`, `podLabels`, `podPort` e `cidrs` são conferidos, mas não têm efeito.
+- **Lista inválida impede o portal de subir.** O log diz o item e o campo, por exemplo `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS[0].port: informe um número de 1 a 65535`. Os itens contam a partir do zero.
+- **`cidrs` recusa qualquer faixa que toque loopback, link-local ou metadados de nuvem.** Por isso `100.64.0.0/10` e `fd00::/8` inteiras são recusadas: declare só as subfaixas que usa.
+- **Sem Pods nem faixas, vale a regra geral de saída** do Kubernetes: `port` é liberada para qualquer endereço IPv4 fora de `networkPolicy.egressExceptCidrs`. Declare os Pods ou `cidrs` se o destino está numa dessas faixas negadas ou se a porta do Pod difere da do Service.
+- **O sistema precisa estar com o acesso à internet ligado**, mesmo para um destino interno: desligado, o gateway recusa todas as chamadas.
+- **Em `http`, a credencial atravessa a rede em claro.** Prefira `https` quando o serviço oferecer; para um certificado de CA própria, use `apiGateway.extraCa` (`APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE`).
+- **A app alcança o destino direto, sem a credencial.** A política de rede vale para o Pod inteiro. Um serviço que responda sem autenticação fica aberto às apps que o usam.
+- **Para tirar um destino da lista**, desative ou exclua antes a API que o usa. Fora da lista, o gateway recusa as chamadas em até 5 segundos depois de o portal voltar. Mas, com a API ainda ativa, a porta de um destino `https` continua liberada pela regra geral de saída. A de um destino `http` é fechada na reconciliação.
 
 ## Trocar a chave mestra
 
@@ -352,7 +398,7 @@ O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIO
 4. **Recrie os containers dos sistemas com agente.** O token de inferência é entregue ao container na criação, então os que já rodavam continuam com o token da chave anterior, que vale enquanto ela estiver no chaveiro. Para cada sistema, use Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência" (emite o token novo e recria o container, interrompendo uma execução em andamento), ou remova o container ou o Pod e espere a reconciliação recriá-lo. Um portal de produção não tem agente: pule este passo.
 5. **Remova a chave anterior.** Esvazie `APPAIFORGE_SECRET_KEY_PREVIOUS` e reinicie o portal (e o broker). Confira no log que nenhuma conexão ficou degradada com "credencial não decifra com a chave atual".
 
-   Os gateways de saída (driver Docker) não pedem passo próprio: com a chave anterior no chaveiro eles seguem atendidos, e ao removê-la a reconciliação os troca, sem recriar os sistemas. Entre o reinício do portal e a troca, as chamadas a APIs externas desses gateways respondem 503.
+   Os gateways de saída não pedem passo próprio: com a chave anterior no chaveiro eles seguem atendidos, e ao removê-la a reconciliação troca os que ainda usam a chave antiga. No Docker, isso não recria os sistemas; no Kubernetes, recria o Pod, salvo o que já foi recriado depois da troca (passo 4). Entre o reinício do portal e a troca, as chamadas a APIs externas desses gateways respondem 503.
 
 **Voltar atrás** em qualquer ponto: ponha a chave de antes em `APPAIFORGE_SECRET_KEY` e a nova em `APPAIFORGE_SECRET_KEY_PREVIOUS`. Nenhum passo apaga dado.
 

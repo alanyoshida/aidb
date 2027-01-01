@@ -2,6 +2,7 @@
 Renderiza com `helm template`; pula se o helm não estiver instalado, salvo na CI (`CI` definido),
 onde a falta do helm é falha (change add-ci-workflow, D4)."""
 
+import json
 import re
 import os
 import pathlib
@@ -650,3 +651,65 @@ def test_piloto_nao_abre_o_entrypoint_de_metricas_do_traefik():
     pilot = pathlib.Path(__file__).resolve().parents[3] / "deploy" / "pilot-k8s" / "traefik-values.yaml"
     out = _render("-f", str(pilot)).stdout
     assert "entryPoints.metrics" not in out and "--metrics.prometheus" not in out
+
+
+# ---------- gateway de saída (change gateway-no-kubernetes) ----------
+
+_DESTINATIONS = [
+    {"host": "litellm.ia.svc.cluster.local", "port": 80, "scheme": "http", "namespace": "ia",
+     "podLabels": {"app.kubernetes.io/name": "litellm"}, "podPort": 4000},
+    {"host": "erp.interno.exemplo", "port": 8443, "cidrs": ["10.20.0.0/16"]},
+]
+
+
+def _portal_deployment(docs: list[dict]) -> dict:
+    return next(d for d in _kind(docs, "Deployment")
+                if d["metadata"]["labels"].get("app.kubernetes.io/component") == "portal")
+
+
+@pytest.mark.parametrize("values", [(), ("-f", PROD_VALUES)])
+def test_gateway_sem_valores_nao_muda_o_portal(values):
+    docs = _docs(*values)
+    assert not [k for k in _portal_env(docs) if k.startswith("APPAIFORGE_API_GATEWAY_")]
+    assert "api-gateway-ca" not in yaml.safe_dump(_portal_deployment(docs))
+
+
+def test_destinos_internos_chegam_ao_portal_como_json(tmp_path):
+    """Os campos do chart são os que o portal lê: a lista renderizada passa pela validação dele."""
+    from appaiforge import internal_destinations
+
+    values = tmp_path / "values.yaml"
+    values.write_text(yaml.safe_dump({"apiGateway": {"internalDestinations": _DESTINATIONS}}))
+    raw = _portal_env(_docs("-f", str(values)))["APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS"]
+    assert json.loads(raw) == _DESTINATIONS
+    litellm, erp = internal_destinations.load(raw)
+    assert (litellm.scheme, litellm.port, litellm.pod_port) == ("http", 80, 4000)
+    assert (litellm.namespace, litellm.pod_labels) == ("ia", {"app.kubernetes.io/name": "litellm"})
+    assert (erp.scheme, erp.port, erp.cidrs) == ("https", 8443, ("10.20.0.0/16",))
+
+
+def test_destinos_privados_so_quando_ligados():
+    env = _portal_env(_docs("--set", "apiGateway.allowPrivateDestinations=true"))
+    assert env["APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS"] == "true"
+
+
+@pytest.mark.parametrize(("args", "key"), [
+    ((), "ca.crt"), (("--set", "apiGateway.extraCa.key=corporativa.pem"), "corporativa.pem"),
+])
+def test_ca_adicional_do_gateway_montada_so_para_leitura(args, key):
+    docs = _docs("--set", "apiGateway.extraCa.configMapName=ca-corporativa", *args)
+    spec = _portal_deployment(docs)["spec"]["template"]["spec"]
+    volume = next(v for v in spec["volumes"] if (v.get("configMap") or {}).get("name") == "ca-corporativa")
+    assert volume["configMap"]["items"] == [{"key": key, "path": "ca.crt"}]
+    mount = next(m for m in spec["containers"][0]["volumeMounts"] if m["name"] == volume["name"])
+    assert mount["readOnly"] is True
+    assert "subPath" not in mount  # com subPath, trocar o ConfigMap não chegaria ao portal
+    assert _portal_env(docs)["APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE"] == f"{mount['mountPath']}/ca.crt"
+
+
+@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.production.yml"])
+def test_composes_repassam_os_destinos_internos(compose):
+    path = pathlib.Path(CHART).parent.parent / compose
+    env = yaml.safe_load(path.read_text())["services"]["portal"]["environment"]
+    name = "APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS"
+    assert env[name] == f"${{{name}:-}}"

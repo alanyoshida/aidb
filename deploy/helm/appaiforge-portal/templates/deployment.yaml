@@ -166,6 +166,20 @@ spec:
                 secretKeyRef:
                   name: {{ include "appaiforge-portal.secretName" . }}
                   key: dbGateProxyServiceToken
+            # Gateway de saída para APIs externas (change gateway-no-kubernetes): só aparece o que foi
+            # configurado. Uma lista de destinos inválida impede o portal de subir.
+            {{- with .Values.apiGateway.internalDestinations }}
+            - name: APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- if .Values.apiGateway.allowPrivateDestinations }}
+            - name: APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS
+              value: "true"
+            {{- end }}
+            {{- if .Values.apiGateway.extraCa.configMapName }}
+            - name: APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE
+              value: /etc/appaiforge/api-gateway-ca/ca.crt
+            {{- end }}
             # DNS do Service do próprio portal (abaixo) — usado pelos sidecars
             # dbgate de cada sistema pra chamar de volta o portal e pelo forwardAuth
             # das rotas /apps/<slug>; o default de settings.portal_internal_url
@@ -304,6 +318,12 @@ spec:
               mountPath: /dynamic
             - name: workspaces-scratch
               mountPath: /workspaces
+            {{- if .Values.apiGateway.extraCa.configMapName }}
+            # diretório inteiro, sem subPath: com subPath, trocar o ConfigMap não chegaria ao portal
+            - name: api-gateway-ca
+              mountPath: /etc/appaiforge/api-gateway-ca
+              readOnly: true
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /api/health
@@ -333,6 +353,16 @@ spec:
           emptyDir: {}
         - name: workspaces-scratch
           emptyDir: {}
+        {{- with .Values.apiGateway.extraCa }}
+        {{- if .configMapName }}
+        - name: api-gateway-ca
+          configMap:
+            name: {{ .configMapName | quote }}
+            items:
+              - key: {{ .key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

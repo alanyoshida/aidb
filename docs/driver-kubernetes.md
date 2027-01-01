@@ -51,6 +51,7 @@ chart é a forma recomendada de instalar hoje.
 | `agent` | supervisor, agente e app gerada | workspace (`/workspace`), config do agente |
 | `dbgate` | proxy de gate de banco (só com conexão cadastrada) | — |
 | `httpsproxy` | proxy HTTP(S) de saída | — |
+| `apigateway` | gateway de saída para APIs externas (só com API ligada) | — |
 | `git` | onde o portal executa git, por `exec` | workspace (`/workspace`) e repositório (`/gitdir`) |
 
 Cada sistema tem dois PVCs: `appaiforge-sys-<slug>-workspace` (árvore de trabalho) e
@@ -70,8 +71,30 @@ verbo `delete` em `persistentvolumeclaims`).
 
 ## APIs externas
 
-O gateway de saída para [segredos externos](seguranca.md#gateway-de-saída-para-segredos-externos) ainda
-não existe neste driver. O admin pode cadastrar e autorizar um segredo, mas o portal recusa a ativação.
+O gateway de saída para [segredos externos](seguranca.md#gateway-de-saída-para-segredos-externos) é o
+container `apigateway` do Pod do sistema, presente quando há API ligada
+([ADR 0040](adr/0040-gateway-de-saida-no-kubernetes.md)). A chave dele fica no Secret do sistema, e só ele a
+recebe.
+
+O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que reinicia a app e o agente:
+
+| Mudança | Recria o Pod? |
+|---|---|
+| ligar ou desligar uma API | sim |
+| ligar ou desligar o acesso à internet | sim, por causa do proxy de saída |
+| trocar valor, destino ou limite; revogar ou excluir | não; vale em até 5 segundos |
+| mudar `apiGateway.internalDestinations` | não; o portal reinicia e reaplica a política de rede |
+| mudar `apiGateway.allowPrivateDestinations`, o conteúdo da CA adicional, o endereço interno do portal ou a imagem base | sim, na reconciliação, só os Pods com API ligada (a imagem base recria todos) |
+
+- **Depois de revogar a última API**, o gateway fica no Pod, recusando tudo, até a próxima recriação.
+- **Se o container do gateway cair**, o Pod sai do Service, e a app deixa de responder até o kubelet religá-lo.
+  Já é assim com os outros containers auxiliares.
+- **Política de rede:** a porta do destino de cada API ligada é liberada, e fechada quando a API é revogada ou a
+  internet do sistema é desligada.
+- **Serviços do cluster como destino:** precisam ser declarados. Campos, exemplo com LiteLLM e riscos em
+  [Destinos internos](operacao.md#destinos-internos).
+- **Voltar para uma versão anterior:** desligue antes as APIs externas
+  ([como fazer](operacao.md#5-atualizar-o-portal), passo 7).
 
 ## Rede
 
