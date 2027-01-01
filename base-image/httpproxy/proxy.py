@@ -48,6 +48,38 @@ class AllowList:
         return (host.lower(), port) in self.hosts
 
 
+class LiveAllowList:
+    """Allow-list que muda com o proxy no ar (change proxy-sem-recriar-pod). `track` liga a conexão
+    em curso ao destino dela, e `replace` corta as que a lista nova não permite: tirar um domínio
+    vale também para o túnel já aberto, como quando o sidecar era recriado."""
+
+    def __init__(self, current: AllowList) -> None:
+        self.current = current
+        self._active: dict[asyncio.Task, tuple[str, int]] = {}
+
+    @property
+    def hosts(self) -> frozenset[tuple[str, int]]:
+        return self.current.hosts
+
+    def permits(self, host: str, port: int) -> bool:
+        return self.current.permits(host, port)
+
+    def track(self, host: str, port: int) -> None:
+        """Registra a conexão da tarefa corrente até a tarefa terminar. Sem `await` entre `permits` e
+        `track`, nenhuma troca da lista passa no meio."""
+        task = asyncio.current_task()
+        self._active[task] = (host, port)
+        task.add_done_callback(lambda done: self._active.pop(done, None))
+
+    def replace(self, new: AllowList) -> int:
+        """Troca a lista e devolve quantas conexões cortou."""
+        self.current = new
+        cut = [task for task, dest in self._active.items() if not new.permits(*dest)]
+        for task in cut:
+            task.cancel()
+        return len(cut)
+
+
 def _parse_request_line(line: bytes) -> tuple[str, str]:
     """`CONNECT host:porta HTTP/1.1` ou `GET http://host/path HTTP/1.1`."""
     try:
@@ -169,16 +201,21 @@ async def _relay(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
     except OSError:
         await _refuse(client_writer, 502, "Bad Gateway")
         return
-    await asyncio.gather(
-        _pump(client_reader, up_writer),
-        _pump(up_reader, client_writer),
-    )
-    up_writer.close()
-    client_writer.close()
+    try:
+        await asyncio.gather(
+            _pump(client_reader, up_writer),
+            _pump(up_reader, client_writer),
+        )
+    except asyncio.CancelledError:  # corte: `close()` ainda entregaria o que está no buffer
+        up_writer.transport.abort()
+        raise
+    finally:
+        up_writer.close()
+        client_writer.close()
 
 
 async def handle_client(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter,
-                        allow_list: AllowList, log=print) -> None:
+                        allow_list: AllowList | LiveAllowList, log=print) -> None:
     """Uma conexão do cliente: `CONNECT` abre túnel cego; requisição HTTP
     absoluta é repassada como texto. Qualquer destino fora da `allow_list`
     é recusado antes de qualquer tentativa de conexão upstream."""
@@ -196,6 +233,8 @@ async def handle_client(client_reader: asyncio.StreamReader, client_writer: asyn
                 log("RECUSADO (CONNECT):", f"{host}:{port}")
                 await _refuse(client_writer, 403, "Forbidden")
                 return
+            if isinstance(allow_list, LiveAllowList):
+                allow_list.track(host, port)
             log("permitido (CONNECT):", f"{host}:{port}")
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await client_writer.drain()
@@ -207,31 +246,42 @@ async def handle_client(client_reader: asyncio.StreamReader, client_writer: asyn
             log("RECUSADO (HTTP):", f"{host}:{port}")
             await _refuse(client_writer, 403, "Forbidden")
             return
+        if isinstance(allow_list, LiveAllowList):
+            allow_list.track(host, port)
         log("permitido (HTTP):", f"{host}:{port}")
         try:
             up_reader, up_writer = await asyncio.open_connection(host, port)
         except OSError:
             await _refuse(client_writer, 502, "Bad Gateway")
             return
-        up_writer.write(f"{method} {path} HTTP/1.1\r\n".encode())
-        up_writer.write(f"Host: {host}\r\n".encode())
-        for raw in headers:
-            name = raw.split(b":", 1)[0].strip().lower()
-            if name in _HOP_BY_HOP_HEADERS:
-                continue
-            up_writer.write(raw + b"\r\n")
-        up_writer.write(b"Connection: close\r\n\r\n")
-        await up_writer.drain()
-        await _forward_request_body(client_reader, up_writer, headers)
-        await _pump(up_reader, client_writer)
+        try:
+            up_writer.write(f"{method} {path} HTTP/1.1\r\n".encode())
+            up_writer.write(f"Host: {host}\r\n".encode())
+            for raw in headers:
+                name = raw.split(b":", 1)[0].strip().lower()
+                if name in _HOP_BY_HOP_HEADERS:
+                    continue
+                up_writer.write(raw + b"\r\n")
+            up_writer.write(b"Connection: close\r\n\r\n")
+            await up_writer.drain()
+            await _forward_request_body(client_reader, up_writer, headers)
+            await _pump(up_reader, client_writer)
+        except asyncio.CancelledError:
+            up_writer.transport.abort()
+            raise
+        finally:
+            up_writer.close()
     except ProtocolError as exc:
         log("protocolo invalido:", exc)
         await _refuse(client_writer, 400, "Bad Request")
     except (asyncio.IncompleteReadError, ConnectionResetError):
         pass
+    except asyncio.CancelledError:  # destino retirado da lista (`LiveAllowList.replace`) ou proxy saindo
+        client_writer.transport.abort()
+        raise
 
 
-async def serve(listen_host: str, listen_port: int, allow_list: AllowList, log=print) -> None:
+async def serve(listen_host: str, listen_port: int, allow_list: AllowList | LiveAllowList, log=print) -> None:
     server = await asyncio.start_server(
         lambda r, w: handle_client(r, w, allow_list, log), listen_host, listen_port
     )

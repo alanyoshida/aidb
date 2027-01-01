@@ -71,12 +71,13 @@ def delete_all(deletions) -> None:
 
 
 def remove_k8s_system(slug: str, namespace: str) -> None:
-    """Remove do cluster tudo o que o driver Kubernetes cria para um sistema de teste: Pod, ConfigMap,
+    """Remove do cluster tudo o que o driver Kubernetes cria para um sistema de teste: Pod, ConfigMaps,
     Secret, política de rede, Service, os dois PVCs e as rotas dos dois modos. Só por nome exato."""
     from kubernetes import client as k8s
 
     from appaiforge.drivers.kubernetes_driver import (
-        _all_route_objects, _config_map_name, _delete_custom, _gitdir_pvc_name, _secret_name, _workspace_pvc_name,
+        _all_route_objects, _allowlist_name, _config_map_name, _delete_custom, _gitdir_pvc_name, _secret_name,
+        _workspace_pvc_name,
     )
     from appaiforge.edge import system_container_name
 
@@ -84,6 +85,7 @@ def remove_k8s_system(slug: str, namespace: str) -> None:
     delete_all([functools.partial(delete, resource_name) for delete, resource_name in (
         (lambda n: api.delete_namespaced_pod(n, namespace, grace_period_seconds=0), name),
         (lambda n: api.delete_namespaced_config_map(n, namespace), _config_map_name(slug)),
+        (lambda n: api.delete_namespaced_config_map(n, namespace), _allowlist_name(slug)),
         (lambda n: api.delete_namespaced_secret(n, namespace), _secret_name(slug)),
         (lambda n: k8s.NetworkingV1Api().delete_namespaced_network_policy(n, namespace), name),
         (lambda n: api.delete_namespaced_service(n, namespace), name),

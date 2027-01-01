@@ -135,7 +135,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    No Kubernetes, publique as duas no registro do cluster (ou carregue-as no kind) antes do `helm upgrade`.
    - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados, menos o gateway de saída (`appaiforge-sys-<slug>-apigw`), que a reconciliação troca quando a imagem nova está disponível. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
    - **Kubernetes:** a reconciliação recria os Pods de sistema que ainda usam a imagem anterior.
-   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado, salvo o gateway de saída, que precisa da imagem base da versão do portal (passo 1).
+   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado, com duas exceções que precisam da imagem base da versão do portal: o gateway de saída (passo 1) e, no Kubernetes, o proxy de saída (passo 8).
 4. **Catálogo de conexões** (a partir da versão com o [ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
    A migração converte cada conexão existente em item do catálogo, já autorizado e ativo no sistema
    de origem com o mesmo nome como alias: nenhuma app perde acesso. Os donos deixam de cadastrar
@@ -167,6 +167,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
         docker ps -aq --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
         ```
 7. **APIs externas no Kubernetes** (a partir da versão com o [ADR 0040](adr/0040-gateway-de-saida-no-kubernetes.md)). Atualizar não pede nada além da imagem base da versão nova: se você a fixa em `portal.baseImage`, mude-a junto. Antes de **voltar para uma versão anterior**, desligue todas as APIs externas em cada app. A versão antiga não conhece o gateway no Kubernetes: o Pod volta sem ele na recriação seguinte, e uma API que ficou ligada para de responder. Nos dois drivers, a versão antiga também não atende destinos em `http` nem lê a lista de destinos internos.
+8. **Proxy de saída no Kubernetes.** A partir da versão em que mudar os domínios não recria o Pod, a Role do portal precisa também de `update` em `configmaps` e `patch` em `pods`, no namespace dos sistemas. O chart já as concede; se você usa `rbac.create=false`, some-as à sua Role **antes** de atualizar, senão os sistemas ficam em erro na reconciliação. Se você fixa a imagem em `portal.baseImage`, mude-a **junto** com o portal: o proxy de uma imagem anterior não lê a lista nova e recusa todos os destinos, inclusive o provedor de LLM. A reconciliação recria cada Pod de sistema uma vez. Ao **voltar para uma versão anterior**, os ConfigMaps `<pod>-egress` ficam sem uso e podem ser apagados.
 
 #### O que muda para editores com o ADR 0038
 

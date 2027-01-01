@@ -261,6 +261,7 @@ def test_provision_aplica_a_politica_antes_de_criar_o_pod(monkeypatch, settings)
     _wire_driver(monkeypatch, log)
     for helper in ("_ensure_workspace_pvc", "_ensure_gitdir_pvc", "_upsert_config_map"):
         monkeypatch.setattr(kd, helper, lambda *args, **kwargs: None)
+    monkeypatch.setattr(kd, "_upsert_allowlist", lambda *args: "resumo")
     for helper in ("_agent_container", "_httpsproxy_container", "_git_container"):
         monkeypatch.setattr(kd, helper, lambda *args, **kwargs: None)
     monkeypatch.setattr(kd, "_credential_env_name", lambda system, profile: "")
@@ -293,6 +294,7 @@ def test_reconciliacao_reaplica_a_politica_sem_recriar_o_pod(monkeypatch, settin
     log: list[str] = []
     _wire_driver(monkeypatch, log)
     monkeypatch.setattr(kd, "_spec_drift", lambda pod, system_id, settings: "")
+    monkeypatch.setattr(kd, "_publish_allowlist", lambda *args: log.append("allowlist"))
     monkeypatch.setattr(systems, "get_system", lambda system_id: _system())
     kd.KubernetesProvisioningDriver().reconcile_one("s1", "vendas")
-    assert log == ["policy:apply"]
+    assert log == ["policy:apply", "allowlist"]

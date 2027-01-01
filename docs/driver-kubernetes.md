@@ -81,7 +81,7 @@ O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que r
 | Mudança | Recria o Pod? |
 |---|---|
 | ligar ou desligar uma API | sim |
-| ligar ou desligar o acesso à internet | sim, por causa do proxy de saída |
+| mudar o acesso à internet, o modo restrito ou a lista de domínios | não; vale em segundos |
 | trocar valor, destino ou limite; revogar ou excluir | não; vale em até 5 segundos |
 | mudar `apiGateway.internalDestinations` | não; o portal reinicia e reaplica a política de rede |
 | mudar `apiGateway.allowPrivateDestinations`, o conteúdo da CA adicional, o endereço interno do portal ou a imagem base | sim, na reconciliação, só os Pods com API ligada (a imagem base recria todos) |
@@ -99,6 +99,12 @@ O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que r
   ([como fazer](operacao.md#5-atualizar-o-portal), passo 7).
 
 ## Rede
+
+O acesso à internet, o modo restrito e a lista de domínios de cada sistema mudam sem recriar o Pod. A lista fica no
+ConfigMap `<pod>-egress`, montado só no container do proxy de saída, que a relê a cada segundo. No `kind`, cada troca
+valeu em até 2,2 segundos. As conexões abertas para um destino retirado caem; as outras seguem. Se a API do cluster
+falhar no meio da troca, a reconciliação seguinte a completa (5 minutos por
+padrão); até lá vale a lista antiga.
 
 Cada sistema tem uma `NetworkPolicy` com o nome do Pod, criada antes dele e reaplicada pela
 reconciliação: entrada só do Traefik (porta da app) e do portal (app e harness); saída só para o

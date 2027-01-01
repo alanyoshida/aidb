@@ -713,3 +713,10 @@ def test_composes_repassam_os_destinos_internos(compose):
     env = yaml.safe_load(path.read_text())["services"]["portal"]["environment"]
     name = "APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS"
     assert env[name] == f"${{{name}:-}}"
+
+
+def test_role_do_portal_troca_a_lista_do_proxy_sem_recriar_o_pod():
+    """Sem `update` em configmaps e `patch` em pods, mudar os domínios falharia (change proxy-sem-recriar-pod)."""
+    regras = {tuple(r["resources"]): r["verbs"] for d in _kind(_docs(), "Role") for r in d["rules"]}
+    assert set(regras[("configmaps",)]) == {"create", "update", "delete"}
+    assert set(regras[("pods",)]) == {"get", "create", "delete", "patch"}

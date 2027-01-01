@@ -122,8 +122,8 @@ def seed_default_domains_if_empty(system_id: str) -> None:
 
 def _refresh_sidecar_async(system_id: str) -> None:
     """Aplica a allow-list recalculada ao sidecar fora do request (mesmo
-    padrão de `connections._refresh_provisioning`) — recria só o sidecar do
-    proxy HTTP(S), não o container do agente (ver `refresh_https_allowlist`).
+    padrão de `connections._refresh_provisioning`) — troca só os destinos do
+    proxy HTTP(S), sem recriar o container do agente (ver `refresh_https_allowlist`).
 
     Serializado por sistema (`_sidecar_lock`): duas chamadas em sequência
     rápida (ex.: dois toggles seguidos) cada uma dispara sua própria
