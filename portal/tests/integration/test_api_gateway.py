@@ -6,8 +6,9 @@ ativa um segredo para um sistema real e prova, de dentro do container do sistema
 - a app chama `EXTERNAL_API_<ALIAS>` e o destino recebe a credencial (só o SHA-256 volta);
 - um processo com o mesmo confinamento de rede do agente não conecta na porta do gateway;
 - o valor do segredo não está no ambiente nem nos arquivos de configuração do container do sistema,
-  nem nos logs, no ambiente, nos argumentos e nos rótulos do gateway, nem no tráfego dele com o portal;
-- trocar o valor e revogar valem em 5 segundos, e nada é recriado;
+  nem nos logs, nos arquivos, no ambiente, nos argumentos e nos rótulos do gateway, nem no tráfego
+  dele com o portal (configuração, credencial e registro das chamadas);
+- trocar o valor e revogar valem em segundos, e nada é recriado;
 - com o portal fora do ar, as chamadas seguem;
 - a reconciliação troca um sidecar do modelo antigo sem tocar no sistema, e mantém o vigente.
 
@@ -33,6 +34,9 @@ pytestmark = pytest.mark.integration
 VALOR = "valor-ficticio-de-integracao-9f3a"
 VALOR_NOVO = "valor-ficticio-trocado-5b1c"
 PRAZO = 6  # segundos: a conferência de 5 s do gateway, com folga
+# Uma conferência isolada que se atrase usa o que o gateway tinha; a seguinte, 5 s depois, tem de valer.
+# O limite exato de 5 s é provado com relógio controlado em base-image/apigateway/test_state.py.
+PRAZO_MAXIMO = PRAZO + 5
 
 ECHO_SERVER = r"""
 import hashlib, json, os, ssl, tempfile
@@ -228,6 +232,13 @@ except urllib.error.HTTPError as e:
     return json.loads(result.output.decode().strip().splitlines()[-1])
 
 
+def _esperar(condicao, prazo: float, descricao: str) -> None:
+    fim = time.monotonic() + prazo
+    while not condicao():
+        assert time.monotonic() < fim, f"{descricao}: não aconteceu em {prazo} s"
+        time.sleep(1)
+
+
 def _sha(valor: str) -> str:
     return hashlib.sha256(f"Bearer {valor}".encode()).hexdigest()
 
@@ -287,10 +298,18 @@ except PermissionError as exc:
     assert chave and chave not in json.dumps({**gateway.attrs, "Config": {**gateway.attrs["Config"], "Env": []}})
     assert chave not in json.dumps(container.attrs) and chave not in env_out
     assert chave not in gateway.logs().decode()
+    pastas = "/opt /etc /tmp /var /run /root /home /workspace"
+    busca = lambda texto: gateway.exec_run(  # noqa: E731
+        ["sh", "-c", f"grep -rlF -- '{texto}' {pastas} 2>/dev/null; true"], user="root").output.decode().split()
+    assert "/opt/apigateway/sidecar.py" in busca("APPAIFORGE_API_GATEWAY_KEY")  # a busca enxerga os arquivos
+    assert busca(VALOR) == []
 
-    # nem no tráfego entre o sidecar e o portal, que passa em HTTP pela rede da app
+    # nem no tráfego entre o sidecar e o portal, que passa em HTTP pela rede da app; o registro da
+    # chamada sai até 2 s depois dela, e só está inteiro no tráfego quando o portal o gravou
+    _esperar(lambda: es.list_calls(system.id), 15, "registro da chamada")
     trafego = b"".join(ligado.trafego)
-    assert b"/internal/api-gateway/v1/credential" in trafego
+    for rota in (b"config", b"credential", b"calls"):
+        assert b"/internal/api-gateway/v1/" + rota in trafego
     assert VALOR.encode() not in trafego and chave.encode() not in trafego
 
 
@@ -318,27 +337,27 @@ def test_reconciliacao_repetida_mantem_o_sidecar(ligado):
     assert _chamar(antes[0])["status"] == 200
 
 
-def test_trocar_o_valor_vale_em_5_segundos_sem_recriar(ligado):
+def test_trocar_o_valor_vale_em_segundos_sem_recriar(ligado):
     from appaiforge.services import external_secrets as es
 
     antes = ligado.containers()
     assert _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR)
     es.update_secret(ligado.ids["eco"].secret, name="Eco", base_url=ligado.url, header_name="Authorization",
                      header_prefix="Bearer ", value=VALOR_NOVO, actor=ligado.admin)
-    time.sleep(PRAZO)
-    assert _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR_NOVO)
+    _esperar(lambda: _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR_NOVO), PRAZO_MAXIMO, "troca do valor")
+    assert _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR_NOVO)  # e não volta ao anterior
     assert _chamar(antes[0], "outra")["body"]["auth_sha"] == _sha(VALOR)
     _conferir_intocados(ligado, antes)
 
 
-def test_revogar_vale_em_5_segundos_sem_recriar(ligado):
+def test_revogar_vale_em_segundos_sem_recriar(ligado):
     from appaiforge.services import external_secrets as es
 
     antes = ligado.containers()
     assert _chamar(antes[0])["status"] == 200
     es.revoke_grant(ligado.ids["eco"].grant, actor=ligado.admin)
-    time.sleep(PRAZO)
-    assert _chamar(antes[0])["status"] == 404
+    _esperar(lambda: _chamar(antes[0])["status"] == 404, PRAZO_MAXIMO, "revogação")
+    assert _chamar(antes[0])["status"] == 404  # e continua recusada
     assert _chamar(antes[0], "outra")["status"] == 200  # a outra API do sistema segue
     _conferir_intocados(ligado, antes)
 
