@@ -943,6 +943,21 @@ def test_ca_leva_so_os_certificados_e_nao_troca_o_sidecar_em_laco(ctx, host, mon
     assert host.events == [] and str(ca) not in caplog.text
 
 
+def test_ca_em_formas_que_o_gateway_ja_aceitava(ctx, monkeypatch, tmp_path, caplog):
+    from appaiforge.provisioning import api_gateway_sidecar_config
+
+    um = ca_pem("corporativa")
+    x509 = ca_pem("outra").replace(" CERTIFICATE", " X509 CERTIFICATE")
+    citado = "# cole o bloco -----BEGIN CERTIFICATE----- abaixo\n"
+    ca = tmp_path / "ca.pem"
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    for conteudo, esperado in [(x509, x509), (um + x509, um + x509), (citado + um, um),
+                               ("-----END CERTIFICATE-----\n" + um, um), (um.replace("\n", "\r\n"), um)]:
+        ca.write_bytes(conteudo.encode())
+        assert api_gateway_sidecar_config(ctx["x"].id)["GATEWAY_EXTRA_CA_PEM"] == esperado
+    assert caplog.text == ""
+
+
 def test_ca_com_comentarios_de_um_gateway_anterior_e_trocada_uma_vez(ctx, host, monkeypatch, tmp_path):
     texto = "# CA\n" + ca_pem("corporativa")
     ca = tmp_path / "ca.pem"

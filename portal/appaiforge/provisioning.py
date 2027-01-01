@@ -709,8 +709,10 @@ def api_gateway_config_fingerprint(config: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
 
-_CERT_BEGIN, _CERT_END = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
-_CERT_RE = re.compile(f"{_CERT_BEGIN}.*?{_CERT_END}", re.DOTALL)
+# Só marcador que ocupa a linha inteira, como o OpenSSL: num comentário ele não conta
+_CERT_BEGIN_RE = re.compile(r"^-----BEGIN (?:X509 )?CERTIFICATE-----[ \t]*$", re.MULTILINE)
+_CERT_RE = re.compile(r"^-----BEGIN (X509 )?CERTIFICATE-----[ \t]*\n.*?^-----END \1?CERTIFICATE-----",
+                      re.DOTALL | re.MULTILINE)
 # A CA vai numa variável de ambiente, e o Linux limita cada uma a 128 KiB
 _MAX_CA_BYTES = 120_000
 _unusable_ca: dict[str, str] = {}  # arquivo -> motivo já avisado, para não repetir o aviso a cada conferência
@@ -737,11 +739,11 @@ def _read_extra_ca(path: str) -> tuple[str, str]:
         return "", exc.strerror or type(exc).__name__
     if not content.strip():
         return "", ""
-    blocks = _CERT_RE.findall(content)
+    blocks = [found.group() for found in _CERT_RE.finditer(content)]
     pem = "".join(f"{block}\n" for block in blocks)
     if len(pem.encode()) > _MAX_CA_BYTES:
         return "", f"os certificados passam de {_MAX_CA_BYTES} bytes; deixe só os da CA adicional"
-    whole = content.count(_CERT_BEGIN) == content.count(_CERT_END) == len(blocks)  # nenhum cortado
+    whole = len(_CERT_BEGIN_RE.findall(content)) == len(blocks)  # nenhum cortado
     if not blocks or not whole or not _gateway_loads_ca(pem):
         return "", "não tem só certificados PEM válidos"
     return pem, ""

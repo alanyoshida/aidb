@@ -159,7 +159,7 @@ def _gateway_docker(nos) -> str | None:
     try:
         redes = docker.from_env().networks.list()
     except (docker.errors.DockerException, OSError) as exc:
-        pytest.skip(f"sem Docker neste host ({type(exc).__name__}); informe APPAIFORGE_TEST_K8S_HOST_IP")
+        pytest.skip(f"sem Docker neste host ({type(exc).__name__}), de que o teste precisa também para o Postgres")
     enderecos = [ipaddress.ip_address(a.address) for no in nos for a in no.status.addresses if a.type == "InternalIP"]
     for rede in redes:
         for faixa in (rede.attrs.get("IPAM") or {}).get("Config") or []:

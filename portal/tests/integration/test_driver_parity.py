@@ -344,5 +344,7 @@ def test_paridade_gateway_de_saida(driver, tmp_path, monkeypatch, clean_db):
         else:
             assert chamar() == "503" and not _porta_de_saida_liberada(system, 8443)
     finally:
-        _esperar_refresh()  # o que revogar dispara em segundo plano não pode recriar nada depois da limpeza
-        _cleanup(driver, system)
+        try:
+            _esperar_refresh()  # o que revogar dispara em segundo plano não pode recriar nada depois da limpeza
+        finally:
+            _cleanup(driver, system)
