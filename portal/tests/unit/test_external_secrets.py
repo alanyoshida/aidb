@@ -210,7 +210,8 @@ def test_destino_recusado(url):
 def test_allow_private_aceita_rede_privada_e_nome_sem_dominio_mas_nunca_loopback():
     assert es.validate_base_url("https://api-echo:8443", allow_private=True) == "https://api-echo:8443"
     assert es.validate_base_url("https://10.0.0.5", allow_private=True) == "https://10.0.0.5"
-    for url in ("https://127.0.0.1", "https://169.254.169.254", "https://localhost"):
+    for url in ("https://127.0.0.1", "https://169.254.169.254", "https://localhost", "http://10.0.0.5",
+                "http://api-echo:8443"):
         with pytest.raises(es.InvalidSecret):
             es.validate_base_url(url, allow_private=True)
 

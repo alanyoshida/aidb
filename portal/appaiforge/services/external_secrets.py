@@ -27,6 +27,7 @@ from sqlalchemy import delete, select
 from ..auth import current_identity
 from ..config import get_settings
 from ..db import session_scope
+from ..internal_destinations import DEFAULT_PORTS, is_metadata_or_local, is_metadata_or_local_name, match
 from ..models import (
     ExecutionMode,
     ExternalApiCall,
@@ -61,7 +62,6 @@ _FORBIDDEN_HEADERS = {
     "host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te",
     "trailer", "proxy-authorization", "proxy-connection", "accept-encoding",
 }
-_BLOCKED_HOSTNAMES = {"localhost", "metadata", "metadata.google.internal", "instance-data"}
 
 
 class InvalidSecret(ValueError):
@@ -107,18 +107,17 @@ def _host_is_blocked(host: str, allow_private: bool) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         name = host.lower().rstrip(".")
-        if name in _BLOCKED_HOSTNAMES or name.endswith(".localhost") or name.endswith(".internal"):
+        if is_metadata_or_local_name(name) or name.endswith(".internal"):
             return True
         # nome sem domínio é serviço da rede interna (postgres, portal...): só com allow_private
         return "." not in name and not allow_private
-    if allow_private:
-        return ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local
-    return not ip.is_global
+    return is_metadata_or_local(ip) or (not allow_private and not ip.is_global)
 
 
 def validate_base_url(url: str, *, allow_private: bool | None = None) -> str:
     """Destino aceito: `https://host[:porta][/prefixo]`, sem credencial, query ou fragmento, e sem
-    apontar para a máquina local, rede privada ou metadados de nuvem. Devolve sem barra final."""
+    apontar para a máquina local, rede privada ou metadados de nuvem. Um destino interno declarado
+    na instalação pode ser `http` ou de rede privada. Devolve sem barra final."""
     if allow_private is None:
         allow_private = get_settings().api_gateway_allow_private_destinations
     raw = (url or "").strip()
@@ -127,7 +126,8 @@ def validate_base_url(url: str, *, allow_private: bool | None = None) -> str:
         port = parts.port
     except ValueError:
         raise InvalidSecret("destino inválido") from None
-    if parts.scheme != "https":
+    internal = match(raw) is not None
+    if parts.scheme != "https" and not internal:
         raise InvalidSecret("o destino precisa ser HTTPS (https://...)")
     if parts.username or parts.password or "@" in parts.netloc:
         raise InvalidSecret("o destino não pode ter usuário ou senha no endereço")
@@ -140,13 +140,14 @@ def validate_base_url(url: str, *, allow_private: bool | None = None) -> str:
         raise InvalidSecret("porta do destino inválida")
     if any(seg in ("..", ".") for seg in parts.path.split("/")) or "\\" in parts.path:
         raise InvalidSecret("caminho do destino inválido")
-    if _host_is_blocked(host, allow_private):
+    # a lista de destinos internos já recusa loopback e metadados
+    if not internal and _host_is_blocked(host, allow_private):
         raise InvalidSecret("destinos locais e de rede privada não são aceitos")
     netloc = f"[{host}]" if ":" in host else host
-    if port is not None and port != 443:
+    if port is not None and port != DEFAULT_PORTS[parts.scheme]:
         netloc += f":{port}"
     path = parts.path.rstrip("/")
-    return f"https://{netloc}{path}"
+    return f"{parts.scheme}://{netloc}{path}"
 
 
 def validate_header_name(name: str) -> str:

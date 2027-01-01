@@ -5,6 +5,7 @@ credencial (change `gateway-credencial-sob-demanda`). Quem chama são as rotas s
 import hashlib
 import json
 
+from ..internal_destinations import match
 from ..models import System, SystemStatus
 from ..security import decrypt_secret
 from .external_secrets import _active_apis, _ActiveApi
@@ -42,6 +43,8 @@ def config_for(system_id: str) -> dict | None:
                 "alias": a.alias_key.lower(), "secret_name": a.secret_name, "base_url": a.base_url,
                 "header_name": a.header_name, "header_prefix": a.header_prefix, "max_rpm": a.max_rpm,
                 "credential_revision": credential_revision(a),
+                # calculado a cada consulta: tirar o destino da lista o bloqueia no gateway
+                "internal": match(a.base_url) is not None,
             }
             for a in _active_apis(system_id)
         ],

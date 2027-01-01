@@ -82,7 +82,7 @@ def test_config_traz_rotas_sem_valor(client, ctx):
     assert route == {
         "alias": "open_ai", "secret_name": "OpenAI", "base_url": "https://api.openai.com/v1",
         "header_name": "Authorization", "header_prefix": "Bearer ", "max_rpm": 60,
-        "credential_revision": revision,
+        "credential_revision": revision, "internal": False,
     }
     assert VALOR not in json.dumps(body)
 
@@ -117,6 +117,25 @@ def test_revisao_muda_com_valor_limite_destino_e_internet(ctx):
     seen.append(revisao())
     assert len(set(seen)) == 5
     assert delivery.config_for(sid)["internet_enabled"] is False
+
+
+def test_rota_marcada_enquanto_declarada(ctx, monkeypatch):
+    sid = ctx["x"].id
+
+    def declarar(itens):
+        monkeypatch.setenv("APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS", json.dumps(itens))
+        get_settings.cache_clear()
+
+    declarar([{"host": "litellm.ia", "port": 4000, "scheme": "http"}])
+    es.update_secret(ctx["secret_id"], name="OpenAI", base_url="http://litellm.ia:4000/v1",
+                     header_name="Authorization", header_prefix="Bearer ", value=None, actor=ctx["admin"])
+    declarada = delivery.config_for(sid)
+    assert declarada["routes"][0]["internal"] is True
+
+    declarar([])
+    retirada = delivery.config_for(sid)
+    assert retirada["routes"] == [{**declarada["routes"][0], "internal": False}]  # continua no catálogo
+    assert retirada["revision"] != declarada["revision"]
 
 
 def test_revisao_muda_quando_o_alias_passa_a_outro_segredo(ctx):
