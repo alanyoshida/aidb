@@ -34,6 +34,7 @@ from ..models import (
     ExternalSecretGrant,
     ExternalSecretNotice,
     System,
+    SystemStatus,
     User,
     utcnow,
 )
@@ -696,8 +697,8 @@ def _lock_for(system_id: str) -> threading.Lock:
 def refresh_gateways(system_ids: list[str]) -> None:
     """Confere o sidecar do gateway depois de revogar, excluir, editar o segredo, mudar o limite ou o
     acesso à internet. O vigente busca a mudança no portal em até 5 segundos e não é tocado; só é
-    trocado o de chave não vigente, que pode ser do modelo antigo, com os valores no ambiente. Fora do
-    request e serializado por sistema."""
+    trocado o não vigente, que pode ser do modelo antigo, com os valores no ambiente. Sistema arquivado
+    não tem containers e é ignorado. Fora do request e serializado por sistema."""
     ids = list(dict.fromkeys(system_ids))
     if not ids:
         return
@@ -710,7 +711,7 @@ def refresh_gateways(system_ids: list[str]) -> None:
             try:
                 with _lock_for(sid):
                     system = get_system(sid)
-                    if system is not None:
+                    if system is not None and system.status != SystemStatus.archived:
                         refresh_api_gateway(system)
             except Exception:
                 log.exception("não foi possível reaplicar o gateway do sistema %s", sid)

@@ -10,6 +10,7 @@ por conexão (task 5.4).
 """
 
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -691,6 +692,17 @@ def api_gateway_sidecar_env(system: System, key: str) -> dict[str, str]:
     """Ambiente do sidecar do gateway de saída (change gateway-credencial-sob-demanda): `key` é a
     chave com que ele busca no portal as rotas, o estado da internet e as credenciais. Nada disso
     vai no ambiente, e por isso mudar qualquer um deles não recria o sidecar."""
+    return {**api_gateway_sidecar_config(system.id), "APPAIFORGE_API_GATEWAY_KEY": key}
+
+
+def api_gateway_config_fingerprint(config: dict[str, str]) -> str:
+    """Resumo de `api_gateway_sidecar_config`, para o rótulo do sidecar."""
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def api_gateway_sidecar_config(system_id: str) -> dict[str, str]:
+    """A parte do ambiente do sidecar que vem da configuração do portal, sem a chave. Se ela mudar,
+    a reconciliação troca o sidecar."""
     from .services.external_secrets import API_GATEWAY_PORT
 
     settings = get_settings()
@@ -703,19 +715,18 @@ def api_gateway_sidecar_env(system: System, key: str) -> dict[str, str]:
             log.warning("CA adicional do gateway não encontrada em %s; seguindo só com as CAs públicas",
                         settings.api_gateway_extra_ca_file)
     return {
-        "SYSTEM_ID": system.id,
+        "SYSTEM_ID": system_id,
         "LISTEN_PORT": str(API_GATEWAY_PORT),
         "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true" if settings.api_gateway_allow_private_destinations else "false",
         "GATEWAY_EXTRA_CA_PEM": extra_ca,
         "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
-        "APPAIFORGE_API_GATEWAY_KEY": key,
     }
 
 
 @_holding_system_lock
 def refresh_api_gateway(system: System) -> None:
     """Deixa o sidecar do gateway como o sistema precisa, sem tocar o container dele: cria o ausente,
-    troca o que tem chave não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
+    troca o não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
 
     Com a trava do sistema: duas trocas ao mesmo tempo girariam a chave uma da outra."""
     if not system.container_id:
@@ -814,7 +825,9 @@ def reconcile() -> None:
     - unidade ausente — ou, no Kubernetes, Pod sem o container `git` ou com imagem/Secrets de pull
       divergentes da configuração — é recriada (`provision_system`) e a rota republicada; um
       sistema recriado com sucesso volta a ativo sem mensagem; falha ao recriar deixa em erro;
-    - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada;
+    - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada. O
+      gateway de saída não vigente (chave, configuração do portal ou rede do container do sistema
+      diferentes das atuais) é trocado, e o que sobrou num sistema sem API externa ativa é removido;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o

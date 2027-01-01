@@ -183,16 +183,15 @@ class DockerProvisioningDriver:
         system_container_id = system.container_id
         if has_active_apis(system.id):
             client = _docker()
+            # o id gravado pode ser de um container já trocado: o sidecar criado nele nunca iniciaria
+            system_container_id = _own_container(client, _p.system_container_name(system.slug), system.id).id
             try:
                 sidecar = _own_container(client, _p.apigateway_sidecar_name(system.slug), system.id)
             except docker.errors.NotFound:
                 pass
             else:
-                if _apigateway_is_current(sidecar, system.id):
+                if _apigateway_is_current(sidecar, system.id, system_container_id):
                     return
-            # o id gravado pode ser de um container já trocado: o sidecar criado nele nunca iniciaria,
-            # e com a chave vigente nada o recriaria
-            system_container_id = _own_container(client, _p.system_container_name(system.slug), system.id).id
         self._provision_apigateway_sidecar(system, system_container_id)
 
     def publish(self, system: System) -> None:
@@ -326,7 +325,8 @@ class DockerProvisioningDriver:
     def _provision_apigateway_sidecar(self, system: System, system_container_id: str) -> None:
         """Gateway de saída: container próprio, `network_mode: container:<id>` do sistema (mesmo padrão
         dos outros sidecars). O ambiente dele traz só a chave com que busca as credenciais no portal;
-        o rótulo, a impressão digital dela. Sem API externa ativa, só remove o que houver."""
+        os rótulos, a impressão digital dela e o resumo do restante do ambiente. Sem API
+        externa ativa, só remove o que houver."""
         from .. import api_gateway_key
         from .. import provisioning as _p
         from ..services.external_secrets import has_active_apis
@@ -342,6 +342,7 @@ class DockerProvisioningDriver:
         # um container com rótulo não vigente ou parado) é consertado pela reconciliação seguinte.
         key = api_gateway_key.rotate(system.id)
         env = _p.api_gateway_sidecar_env(system, key)
+        config = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
         _remove_container_if_exists(client, name)
         client.containers.run(
             detach=True,
@@ -357,6 +358,7 @@ class DockerProvisioningDriver:
                 INSTALLATION_LABEL: installation_id(),
                 "appaiforge.role": "apigateway-sidecar",
                 _APIGW_KEY_LABEL: api_gateway_key.fingerprint(key),
+                _APIGW_CONFIG_LABEL: _p.api_gateway_config_fingerprint(config),
             },
             restart_policy={"Name": "unless-stopped"},
         )
@@ -364,9 +366,9 @@ class DockerProvisioningDriver:
     def _reconcile_apigateway_sidecar(
         self, system_id: str, slug: str, system_container_id: str, system_restarted: bool = False
     ) -> None:
-        """Mesmo racional do `_reconcile_dbgate_sidecar`: só existe com API externa ativa. O sidecar
-        com chave não vigente (modelo antigo, sem rótulo, ou chave trocada) também é recriado. Sem API
-        ativa, o que sobrou (a remoção ao revogar falhou, por exemplo) é removido."""
+        """Mesmo racional do `_reconcile_dbgate_sidecar`: só existe com API externa ativa. O não
+        vigente (`_apigateway_is_current`) também é recriado. Sem API ativa, o que
+        sobrou (a remoção ao revogar falhou, por exemplo) é removido."""
         from .. import provisioning as _p
         from ..services.external_secrets import has_active_apis
 
@@ -384,10 +386,10 @@ class DockerProvisioningDriver:
             if not active:
                 _remove_leftover_apigateway(sidecar, slug)
                 return
-            if _apigateway_is_current(sidecar, system_id):
+            if _apigateway_is_current(sidecar, system_id, system_container_id):
                 _revive_sidecar(sidecar, system_id, slug, system_restarted)
                 return
-            reason = "com chave não vigente"
+            reason = "não vigente"
         log.warning("reconciliação: sidecar do gateway de saída %s para %s; recriando", reason, slug)
         from ..services.systems import get_system
 
@@ -451,16 +453,25 @@ class DockerProvisioningDriver:
 _STOPPED_STATES = ("created", "exited")
 
 
-# Impressão digital da chave do gateway de saída (change gateway-credencial-sob-demanda, D3).
+# Rótulos do gateway de saída (change gateway-credencial-sob-demanda, D3): a impressão digital da
+# chave e o resumo do restante do ambiente.
 _APIGW_KEY_LABEL = "appaiforge.apigw-key"
+_APIGW_CONFIG_LABEL = "appaiforge.apigw-config"
 
 
-def _apigateway_is_current(sidecar, system_id: str) -> bool:
-    """O portal ainda aceita a chave com que este sidecar foi criado. Sem rótulo, ele é do modelo
-    antigo, que recebia o valor dos segredos no ambiente."""
+def _apigateway_is_current(sidecar, system_id: str, system_container_id: str) -> bool:
+    """O sidecar está na rede do container atual do sistema, foi criado com a configuração atual do
+    portal e com uma chave que ele ainda aceita. Sem os rótulos, é do modelo antigo, que recebia o
+    valor dos segredos no ambiente. A imagem não entra: trocá-la não recria os sidecars."""
     from .. import api_gateway_key
+    from .. import provisioning as _p
 
-    return sidecar.labels.get(_APIGW_KEY_LABEL) in api_gateway_key.accepted_fingerprints(system_id)
+    config = _p.api_gateway_sidecar_config(system_id)
+    return (
+        sidecar.attrs["HostConfig"]["NetworkMode"] == f"container:{system_container_id}"
+        and sidecar.labels.get(_APIGW_CONFIG_LABEL) == _p.api_gateway_config_fingerprint(config)
+        and sidecar.labels.get(_APIGW_KEY_LABEL) in api_gateway_key.accepted_fingerprints(system_id)
+    )
 
 
 def _remove_leftover_apigateway(sidecar, slug: str) -> None:

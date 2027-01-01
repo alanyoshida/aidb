@@ -2,6 +2,7 @@
 provisionamento entrega e o registro de chamadas (change gateway-de-segredos-externos, tasks 1.1,
 2.1, 2.2, 3.1-3.4, 5.1, 5.2 e 5.4)."""
 
+import hashlib
 import json
 import threading
 from datetime import timedelta
@@ -19,6 +20,7 @@ from appaiforge.models import (
     ExternalSecretGrant,
     ManagementAudit,
     System,
+    SystemStatus,
     UserType,
 )
 from appaiforge.services import external_secrets as es
@@ -58,6 +60,12 @@ def _set_mode(system, mode) -> None:
 def _secret(ctx, name="OpenAI", url="https://api.openai.com", **kw) -> str:
     return es.create_secret(name, url, "Authorization", VALOR, header_prefix="Bearer ",
                             description="LLM", actor=ctx["admin"], **kw)["id"]
+
+
+def _resumo(env: dict) -> str:
+    """O que o rótulo `appaiforge.apigw-config` deve trazer: o ambiente sem a chave."""
+    sem_chave = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
+    return hashlib.sha256(json.dumps(sem_chave, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _grant(ctx, secret_id, system, rpm=60, alias=None) -> str:
@@ -526,6 +534,7 @@ def test_ambiente_e_rotulo_do_sidecar_sem_o_valor(ctx, tmp_path, monkeypatch):
     pedido = api_gateway_key.seal(chave, {"op": "config"})
     assert api_gateway_key.open_request(ctx["x"].id, pedido) == ({"op": "config"}, chave)
     assert gw["labels"]["appaiforge.apigw-key"] == api_gateway_key.fingerprint(chave)
+    assert gw["labels"]["appaiforge.apigw-config"] == _resumo(env)
     assert chave not in json.dumps(gw["labels"]) and chave not in json.dumps(system_call, default=str)
 
     # a porta do gateway nunca entra nas portas liberadas ao agente (D3: "só a app")
@@ -572,7 +581,8 @@ SISTEMA, SIDECAR = "appaiforge-sys-seg-x", "appaiforge-sys-seg-x-apigw"
 class _Container:
     def __init__(self, host, name, labels, environment=None, status="running", network_mode=None, **_):
         self.host, self.name, self.labels, self.status = host, name, labels, status
-        self.environment, self.network_mode = environment or {}, network_mode
+        self.environment = environment or {}
+        self.attrs = {"HostConfig": {"NetworkMode": network_mode}}
         self.id = f"id-{len(host.events)}-{name}"
 
     def remove(self, force=False):
@@ -649,6 +659,10 @@ def _vigente(ctx, sidecar) -> bool:
     chave = sidecar.environment["APPAIFORGE_API_GATEWAY_KEY"]
     aberto = api_gateway_key.open_request(ctx["x"].id, api_gateway_key.seal(chave, {}))
     return aberto is not None and sidecar.labels["appaiforge.apigw-key"] == api_gateway_key.fingerprint(chave)
+
+
+def _rede(sidecar) -> str:
+    return sidecar.attrs["HostConfig"]["NetworkMode"]
 
 
 def _versao(ctx) -> int:
@@ -744,6 +758,88 @@ def test_reconciliacao_conserta_criacao_que_falhou_depois_do_giro(ctx, host, cap
     assert chave not in caplog.text and chave not in str(erro.value)
 
 
+@pytest.mark.parametrize("via", ["reconciliacao", "refresh"])
+def test_sidecar_preso_a_rede_de_um_container_que_saiu_e_trocado(ctx, host, via):
+    _reconcile(ctx)
+    novo = host.put(SISTEMA, ctx["x"].id)  # o container do sistema foi trocado por fora
+    host.events.clear()
+    if via == "refresh":
+        REFRESH_GATEWAYS([ctx["x"].id])
+        _wait_refresh()
+    else:
+        _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert _rede(sidecar) == f"container:{novo.id}" and _vigente(ctx, sidecar)
+
+
+def test_mudar_o_segredo_ou_a_internet_nao_muda_o_resumo_nem_troca_o_sidecar(ctx, host):
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    revisao = gateway_delivery.config_for(ctx["x"].id)["revision"]
+    host.events.clear()
+    with session_scope() as s:
+        sid = s.execute(select(ExternalSecret.id)).scalar_one()
+
+    def editar(**kw):
+        campos = {"name": "OpenAI", "base_url": "https://api.openai.com", "header_name": "Authorization",
+                  "header_prefix": "Bearer ", **kw}
+        es.update_secret(sid, **campos, actor=ctx["admin"])
+
+    def internet():
+        with session_scope() as s:
+            s.get(System, ctx["x"].id).internet_enabled = False
+
+    for mudar in (lambda: editar(value="valor-trocado-789"), lambda: es.set_limit(host.grant_id, 7, actor=ctx["admin"]),
+                  lambda: editar(base_url="https://api.outra.com"), internet):
+        mudar()
+        nova = gateway_delivery.config_for(ctx["x"].id)["revision"]
+        assert nova != revisao  # a mudança chega ao gateway pela configuração...
+        revisao = nova
+        _reconcile(ctx)
+        REFRESH_GATEWAYS([ctx["x"].id])
+        _wait_refresh()
+        assert host.events == [] and host.by_name[SIDECAR] is sidecar  # ...sem trocar o sidecar
+
+
+@pytest.mark.parametrize("variavel", ["PORTAL_INTERNAL_URL", "API_GATEWAY_EXTRA_CA_FILE",
+                                      "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS"])
+def test_mudar_a_configuracao_do_portal_troca_o_sidecar(ctx, host, monkeypatch, tmp_path, variavel):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado de teste")
+    valor = {"PORTAL_INTERNAL_URL": "http://portal-novo:8080", "API_GATEWAY_EXTRA_CA_FILE": str(ca),
+             "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true"}[variavel]
+    _reconcile(ctx)
+    antes = host.by_name[SIDECAR].labels["appaiforge.apigw-config"]
+    host.events.clear()
+    monkeypatch.setenv(f"APPAIFORGE_{variavel}", valor)
+    get_settings.cache_clear()
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, sidecar)
+    assert sidecar.labels["appaiforge.apigw-config"] == _resumo(sidecar.environment) != antes
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+def test_sidecar_sem_o_resumo_da_configuracao_e_trocado(ctx, host):
+    _reconcile(ctx)
+    del host.by_name[SIDECAR].labels["appaiforge.apigw-config"]
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+
+
+def test_refresh_ignora_sistema_arquivado(ctx, host, caplog):
+    del host.by_name[SISTEMA]
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).status = SystemStatus.archived
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [] and "não foi possível reaplicar" not in caplog.text
+
+
 def _sem_api_ativa() -> None:
     with session_scope() as s:
         s.execute(select(ExternalSecretGrant)).scalar_one().active = False
@@ -790,7 +886,7 @@ def test_refresh_usa_o_container_do_sistema_que_existe_e_nao_o_id_gravado(ctx, h
         s.get(System, ctx["x"].id).container_id = "id-de-um-container-ja-removido"
     REFRESH_GATEWAYS([ctx["x"].id])
     _wait_refresh()
-    assert host.by_name[SIDECAR].network_mode == f"container:{host.by_name[SISTEMA].id}"
+    assert _rede(host.by_name[SIDECAR]) == f"container:{host.by_name[SISTEMA].id}"
 
 
 def test_falha_ao_girar_a_chave_mantem_o_sidecar_em_execucao(ctx, host, monkeypatch):
@@ -924,16 +1020,18 @@ def _reconcile_apigw(ctx, monkeypatch, *, active: bool, present: bool):
     import docker
 
     from appaiforge.drivers import docker_driver
-    from appaiforge.provisioning import apigateway_sidecar_name
+    from appaiforge.provisioning import api_gateway_sidecar_env, apigateway_sidecar_name
 
     created, revived = [], []
     labels = {"appaiforge.managed": "true", "appaiforge.system_id": ctx["x"].id,
-              "appaiforge.apigw-key": api_gateway_key.fingerprint(api_gateway_key.rotate(ctx["x"].id))}
+              "appaiforge.apigw-key": api_gateway_key.fingerprint(api_gateway_key.rotate(ctx["x"].id)),
+              "appaiforge.apigw-config": _resumo(api_gateway_sidecar_env(ctx["x"], "chave"))}
+    attrs = {"HostConfig": {"NetworkMode": "container:cid-1"}}
 
     class FakeContainers:
         def get(self, name):
             if present and name == apigateway_sidecar_name("seg-x"):
-                return type("C", (), {"name": name, "labels": labels, "status": "running"})()
+                return type("C", (), {"name": name, "labels": labels, "attrs": attrs, "status": "running"})()
             raise docker.errors.NotFound(name)
 
     class FakeClient:
