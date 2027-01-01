@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
+from tests.conftest import ca_pem
 
 from appaiforge import api_gateway_key, auth
 from appaiforge.config import get_settings
@@ -210,9 +211,20 @@ def test_destino_recusado(url):
 def test_allow_private_aceita_rede_privada_e_nome_sem_dominio_mas_nunca_loopback():
     assert es.validate_base_url("https://api-echo:8443", allow_private=True) == "https://api-echo:8443"
     assert es.validate_base_url("https://10.0.0.5", allow_private=True) == "https://10.0.0.5"
-    for url in ("https://127.0.0.1", "https://169.254.169.254", "https://localhost"):
+    for url in ("https://127.0.0.1", "https://169.254.169.254", "https://localhost", "http://10.0.0.5",
+                "http://api-echo:8443"):
         with pytest.raises(es.InvalidSecret):
             es.validate_base_url(url, allow_private=True)
+
+
+def test_segredo_ja_cadastrado_com_host_recusado_segue_no_catalogo(ctx):
+    sid = _secret(ctx)
+    _grant(ctx, sid, ctx["x"])
+    with session_scope() as s:
+        s.get(ExternalSecret, sid).base_url = "https://127.1/v1"
+    assert [x["base_url"] for x in es.list_secrets()] == ["https://127.1/v1"]
+    assert [x["base_url"] for x in es.list_system_secrets(ctx["x"].id)] == ["https://127.1/v1"]
+    es.delete_secret(sid, actor=ctx["admin"])
 
 
 @pytest.mark.parametrize("name", ["Authorization", "X-Api-Key", "api-key"])
@@ -374,12 +386,12 @@ def test_driver_sem_suporte_recusa(ctx, monkeypatch):
         es.activate(ctx["x"], gid, actor=ctx["owner"])
 
 
-def test_driver_kubernetes_declara_sem_suporte():
+def test_os_dois_drivers_oferecem_o_gateway():
     from appaiforge.drivers.docker_driver import DockerProvisioningDriver
     from appaiforge.drivers.kubernetes_driver import KubernetesProvisioningDriver
 
     assert DockerProvisioningDriver.supports_api_gateway is True
-    assert KubernetesProvisioningDriver.supports_api_gateway is False
+    assert KubernetesProvisioningDriver.supports_api_gateway is True
 
 
 # --- 3.3 revogação, limite e avisos --------------------------------------------------------------
@@ -561,8 +573,9 @@ def test_toggle_de_internet_reaplica_o_gateway(ctx, monkeypatch):
 def test_ca_adicional_vai_para_o_gateway(ctx, tmp_path, monkeypatch):
     from appaiforge.provisioning import api_gateway_sidecar_env
 
+    pem = ca_pem("corporativa")
     ca = tmp_path / "ca.pem"
-    ca.write_text("-----BEGIN CERTIFICATE-----\nteste\n-----END CERTIFICATE-----\n")
+    ca.write_text(pem)
     gid = _grant(ctx, _secret(ctx), ctx["x"])
     es.activate(ctx["x"], gid, actor=ctx["owner"])
     monkeypatch.setenv("APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE", str(ca))
@@ -571,7 +584,7 @@ def test_ca_adicional_vai_para_o_gateway(ctx, tmp_path, monkeypatch):
         env = api_gateway_sidecar_env(ctx["x"], "chave")
     finally:
         get_settings.cache_clear()
-    assert "BEGIN CERTIFICATE" in env["GATEWAY_EXTRA_CA_PEM"]
+    assert env["GATEWAY_EXTRA_CA_PEM"] == pem  # arquivo já limpo: conteúdo idêntico, resumo idêntico
 
 
 # --- troca do sidecar pela chave (Docker falso com estado) -------------------------------------
@@ -832,7 +845,7 @@ def test_mudar_o_segredo_ou_a_internet_nao_muda_o_resumo_nem_troca_o_sidecar(ctx
                                       "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS"])
 def test_mudar_a_configuracao_do_portal_troca_o_sidecar(ctx, host, monkeypatch, tmp_path, variavel):
     ca = tmp_path / "ca.pem"
-    ca.write_text("certificado de teste")
+    ca.write_text(ca_pem("corporativa"))
     valor = {"PORTAL_INTERNAL_URL": "http://portal-novo:8080", "API_GATEWAY_EXTRA_CA_FILE": str(ca),
              "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true"}[variavel]
     _reconcile(ctx)
@@ -888,16 +901,120 @@ def _configurar(monkeypatch, **variaveis) -> None:
 
 
 def _estragar(ca, como: str) -> None:
+    pem = ca_pem("outra")
     if como == "ausente":
         ca.unlink()
     else:
-        ca.write_bytes(b"certificado \xe7")  # latin-1, não UTF-8
+        ca.write_bytes({
+            "latin-1": b"certificado \xe7",
+            "sem certificado": b"ainda vou colar aqui\n",
+            "base64 ruim": b"-----BEGIN CERTIFICATE-----\nteste\n-----END CERTIFICATE-----\n",
+            "acento dentro": pem.replace("\n", "\né", 1).encode(),
+            "um bom e um ruim": (pem + "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").encode(),
+            "cortado": (pem + pem[:200]).encode(),
+            "grande": (pem * (120_000 // len(pem) + 1)).encode(),
+        }[como])
 
 
-@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+CA_RUIM = ["ausente", "latin-1", "sem certificado", "base64 ruim", "acento dentro", "um bom e um ruim", "cortado",
+           "grande"]
+
+
+def _gateway_com_ca(monkeypatch, host, ctx, pem: str) -> None:
+    """Um gateway em execução criado por um portal que não validava a CA."""
+    from appaiforge import provisioning
+
+    with monkeypatch.context() as m:
+        m.setattr(provisioning, "_gateway_extra_ca", lambda current: pem)
+        _reconcile(ctx)
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == pem
+    host.events.clear()
+
+
+def test_ca_leva_so_os_certificados_e_nao_troca_o_sidecar_em_laco(ctx, host, monkeypatch, tmp_path, caplog):
+    um, dois = ca_pem("corporativa"), ca_pem("outra")
+    ca = tmp_path / "ca.pem"
+    ca.write_text(f"# Autoridade da organização\n{um}\n# emissão\n{dois}-----BEGIN PRIVATE KEY-----\nsegredo\n")
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _reconcile(ctx)
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == um + dois
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == [] and str(ca) not in caplog.text
+
+
+def test_ca_em_formas_que_o_gateway_ja_aceitava(ctx, monkeypatch, tmp_path, caplog):
+    from appaiforge.provisioning import api_gateway_sidecar_config
+
+    um = ca_pem("corporativa")
+    x509 = ca_pem("outra").replace(" CERTIFICATE", " X509 CERTIFICATE")
+    citado = "# cole o bloco -----BEGIN CERTIFICATE----- abaixo\n"
+    ca = tmp_path / "ca.pem"
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    for conteudo, esperado in [(x509, x509), (um + x509, um + x509), (citado + um, um),
+                               ("-----END CERTIFICATE-----\n" + um, um), (um.replace("\n", "\r\n"), um)]:
+        ca.write_bytes(conteudo.encode())
+        assert api_gateway_sidecar_config(ctx["x"].id)["GATEWAY_EXTRA_CA_PEM"] == esperado
+    assert caplog.text == ""
+
+
+def test_ca_com_comentarios_de_um_gateway_anterior_e_trocada_uma_vez(ctx, host, monkeypatch, tmp_path):
+    texto = "# CA\n" + ca_pem("corporativa")
+    ca = tmp_path / "ca.pem"
+    ca.write_text(texto)
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _gateway_com_ca(monkeypatch, host, ctx, texto)
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+@pytest.mark.parametrize("como", CA_RUIM)
+def test_ca_ruim_mantem_a_do_gateway_em_execucao_como_ela_esta(ctx, host, monkeypatch, tmp_path, como):
+    """A CA em uso vale como foi entregue, com comentário e tudo: limpá-la pareceria uma mudança."""
+    ca = tmp_path / "ca.pem"
+    ca.write_text("")
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _gateway_com_ca(monkeypatch, host, ctx, "# CA\n" + ca_pem("corporativa"))
+    _estragar(ca, como)
+    _reconcile(ctx)
+    assert host.events == []
+
+
+@pytest.mark.parametrize("atual", ["texto qualquer", "# organização\n"])
+def test_gateway_em_laco_com_ca_ruim_e_trocado_por_um_sem_ela(ctx, host, monkeypatch, tmp_path, atual):
+    ca = tmp_path / "ca.pem"
+    ca.write_text(atual)
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _gateway_com_ca(monkeypatch, host, ctx, atual)
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == ""
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+def test_ca_grande_demais_tem_aviso_proprio_e_o_limite_conta_so_os_certificados(ctx, monkeypatch, tmp_path, caplog):
+    from appaiforge.provisioning import api_gateway_sidecar_config
+
+    pem = ca_pem("corporativa")
+    cabe = pem * (120_000 // len(pem))
+    ca = tmp_path / "ca.pem"
+    ca.write_text("# comentário\n" * 20_000 + cabe)
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    assert api_gateway_sidecar_config(ctx["x"].id)["GATEWAY_EXTRA_CA_PEM"] == cabe and caplog.text == ""
+    ca.write_text(cabe + pem)
+    assert api_gateway_sidecar_config(ctx["x"].id)["GATEWAY_EXTRA_CA_PEM"] == ""
+    assert "120000 bytes" in caplog.text
+
+
+@pytest.mark.parametrize("como", CA_RUIM)
 def test_ca_ilegivel_nao_troca_o_sidecar_nem_aborta_a_passada(ctx, host, monkeypatch, tmp_path, caplog, como):
     ca = tmp_path / "ca.pem"
-    ca.write_text("certificado\nde teste\n")
+    ca.write_text(ca_pem("corporativa"))
     _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
     _reconcile(ctx)
     sidecar = host.by_name[SIDECAR]
@@ -908,7 +1025,7 @@ def test_ca_ilegivel_nao_troca_o_sidecar_nem_aborta_a_passada(ctx, host, monkeyp
     assert host.events == [] and host.by_name[SIDECAR] is sidecar
     assert caplog.text.count(str(ca)) == 1  # um aviso, não um por passada
 
-    ca.write_text("certificado\nde teste\n")  # voltou igual: nada a trocar
+    ca.write_text(ca_pem("corporativa"))  # voltou igual: nada a trocar
     _passada(ctx, monkeypatch)
     assert host.events == []
     _estragar(ca, como)  # outro episódio: avisa de novo, e o resto da configuração segue conferido
@@ -919,10 +1036,10 @@ def test_ca_ilegivel_nao_troca_o_sidecar_nem_aborta_a_passada(ctx, host, monkeyp
     assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
 
 
-@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+@pytest.mark.parametrize("como", CA_RUIM)
 def test_sidecar_criado_sem_a_ca_ilegivel_e_trocado_quando_ela_volta(ctx, host, monkeypatch, tmp_path, caplog, como):
     ca = tmp_path / "ca.pem"
-    ca.write_text("certificado de teste")
+    ca.write_text(ca_pem("corporativa"))
     _estragar(ca, como)
     _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
     _reconcile(ctx)
@@ -930,10 +1047,10 @@ def test_sidecar_criado_sem_a_ca_ilegivel_e_trocado_quando_ela_volta(ctx, host, 
     host.events.clear()
     _reconcile(ctx)
     assert host.events == []
-    ca.write_text("certificado de teste")
+    ca.write_text(ca_pem("corporativa"))
     _reconcile(ctx)
     assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
-    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == "certificado de teste"
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == ca_pem("corporativa")
 
 
 def test_imagem_nova_e_baixada_antes_de_trocar_o_sidecar(ctx, host, monkeypatch):

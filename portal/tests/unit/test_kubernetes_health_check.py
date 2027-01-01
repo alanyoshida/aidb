@@ -91,9 +91,10 @@ def test_divergencia_de_spec_recria_o_pod(monkeypatch):
     from types import SimpleNamespace
 
     from appaiforge.drivers import kubernetes_driver
-    from appaiforge.services import systems
+    from appaiforge.services import external_secrets, systems
 
     monkeypatch.setattr(systems, "get_system", lambda sid: SimpleNamespace(agent_profile="opencode"))
+    monkeypatch.setattr(external_secrets, "has_active_apis", lambda sid: False)
     settings = SimpleNamespace(base_image="r/base:2", claude_code_image="r/cc:2", k8s_image_pull_secrets="reg")
     monkeypatch.setattr("appaiforge.config.get_settings", lambda: settings)
     current = {"agent": "r/base:2", "git": "r/base:2", "httpsproxy": "r/base:2"}

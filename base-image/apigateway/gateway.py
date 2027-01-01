@@ -6,7 +6,8 @@ Escuta só em loopback; a app chama `http://127.0.0.1:<porta>/<alias>/<caminho>`
 1. confere a configuração no estado buscado no portal (`state.py`) e acha a rota do alias;
 2. monta a URL presa ao destino cadastrado (host, porta e prefixo; sem `..`, sem trocar de host);
 3. obtém a credencial, descarta cabeçalhos hop-by-hop e o de autenticação vindo da app, acrescenta
-   o do segredo e chama o destino por HTTPS com o certificado verificado, sem seguir redirecionamentos;
+   o do segredo e chama o destino por HTTPS com o certificado verificado, sem seguir redirecionamentos.
+   `http` e rede privada só nas rotas que o portal marca como internas (change gateway-no-kubernetes);
 4. devolve a resposta em fluxo, sem acumular o corpo, e cancela a chamada se a app desconectar;
 5. registra a chamada (método, caminho sem query, status, tamanhos, duração), nunca corpo,
    cabeçalhos nem o valor.
@@ -38,6 +39,7 @@ HOP_BY_HOP = {
 }
 MAX_HEAD_BYTES = 64 * 1024
 MAX_BODY_BYTES = 20 * 1024 * 1024
+DEFAULT_PORTS = {"http": 80, "https": 443}
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 300.0
 _REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large",
@@ -64,27 +66,40 @@ class Route:
     header_name: str
     header_prefix: str
     max_rpm: int
+    internal: bool = False  # destino interno declarado por quem instala; quem decide é o portal
+    scheme: str = field(init=False)
     host: str = field(init=False)
     port: int = field(init=False)
     prefix: str = field(init=False)
 
     def __post_init__(self) -> None:
         parts = urlsplit(self.base_url)
-        if parts.scheme != "https" or not parts.hostname:
+        # o host vai no cabeçalho `Host`, que só leva ASCII
+        if (parts.scheme not in DEFAULT_PORTS or not parts.hostname or not parts.hostname.isascii()
+                or parts.port == 0):
             raise ValueError(f"destino inválido para o alias {self.alias}")
+        object.__setattr__(self, "scheme", parts.scheme)
         object.__setattr__(self, "host", parts.hostname)
-        object.__setattr__(self, "port", parts.port or 443)
+        object.__setattr__(self, "port", parts.port or DEFAULT_PORTS[parts.scheme])
         object.__setattr__(self, "prefix", parts.path.rstrip("/"))
+        try:
+            httpx.URL(f"{self.origin}{self.prefix}")
+        except httpx.InvalidURL:
+            raise ValueError(f"destino inválido para o alias {self.alias}") from None
 
     @classmethod
     def from_config(cls, config: RouteConfig) -> "Route":
         return cls(config.alias, config.secret_name, config.base_url, config.header_name, config.header_prefix,
-                   config.max_rpm)
+                   config.max_rpm, config.internal)
 
     @property
     def netloc(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
-        return host if self.port == 443 else f"{host}:{self.port}"
+        return host if self.port == DEFAULT_PORTS[self.scheme] else f"{host}:{self.port}"
+
+    @property
+    def origin(self) -> str:
+        return f"{self.scheme}://{self.netloc}"
 
 
 def secret_markers(value: str, prefix: str) -> list[bytes]:
@@ -103,9 +118,10 @@ def build_target(route: Route, rest: str, query: str) -> str:
         if decoded in (".", "..") or "/" in decoded or "\\" in decoded:
             raise GatewayError(400, "caminho inválido", "bad_request")
     path = (route.prefix + rest) or "/"
-    url = f"https://{route.netloc}{path}" + (f"?{query}" if query else "")
+    url = f"{route.origin}{path}" + (f"?{query}" if query else "")
     parts = urlsplit(url)
-    if parts.hostname != route.host or (parts.port or 443) != route.port or not parts.path.startswith(route.prefix):
+    if (parts.scheme != route.scheme or parts.hostname != route.host
+            or (parts.port or DEFAULT_PORTS[route.scheme]) != route.port or not parts.path.startswith(route.prefix)):
         raise GatewayError(400, "caminho inválido", "bad_request")
     return url
 
@@ -143,10 +159,31 @@ class TokenBucket:
         return (1 - self.tokens) / self.rate
 
 
+# Metadados de nuvem em faixas privadas comuns: AWS por IPv6 e Alibaba Cloud. As três listas abaixo e
+# `_ip_readings` têm cópia no portal (`internal_destinations`).
+_METADATA_IPS = {ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")}
+# Faixas IPv6 que trazem um IPv4 dentro, com os bits à direita dele: mapeado, NAT64, 6to4 e o antigo `::a.b.c.d`
+_IPV4_CARRIERS = tuple((ipaddress.ip_network(network), shift) for network, shift in (
+    ("::ffff:0:0/96", 0), ("64:ff9b::/96", 0), ("2002::/16", 80), ("::/96", 0)))
+# NAT64 local (RFC 8215): a posição do IPv4 embutido varia com a rede, e não há como conferi-lo
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _ip_readings(ip: ipaddress._BaseAddress) -> list[ipaddress._BaseAddress]:
+    """O endereço sem a zona (`%eth0`) e, se houver, o IPv4 embutido nele: a conexão pode acabar em
+    qualquer um dos dois."""
+    if ip.version == 4:
+        return [ip]
+    ip = ipaddress.IPv6Address(int(ip))
+    return [ip, *(ipaddress.IPv4Address(int(ip) >> shift & 0xFFFFFFFF)
+                  for network, shift in _IPV4_CARRIERS if ip in network)]
+
+
 def _ip_blocked(ip: ipaddress._BaseAddress, allow_private: bool) -> bool:
-    if allow_private:
-        return ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local
-    return not ip.is_global
+    return any(
+        reading.is_loopback or reading.is_unspecified or reading.is_multicast or reading.is_link_local
+        or reading in _METADATA_IPS or reading in _LOCAL_NAT64 or not (allow_private or reading.is_global)
+        for reading in _ip_readings(ip))
 
 
 async def check_destination(host: str, port: int, allow_private: bool) -> str | None:
@@ -162,7 +199,7 @@ async def check_destination(host: str, port: int, allow_private: bool) -> str | 
         loop = asyncio.get_running_loop()
         try:
             infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        except OSError:
+        except (OSError, UnicodeError):  # UnicodeError: nome que não cabe no DNS, como `a..b`
             raise GatewayError(502, "o destino não pôde ser resolvido", "upstream_failure") from None
         ips = [ipaddress.ip_address(info[4][0]) for info in infos]
     if not ips or any(_ip_blocked(ip, allow_private) for ip in ips):
@@ -185,13 +222,13 @@ DestinationCheck = Callable[[str, int, bool], Awaitable["str | None"]]
 
 def pin_target(url: str, host: str, ip: str | None) -> tuple[str, dict]:
     """URL apontando para o IP já conferido e as extensões que mantêm o TLS preso ao nome: o
-    certificado continua sendo validado contra `host`, não contra o IP."""
+    certificado continua sendo validado contra `host`, não contra o IP. Em `http` não há TLS a prender."""
     if not ip or ip == host:
         return url, {}
     parts = urlsplit(url)
     literal = f"[{ip}]" if ":" in ip else ip
     netloc = literal if parts.port is None else f"{literal}:{parts.port}"
-    return parts._replace(netloc=netloc).geturl(), {"sni_hostname": host}
+    return parts._replace(netloc=netloc).geturl(), {"sni_hostname": host} if parts.scheme == "https" else {}
 
 
 class Gateway:
@@ -222,13 +259,13 @@ class Gateway:
                                       pool=connect_timeout)
         self._clients: dict[str, httpx.AsyncClient] = {}
 
-    def _client_for(self, host: str) -> httpx.AsyncClient:
-        """Um cliente por nome de destino. A conexão é aberta no IP conferido, e o cliente guarda
-        conexões por endereço: com um cliente só, dois nomes no mesmo IP dividiriam a conexão TLS
-        validada para o primeiro, e o segredo de um iria ao servidor do outro."""
-        client = self._clients.get(host)
+    def _client_for(self, route: Route) -> httpx.AsyncClient:
+        """Um cliente por destino (esquema, nome e porta). A conexão é aberta no IP conferido, e o
+        cliente guarda conexões por endereço: com um cliente só, dois nomes no mesmo IP dividiriam a
+        conexão TLS validada para o primeiro, e o segredo de um iria ao servidor do outro."""
+        client = self._clients.get(route.origin)
         if client is None:
-            client = self._clients[host] = httpx.AsyncClient(
+            client = self._clients[route.origin] = httpx.AsyncClient(
                 verify=self._ssl_context, follow_redirects=False, trust_env=False, timeout=self._timeout)
         return client
 
@@ -281,9 +318,8 @@ class Gateway:
         # é isso que garante que a credencial só vai ao destino que a configuração cita (D5).
         upstream_headers, body = self._prepare_request(route, value, headers, reader, entry)
         target, extensions = pin_target(url, route.host, pinned_ip)
-        if extensions:
-            upstream_headers = [*upstream_headers, ("host", route.netloc)]
-        client = self._client_for(route.host)
+        upstream_headers.append(("host", route.netloc))  # o nome cadastrado, mesmo conectando no IP
+        client = self._client_for(route)
         request = client.build_request(method, target, headers=upstream_headers, content=body,
                                        extensions=extensions)
         try:
@@ -328,7 +364,9 @@ class Gateway:
                 raise GatewayError(503, "o acesso à internet deste sistema está desligado", "internet_off")
             if attempt == 0:
                 self._take_token(route)
-            pinned_ip = await self.destination_check(route.host, route.port, self.allow_private)
+            if route.scheme != "https" and not route.internal:
+                raise GatewayError(502, "destino sem HTTPS não permitido", "blocked_destination")
+            pinned_ip = await self.destination_check(route.host, route.port, self.allow_private or route.internal)
             credential = await self.state.credential(alias)
             if self.state.routes.get(alias) == config and self.state.internet_enabled:
                 return route, url, pinned_ip, credential.value

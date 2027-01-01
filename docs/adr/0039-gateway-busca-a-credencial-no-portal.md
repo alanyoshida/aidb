@@ -1,6 +1,6 @@
 # 0039 — O gateway de saída busca a credencial no portal, com chave própria por sistema
 
-* Status: aceito
+* Status: aceito; estendido ao driver Kubernetes pelo [ADR 0040](0040-gateway-de-saida-no-kubernetes.md)
 * Data: 2026-12-31
 * Decidida em: change `gateway-credencial-sob-demanda`
 * Relacionada: altera em parte o [ADR 0037](0037-gateway-de-saida-para-segredos-externos.md) (como a

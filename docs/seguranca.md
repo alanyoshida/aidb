@@ -322,30 +322,36 @@ gerido só por admins (Administração → Segredos externos), cifradas como as 
 sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
 
 - **O valor nunca entra no container do sistema.** A app recebe `EXTERNAL_API_<ALIAS>` com um endereço
-  de loopback; o sidecar `<slug>-apigw` (mesmo netns do sistema, container próprio) acrescenta o
-  cabeçalho e repassa ao destino. Fora do portal, o valor só existe na memória desse sidecar, que o
-  busca quando a app chama ([ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)).
+  de loopback; o gateway (no Docker, o sidecar `<slug>-apigw`; no Kubernetes, o container
+  `apigateway` do Pod; nos dois, na mesma rede do sistema) acrescenta o cabeçalho e
+  repassa ao destino. Fora do portal, o valor só existe na memória desse gateway, que o busca
+  quando a app chama ([ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)).
 - **Uma chave por sistema.** O portal deriva da chave mestra uma chave para cada gateway e a entrega no
-  ambiente do container `<slug>-apigw`, ao criá-lo; ela não vai para o container do sistema. A chave
-  não trafega: pedido e resposta são selados com ela (Fernet), porque o caminho até o portal é HTTP e
-  o gateway divide a rede com a app. Com ela o portal só entrega o que é daquele sistema. Cada criação
+  ambiente do container dele, ao criá-lo (no Kubernetes, pelo Secret do sistema); ela não vai para o
+  container do agente e da app. A chave não trafega: pedido e resposta são selados com ela
+  (Fernet), porque o caminho até o portal é HTTP e o gateway divide a rede com a app. Com ela o portal só entrega o que é daquele sistema. Cada criação
   do gateway troca a chave e invalida a anterior. Um pedido selado vale 60 segundos; com relógios
   divergindo mais que isso, o portal recusa o gateway e as chamadas param.
 - **Só a app alcança o gateway.** A porta dele não está entre as liberadas ao agente pelo Landlock;
-  por isso a ativação exige `sandboxed` (ou sistema só implantação). No driver Kubernetes a ativação
-  é recusada até o gateway existir lá.
+  por isso a ativação exige `sandboxed` (ou sistema só implantação).
 - **Preso ao destino.** A URL é montada a partir do destino cadastrado; caminhos com `..` ou que
   tentam outro host são recusados, redirecionamentos voltam à app sem ser seguidos, o TLS é sempre
   verificado e o IP resolvido é conferido a cada chamada (loopback, rede privada e metadados de nuvem
-  são recusados, salvo `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`). Se o destino ecoar a credencial, o
-  cabeçalho some ou a resposta é interrompida.
+  são recusados). Se o destino ecoar a credencial, o cabeçalho some ou a resposta é interrompida.
+- **Destinos da rede interna, só os declarados.** Quem instala lista, por esquema, host e porta exatos, os
+  destinos que podem ser `http` ou ficar em rede privada ([como declarar](operacao.md#destinos-internos)). Um
+  admin da tela não consegue abrir a rede interna. `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` aceita qualquer
+  destino `https` em rede privada; prefira a lista. Loopback, link-local e metadados de nuvem são recusados
+  sempre, pelo IP resolvido, mesmo num destino declarado. Em `http`, a credencial atravessa a rede em claro:
+  quem lê o tráfego entre o gateway e o destino a vê.
 - **Registro sem conteúdo.** Cada chamada (método, caminho sem query, status, tamanhos, duração,
   desfecho) aparece na Auditoria do sistema; corpo, cabeçalhos e o valor nunca são registrados.
 - **Revogação em até 5 segundos.** Antes de atender uma chamada, se a última conferência tem mais de
   5 segundos, o gateway confere de novo no portal. Revogar, trocar o valor, mudar o limite ou desligar
-  o acesso à internet vale para as chamadas seguintes em até esse prazo, sem recriar nada; as que já
-  estavam em andamento terminam. Quando sai a última API ativa do sistema, o gateway é removido na
-  hora, e as chamadas em andamento caem. Na atualização de uma versão anterior ao ADR 0039, o gateway
+  o acesso à internet vale para as chamadas seguintes em até esse prazo; as que já estavam em andamento
+  terminam. Nada é recriado, salvo no Kubernetes ao mudar o acesso à internet, que recria o Pod. Quando sai a última API ativa do sistema, no Docker o
+  gateway é removido na hora, e as chamadas em andamento caem; no Kubernetes ele fica no Pod, recusando
+  tudo, até a próxima recriação. Na atualização de uma versão anterior ao ADR 0039, o gateway
   antigo não consulta o portal: uma mudança pedida o remove na hora, e todas as APIs do sistema param
   até o novo ser criado, o que espera a imagem base nova estar no host.
 - **Portal fora do ar, até 15 minutos.** Sem conseguir falar com o portal (rede, tempo limite de 3
@@ -360,10 +366,13 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
 respostas para qualquer lugar, porque a rede da app não é confinada. O gateway impede que o valor
 seja lido ou mandado a outro destino; o uso indevido é contido pelo limite por minuto, pelo registro
 e pela revogação. Quem controla o Docker do host lê a chave do gateway no ambiente do container e,
-alcançando o portal pela rede interna, obtém as credenciais daquele sistema. Um pedido de registro
+alcançando o portal pela rede interna, obtém as credenciais daquele sistema. No Kubernetes, o mesmo vale para quem
+lê Secrets ou executa comandos nos Pods do namespace dos sistemas. Um pedido de registro
 capturado pode ser repetido por 60 segundos, duplicando linhas da Auditoria.
 
-Nada disso vale para o driver Kubernetes, que ainda não tem o gateway.
+A app também pode falar direto com um destino interno, sem passar pelo gateway e sem a credencial: no
+Kubernetes, a política de rede vale para o Pod inteiro; no Docker, não há filtro de rede para ela. Declare só
+serviços que exigem autenticação em tudo o que não pode ficar aberto às apps.
 
 ## Destinos que o portal não alcança em nome do usuário
 
@@ -520,8 +529,9 @@ No driver Kubernetes, cada Pod de sistema tem uma `NetworkPolicy` própria, cria
 | saída | DNS do cluster (`kube-dns`) | UDP e TCP 53 |
 | saída | Pods do portal | TCP |
 | saída | qualquer endereço fora das faixas negadas | TCP, só nas portas que o sistema usa |
+| saída | Pods e faixas de cada destino interno de API externa ligada | TCP, só na porta declarada |
 
-As portas de saída são calculadas por sistema: as dos destinos do proxy HTTP(S) de saída (nenhuma com o acesso à internet desligado), a de cada banco ativo (443 no BigQuery) e a do broker de inferência quando ligado. As faixas negadas vêm de `networkPolicy.egressExceptCidrs`; o padrão nega `169.254.0.0/16`, onde fica o serviço de metadados das nuvens.
+As portas de saída são calculadas por sistema: as dos destinos do proxy HTTP(S) de saída (nenhuma com o acesso à internet desligado), a de cada banco ativo (443 no BigQuery), a do destino de cada API externa ligada (nenhuma com o acesso à internet desligado) e a do broker de inferência quando ligado. Um [destino interno](operacao.md#destinos-internos) declarado com Pods ou faixas não entra nessa regra: tem a dele, em que as faixas negadas não valem. As faixas negadas vêm de `networkPolicy.egressExceptCidrs`; o padrão nega `169.254.0.0/16`, onde fica o serviço de metadados das nuvens.
 
 O que isso fecha:
 
@@ -535,7 +545,7 @@ O portal precisa, na `Role` do namespace dos sistemas, de `create`, `update` e `
 
 ### Credenciais dos sistemas em Secret
 
-As credenciais que os containers do Pod recebem (banco, provedor de LLM, identidade, tokens internos) ficam num Secret por sistema, não no spec do Pod: quem só lê Pods não as vê. O portal precisa de `create`, `update` e `delete` em `secrets` no namespace dos sistemas, e não de leitura. Um Pod criado por uma versão anterior mantém os valores no spec até ser recriado.
+As credenciais que os containers do Pod recebem (banco, provedor de LLM, identidade, tokens internos, chave do gateway de saída) ficam num Secret por sistema, não no spec do Pod: quem só lê Pods não as vê. O portal precisa de `create`, `update` e `delete` em `secrets` no namespace dos sistemas, e não de leitura. Um Pod criado por uma versão anterior mantém os valores no spec até ser recriado.
 
 ### O que continua aberto
 
@@ -543,7 +553,7 @@ As credenciais que os containers do Pod recebem (banco, provedor de LLM, identid
 - **Cluster cujo CNI não aplica `NetworkPolicy`.** A API aceita os objetos e nada é filtrado, sem erro nem aviso; o portal não detecta isso. Aplicam: Calico, Cilium, Antrea, e os clusters gerenciados com a opção de política de rede ligada. Não aplicam: flannel sozinho e o `kindnet` de um `kind` anterior à versão 0.24.0 (a partir dela o `kind` traz a política de rede embutida, sem configuração). Confirme no cluster: de um Pod de sistema, uma conexão para o Pod de outro sistema tem de falhar.
 - **A política é do Pod, não do container.** Agente, app e sidecars dividem a rede. Uma porta liberada para o sidecar do banco ou para o proxy de saída também está liberada para a app, que roda sem Landlock: ela chega direto ao endereço do banco (sem a credencial, que só o sidecar tem) e a qualquer destino na 443, sem passar pela lista de domínios do proxy. `NetworkPolicy` não filtra por nome de domínio; a lista de domínios só vale para quem usa o proxy. O agente `sandboxed` continua preso ao proxy pelo Landlock.
 - **Exfiltração por DNS.** UDP para fora está negado, mas o DNS do cluster resolve nomes de qualquer domínio. Dados codificados em consultas a um domínio de quem ataca ainda saem por ele.
-- **Outros workloads do cluster.** Nas portas liberadas (443, a do banco), o sistema ainda alcança Pods de terceiros que não tenham `NetworkPolicy` própria. Para negar, inclua as faixas de Pods e de Services do cluster em `networkPolicy.egressExceptCidrs`, desde que nenhum banco ou proxy de pacotes dos sistemas fique nelas: um banco dentro do cluster deixa de conectar. O DNS do cluster e o portal continuam alcançáveis, porque são liberados por rótulo.
+- **Outros workloads do cluster.** Nas portas liberadas (443, a do banco), o sistema ainda alcança Pods de terceiros que não tenham `NetworkPolicy` própria. Para negar, inclua as faixas de Pods e de Services do cluster em `networkPolicy.egressExceptCidrs`, desde que nenhum banco ou proxy de pacotes dos sistemas fique nelas: um banco dentro do cluster deixa de conectar. Um destino interno de API externa continua alcançável se for declarado com Pods ou faixas. O DNS do cluster e o portal continuam alcançáveis, porque são liberados por rótulo.
 - **API interna do portal.** Os sidecars precisam chamar o portal, então o Pod do sistema alcança os Pods do portal em TCP. O que protege os endpoints internos é o token de serviço de cada um, não a rede.
 - **O nó onde o Pod roda.** No `kindnet`, o Pod de um sistema alcança o próprio nó em qualquer porta, com ou sem política: o kube-apiserver (direto na 6443 e pelo Service `kubernetes`) e o kubelet (10250) conectam mesmo com as faixas de Pods e de Services em `egressExceptCidrs` (medido no `kind` 0.30.0). O que protege os dois é a autenticação deles. Outros CNIs tratam o nó de forma diferente: teste no seu.
 - **Tráfego que vem do nó.** Um Traefik com `hostNetwork` chega ao Pod com o endereço do nó, que seletor de Pod não casa: ele precisa de `networkPolicy.ingressController.cidrs`. Não conte com o CNI aceitar o que sai do próprio nó: no `kind` (kindnet), só o tráfego de processos root do nó passa, e o Traefik, que não roda como root, é barrado. O endereço a liberar é o que o Pod vê como origem. No `kind`, é o do nó na rede de Pods (o primeiro da faixa de Pods do nó, por exemplo `10.244.0.1/32`); a faixa dos nós não funciona lá. Testado no `kind` de um nó só; com o controlador em outro nó, a origem depende do CNI.

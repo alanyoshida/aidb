@@ -74,3 +74,15 @@ portalRoute:
   # Secret do certificado. Modo ingressroute: com entryPoints [websecure]. Modo gateway: vira o
   # listener HTTPS do Gateway deste chart (o Secret fica no namespace da release).
   tlsSecretName: ""
+
+# Gateway de saída para APIs externas: destinos da rede interna que o admin pode cadastrar (ver o README
+# do chart, "Gateway de saída"). Sem isto, só destinos https públicos.
+# apiGateway:
+#   internalDestinations:
+#     - scheme: http
+#       host: litellm.ia.svc.cluster.local
+#       port: 80
+#       namespace: ia
+#       podLabels:
+#         app.kubernetes.io/name: litellm
+#       podPort: 4000

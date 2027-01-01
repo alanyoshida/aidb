@@ -2,17 +2,17 @@
 confinamento; capability `container-driver-kubernetes`). Validado primeiro num cluster `kind`
 local — ver `openspec/changes/add-kubernetes-driver/README.md`.
 
-Um Pod por sistema, com três containers (agente + sidecars `dbgate`/`httpsproxy`) compartilhando
-o network namespace do Pod por construção — sem a dependência de ordem que o driver Docker tem
-hoje (`network_mode: container:<id>` exige o container principal existir primeiro). Workspace via
-PVC (persiste entre recriações do Pod); arquivos de config via ConfigMap — não PVC: um PVC do
-`local-path-provisioner` fica no filesystem do NÓ do cluster, inacessível ao portal (que roda fora
-do cluster) para escrita direta, ao contrário do bind mount do driver Docker (design.md, D3,
-achado durante esta implementação). D3 resolveu isso para config (ConfigMap via API) mas deixou a
-escrita no workspace sem resolução — fechado pela change `fix-k8s-workspace-materialize-delete`:
-`write_workspace_files()` escreve no workspace via exec dentro do container do agente (mesmo
-mecanismo que `checkpoints._git_via_exec` já usava só para git), e `delete_workspace_pvc()` remove
-a PVC na exclusão definitiva do sistema."""
+Um Pod por sistema, com o agente e os containers auxiliares (`dbgate`, `httpsproxy`, `git` e, com
+API externa ativa, `apigateway`) compartilhando o network namespace do Pod por construção — sem a
+dependência de ordem que o driver Docker tem hoje (`network_mode: container:<id>` exige o container
+principal existir primeiro). Workspace via PVC (persiste entre recriações do Pod); arquivos de
+config via ConfigMap — não PVC: um PVC do `local-path-provisioner` fica no filesystem do NÓ do
+cluster, inacessível ao portal (que roda fora do cluster) para escrita direta, ao contrário do bind
+mount do driver Docker (design.md, D3, achado durante esta implementação). D3 resolveu isso para
+config (ConfigMap via API) mas deixou a escrita no workspace sem resolução — fechado pela change
+`fix-k8s-workspace-materialize-delete`: `write_workspace_files()` escreve no workspace via exec
+dentro do container do agente (mesmo mecanismo que `checkpoints._git_via_exec` já usava só para
+git), e `delete_workspace_pvc()` remove a PVC na exclusão definitiva do sistema."""
 
 import io
 import json
@@ -55,6 +55,12 @@ GIT_CONTAINER = "git"
 GITDIR_MOUNT = "/gitdir"
 GIT_DIR = "/gitdir/repo"
 GITDIR_PVC_GB = 1
+
+# Gateway de saída para APIs externas (change gateway-no-kubernetes, D1 e D2). As anotações do Pod
+# trazem só a impressão digital da chave e o resumo da configuração, como os rótulos no driver Docker.
+API_GATEWAY_CONTAINER = "apigateway"
+_APIGW_KEY_ANNOTATION = "appaiforge.apigw-key"
+_APIGW_CONFIG_ANNOTATION = "appaiforge.apigw-config"
 
 _auth_mode_logged = False
 
@@ -110,8 +116,10 @@ class KubernetesProvisioningDriver:
                 raise
 
     def provision(self, system: System, *, env: dict[str, str], manifest: list[dict]) -> str:
+        from .. import api_gateway_key
         from .. import provisioning as _p
         from ..agent_profiles import get_profile
+        from ..services.external_secrets import has_active_apis
 
         settings = _p.get_settings()
         profile = get_profile(system.agent_profile)
@@ -132,6 +140,18 @@ class KubernetesProvisioningDriver:
             containers.append(_dbgate_container(system, manifest, settings))
         containers.append(_httpsproxy_container(system, settings))
         containers.append(_git_container(system, settings))
+        annotations = None
+        if has_active_apis(system.id):
+            # O Pod antigo já foi apagado: girar não tira a chave de um gateway em execução. Se a
+            # criação falhar daqui em diante, a reconciliação recria o Pod com outra chave.
+            key = api_gateway_key.rotate(system.id)
+            gateway = _apigateway_container(system, key, settings)
+            containers.append(gateway)
+            config = {e.name: e.value for e in gateway.env if e.name != "APPAIFORGE_API_GATEWAY_KEY"}
+            annotations = {
+                _APIGW_KEY_ANNOTATION: api_gateway_key.fingerprint(key),
+                _APIGW_CONFIG_ANNOTATION: _p.api_gateway_config_fingerprint(config),
+            }
         # antes do Pod, que o referencia
         _upsert_secret(api, namespace, _secret_name(system.slug),
                        _externalize_secrets(containers, _secret_name(system.slug), _credential_env_name(system, profile)))
@@ -144,6 +164,7 @@ class KubernetesProvisioningDriver:
                     "appaiforge.slug": system.slug,
                     "appaiforge.managed": "true",
                 },
+                annotations=annotations,
             ),
             spec=k8s.V1PodSpec(
                 restart_policy="Always",
@@ -229,7 +250,7 @@ class KubernetesProvisioningDriver:
             raise ComputeUnitNotFound(slug)
         # A política de rede é reaplicada a cada passada (change isolate-system-pod-network, D1):
         # cobre o Pod criado antes dela existir, a política apagada ou editada por fora e a
-        # mudança de conexões de banco ou de configuração, sem recriar o Pod.
+        # mudança de conexões de banco, de APIs externas ou de configuração, sem recriar o Pod.
         from ..services.systems import get_system
 
         system = get_system(system_id)
@@ -237,24 +258,39 @@ class KubernetesProvisioningDriver:
             _apply_network_policy(system, settings)
         # Os sidecars vivem no MESMO Pod que o container do agente — não há "sidecar sumiu mas o
         # Pod continua" como existe no driver Docker (containers independentes). Se o Pod existe,
-        # os três containers existem; divergência de container individual dentro do Pod (ex.: um
+        # os containers dele existem; divergência de container individual dentro do Pod (ex.: um
         # deles em CrashLoopBackOff) é responsabilidade do kubelet via `restartPolicy`, não desta
         # reconciliação.
 
-    # Gateway de saída para segredos externos ainda não existe neste driver (change
-    # gateway-de-segredos-externos, D13): a ativação é recusada antes de chegar aqui.
-    supports_api_gateway = False
+    # gateway de saída para segredos externos (change gateway-no-kubernetes)
+    supports_api_gateway = True
 
     def refresh_api_gateway(self, system: System) -> None:
-        log.warning("gateway de saída não suportado no driver Kubernetes; nada a fazer para %s", system.slug)
+        """Só reaplica a política de rede, também sem API ativa (D4): a porta do destino pode ter
+        mudado ou precisar fechar. O gateway busca o resto no portal, e a falta dele no Pod é
+        divergência, que a reconciliação resolve."""
+        from .. import provisioning as _p
+        from ..services.systems import get_system
+
+        settings = _p.get_settings()
+        try:
+            _api().read_namespaced_pod(_p.system_container_name(system.slug), settings.k8s_namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                return
+            raise
+        # relido: quem esperou a trava pode trazer um sistema de antes de a internet ser desligada
+        current = get_system(system.id)
+        if current is not None:
+            _apply_network_policy(current, settings)
 
     def fetch_gateway_image(self) -> None:
-        """Nada a buscar: este driver não tem o gateway."""
+        """Nada a buscar: o kubelet baixa a imagem ao criar o Pod."""
 
     def refresh_https_allowlist(self, system: System) -> None:
         """**Limitação conhecida** (design.md, D5-adjacente — achado durante a implementação):
         no driver Docker, isto recria só o sidecar do proxy, sem afetar o container do agente. No
-        driver Kubernetes os três containers vivem no mesmo Pod e a env de um container é imutável
+        driver Kubernetes todos os containers vivem no mesmo Pod e a env de um container é imutável
         depois de criado — não há como atualizar só `ALLOWED_HOSTS` do sidecar `httpsproxy` sem
         recriar o Pod inteiro. Aceito como lacuna desta etapa (mesma categoria da lacuna de
         `pids_limit`): reaplica via `provision()` completo, o que também reinicia a sessão do
@@ -441,14 +477,17 @@ def _tcp(port: int) -> dict:
 
 def system_network_policy(
     namespace: str, name: str, slug: str, *, app_port: int, harness_port: int,
-    egress_tcp_ports: list[int], settings,
+    egress_tcp_ports: list[int], settings, internal_peers: list[tuple[list[dict], int]] = (),
 ) -> dict:
     """NetworkPolicy do Pod de um sistema: nega toda entrada e toda saída, menos (D2 a D4):
 
     - entrada: o controlador de entrada (Traefik) só na porta da app; o portal na porta da app e
       na do harness;
     - saída: DNS (UDP e TCP 53) só para o DNS do cluster; o portal, só TCP; e TCP, nas portas que
-      o sistema usa (`egress_tcp_ports`), para fora das faixas em `k8s_egress_except_cidrs`.
+      o sistema usa (`egress_tcp_ports`), para fora das faixas em `k8s_egress_except_cidrs`;
+    - saída para cada destino interno de API externa (`internal_peers`: pares e porta), numa regra
+      própria, em que essas faixas não valem: foi quem instala que declarou os Pods e as faixas
+      (change gateway-no-kubernetes, D8).
 
     Nenhuma regra de saída libera UDP além do DNS. Um par (portal, controlador de entrada) sem
     rótulos configurados não gera regra: fica negado."""
@@ -475,6 +514,7 @@ def system_network_policy(
         if blocked:
             block["except"] = blocked
         egress.append({"to": [{"ipBlock": block}], "ports": [_tcp(port) for port in sorted(set(egress_tcp_ports))]})
+    egress.extend({"to": peers, "ports": [_tcp(port)]} for peers, port in internal_peers)
 
     return {
         "apiVersion": "networking.k8s.io/v1",
@@ -494,9 +534,10 @@ def system_network_policy(
 
 
 def _egress_tcp_ports(system: System, settings) -> list[int]:
-    """Portas TCP de saída que o Pod do sistema usa (D4): as dos destinos do proxy HTTP(S) de
-    saída (nenhuma com a internet desligada), a de cada banco ativo (443 no BigQuery, que é
-    HTTPS) e a do broker de inferência quando ligado. Sem segredo: só host e porta do catálogo."""
+    """Portas TCP de saída que o Pod do sistema usa (D4), fora as das APIs externas
+    (`_api_egress`): as dos destinos do proxy HTTP(S) de saída (nenhuma com a internet desligada), a
+    de cada banco ativo (443 no BigQuery, que é HTTPS) e a do broker de inferência quando ligado. Sem
+    segredo: só host e porta do catálogo."""
     from .. import provisioning as _p
     from ..services.connections import active_connections
     from ..services.network_policy import final_https_allowlist
@@ -509,6 +550,38 @@ def _egress_tcp_ports(system: System, settings) -> list[int]:
     if settings.inference_broker_enabled and getattr(system, "kind", "agent") != "deploy_only":
         ports.add(_p._broker_connect_port())
     return sorted(ports)
+
+
+def _api_egress(system: System) -> tuple[list[int], list[tuple[list[dict], int]]]:
+    """O que as APIs externas ativas precisam na política: portas da regra geral de saída e, para cada
+    destino interno declarado com Pods ou faixas, os pares e a porta da regra própria (change
+    gateway-no-kubernetes, D8). Nada com a internet desligada: o gateway recusa as chamadas."""
+    from urllib.parse import urlsplit
+
+    from ..internal_destinations import DEFAULT_PORTS, match
+    from ..services.external_secrets import _active_apis
+
+    ports: list[int] = []
+    internal_peers: list[tuple[list[dict], int]] = []
+    if not system.internet_enabled:
+        return ports, internal_peers
+    for api in _active_apis(system.id):
+        dest = match(api.base_url)
+        if dest is not None and (dest.pod_labels or dest.cidrs):
+            rule = (_peers(dest.namespace, dest.pod_labels, list(dest.cidrs)), dest.pod_port)
+            if rule not in internal_peers:
+                internal_peers.append(rule)
+        elif dest is not None:
+            ports.append(dest.pod_port)  # a política vê a porta do Pod, não a do Service
+        else:
+            try:
+                parts = urlsplit(api.base_url)
+                port = parts.port or DEFAULT_PORTS["https"]
+            except ValueError:  # destino ininteligível: o gateway recusa só essa API
+                continue
+            if parts.scheme == "https":  # `http` fora da lista o gateway sempre recusa
+                ports.append(port)
+    return ports, internal_peers
 
 
 def _networking_api() -> k8s.NetworkingV1Api:
@@ -527,12 +600,14 @@ def _apply_network_policy(system: System, settings) -> None:
     if not settings.k8s_network_policy_enabled:
         _delete_network_policy(namespace, name)
         return
+    api_ports, internal_peers = _api_egress(system)
     body = system_network_policy(
         namespace, name, system.slug,
         app_port=settings.app_port,
         harness_port=get_profile(system.agent_profile)["harness_port"],
-        egress_tcp_ports=_egress_tcp_ports(system, settings),
+        egress_tcp_ports=[*_egress_tcp_ports(system, settings), *api_ports],
         settings=settings,
+        internal_peers=internal_peers,
     )
     api = _networking_api()
     try:
@@ -1060,9 +1135,11 @@ def _git_container(system: System, settings) -> k8s.V1Container:
 
 
 def _spec_drift(pod, system_id: str, settings) -> str:
-    """O que no spec do Pod difere do que a configuração atual geraria (imagens e Secrets de
-    pull); "" quando nada difere ou o sistema não existe mais."""
+    """O que no Pod difere do que a configuração atual geraria (imagens, Secrets de pull e, com API
+    externa ativa, o gateway de saída); "" quando nada difere ou o sistema não existe mais. Só
+    confere: não gira a chave, não grava no banco e não lê Secrets."""
     from ..agent_profiles import get_profile
+    from ..services.external_secrets import has_active_apis
     from ..services.systems import get_system
 
     system = get_system(system_id)
@@ -1072,12 +1149,34 @@ def _spec_drift(pod, system_id: str, settings) -> str:
     have = sorted(r.name for r in (pod.spec.image_pull_secrets or []))
     if want != have:
         return f"imagePullSecrets {have} -> {want}"
-    images = {c.name: c.image for c in (pod.spec.containers or [])}
+    uses_apis = has_active_apis(system_id)
+    # Gateway que sobrou sem API ativa não conta (change gateway-no-kubernetes, D3): recriar o Pod
+    # reiniciaria o agente para tirar um container que já recusa tudo.
+    images = {c.name: c.image for c in (pod.spec.containers or [])
+              if uses_apis or c.name != API_GATEWAY_CONTAINER}
     expected = {"agent": get_profile(system.agent_profile)["image"]}
     expected.update({name: settings.base_image for name in images if name != "agent"})
     for name, image in expected.items():
         if images.get(name) != image:
             return f"imagem do container {name}: {images.get(name)} -> {image}"
+    return _apigateway_drift(pod, system_id) if uses_apis else ""
+
+
+def _apigateway_drift(pod, system_id: str) -> str:
+    """O que falta ao gateway de saída do Pod para atender às APIs ativas; "" se está vigente."""
+    from .. import api_gateway_key
+    from .. import provisioning as _p
+
+    gateway = next((c for c in pod.spec.containers if c.name == API_GATEWAY_CONTAINER), None)
+    if gateway is None:
+        return "gateway de saída ausente"
+    annotations = pod.metadata.annotations or {}
+    if annotations.get(_APIGW_KEY_ANNOTATION) not in api_gateway_key.accepted_fingerprints(system_id):
+        return "chave do gateway de saída não vigente"
+    current_ca = next((e.value for e in gateway.env or [] if e.name == "GATEWAY_EXTRA_CA_PEM"), None) or ""
+    config = _p.api_gateway_sidecar_config(system_id, current_ca=current_ca)
+    if annotations.get(_APIGW_CONFIG_ANNOTATION) != _p.api_gateway_config_fingerprint(config):
+        return "configuração do gateway de saída mudou"
     return ""
 
 
@@ -1145,6 +1244,21 @@ def _httpsproxy_container(system: System, settings) -> k8s.V1Container:
         image=settings.base_image,
         command=["python", "/opt/httpproxy/sidecar.py"],
         env=[k8s.V1EnvVar(name=k, value=v) for k, v in env.items()],
+    )
+
+
+def _apigateway_container(system: System, key: str, settings) -> k8s.V1Container:
+    """Gateway de saída: recebe só a chave com que busca as rotas e as credenciais no portal
+    (`_externalize_secrets` a leva ao Secret). Sem volumes e sem sonda de prontidão."""
+    from .. import provisioning as _p
+
+    return k8s.V1Container(
+        name=API_GATEWAY_CONTAINER,
+        image=settings.base_image,
+        command=["python", "/opt/apigateway/sidecar.py"],
+        env=[k8s.V1EnvVar(name=k, value=v) for k, v in _p.api_gateway_sidecar_env(system, key).items()],
+        security_context=_container_security_context(system.execution_mode),
+        resources=k8s.V1ResourceRequirements(limits={"cpu": "500m", "memory": "256Mi"}),
     )
 
 

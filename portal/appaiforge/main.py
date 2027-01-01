@@ -15,6 +15,9 @@ from .ui import register_pages
 
 
 def create_app() -> FastAPI:
+    from .internal_destinations import load as load_internal_destinations
+
+    load_internal_destinations()  # lista inválida impede a subida, antes de tocar no banco (D5)
     from . import telemetry
 
     telemetry.configure("appaiforge-portal")

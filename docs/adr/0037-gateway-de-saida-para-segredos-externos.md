@@ -1,7 +1,8 @@
 # 0037 — Gateway de saída para segredos externos: a credencial fica no sidecar, nunca no container
 
 * Status: aceito; alterado em parte pelo [ADR 0039](0039-gateway-busca-a-credencial-no-portal.md)
-  (entrega da credencial, revogação e registro das chamadas)
+  (entrega da credencial, revogação e registro das chamadas) e pelo
+  [ADR 0040](0040-gateway-de-saida-no-kubernetes.md) (gateway no Kubernetes e destinos internos declarados)
 * Data: 2026-12-01
 * Decidida em: change `gateway-de-segredos-externos`
 * Relacionada: [ADR 0020](0020-broker-de-inferencia-com-litellm.md) (credencial de LLM fora do

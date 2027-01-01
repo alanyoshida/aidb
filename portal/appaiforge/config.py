@@ -199,8 +199,13 @@ class Settings(BaseSettings):
     # Só para teste e ambientes com APIs internas: aceita destinos em rede privada e hosts sem
     # domínio. Desligado, o cadastro e o gateway recusam esses destinos (proteção contra SSRF).
     api_gateway_allow_private_destinations: bool = False
+    # Destinos internos que o cadastro aceita mesmo em `http` ou em rede privada: lista JSON de
+    # {host, port, scheme, namespace, podLabels, podPort, cidrs} (ver `internal_destinations`).
+    # Errada, impede o portal de subir.
+    api_gateway_internal_destinations: str = ""
     # Arquivo PEM com autoridade certificadora adicional confiada pelo gateway (APIs com certificado
     # de CA corporativa). O portal o lê na reconciliação e no provisionamento; vazio = só as CAs públicas.
+    # Até 120.000 bytes de certificados; um arquivo inválido não troca a CA dos gateways em execução.
     api_gateway_extra_ca_file: str = ""
     # "enforce" (default desde a task 7.3, por pedido do operador): o proxy
     # aplica a decisão de verdade — bloqueada e confirmável são recusadas na

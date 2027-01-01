@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import threading
 
 import docker
@@ -566,12 +567,19 @@ def provision_system(system: System) -> str:
     Config e manifesto de conexões são agnósticos de driver: o portal escreve os arquivos no seu
     próprio diretório de config (settings.configs_dir/<slug>); como esse diretório chega até a
     unidade de execução (bind mount, PVC etc.) é responsabilidade do driver.
+
+    Vale o sistema gravado no banco, relido com a trava: quem esperou a vez pode trazer um objeto de
+    antes de, por exemplo, a internet ser desligada. Mudança só no objeto recebido não tem efeito.
     """
     from . import harness_auth
     from .agent_profiles import UnknownProfile, get_profile
     from .drivers import get_driver
-    from .services.systems import KIND_AGENT, KIND_DEPLOY_ONLY, AgentNotAllowedHere, is_production
+    from .services.systems import KIND_AGENT, KIND_DEPLOY_ONLY, AgentNotAllowedHere, get_system, is_production
 
+    current = get_system(system.id)
+    if current is None:
+        raise ValueError(f"sistema {system.id} não encontrado")
+    system = current
     # Portal de produção nunca sobe agente (change add-deploy-only-system, D1)
     if system.kind == KIND_AGENT and is_production():
         raise AgentNotAllowedHere("este portal é de produção: sistemas com agente não são provisionados")
@@ -701,33 +709,69 @@ def api_gateway_config_fingerprint(config: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
 
-_unreadable_ca: set[str] = set()  # arquivos já avisados, para não repetir o aviso a cada conferência
+# Só marcador que ocupa a linha inteira, como o OpenSSL: num comentário ele não conta
+_CERT_BEGIN_RE = re.compile(r"^-----BEGIN (?:X509 )?CERTIFICATE-----[ \t]*$", re.MULTILINE)
+_CERT_RE = re.compile(r"^-----BEGIN (X509 )?CERTIFICATE-----[ \t]*\n.*?^-----END \1?CERTIFICATE-----",
+                      re.DOTALL | re.MULTILINE)
+# A CA vai numa variável de ambiente, e o Linux limita cada uma a 128 KiB
+_MAX_CA_BYTES = 120_000
+_unusable_ca: dict[str, str] = {}  # arquivo -> motivo já avisado, para não repetir o aviso a cada conferência
 
 
-def _gateway_extra_ca(current: str | None) -> str:
-    path = get_settings().api_gateway_extra_ca_file
-    if not path:
-        return ""
+def _gateway_loads_ca(pem: str) -> bool:
+    """O gateway sobe com esta CA? É a chamada que ele faz (`make_ssl_context`)."""
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    except (ssl.SSLError, ValueError, TypeError):
+        return False
+    return True
+
+
+def _read_extra_ca(path: str) -> tuple[str, str]:
+    """Os certificados do arquivo, sem comentários nem o que mais houver nele, e o motivo de ele não
+    servir ("" se serve). Arquivo vazio serve: é não ter CA adicional."""
     try:
         with open(path, encoding="utf-8") as f:
             content = f.read()
-    except (OSError, UnicodeDecodeError) as exc:
-        reason = "não é UTF-8" if isinstance(exc, UnicodeDecodeError) else exc.strerror
-        if current is None:
-            log.warning("CA adicional do gateway ilegível em %s (%s); seguindo só com as CAs públicas", path, reason)
-        elif path not in _unreadable_ca:
-            log.warning("CA adicional do gateway ilegível em %s (%s); os gateways em execução seguem com a que têm",
-                        path, reason)
-        _unreadable_ca.add(path)
-        return current or ""
-    _unreadable_ca.discard(path)
-    return content
+    except UnicodeDecodeError:
+        return "", "não é UTF-8"
+    except OSError as exc:
+        return "", exc.strerror or type(exc).__name__
+    if not content.strip():
+        return "", ""
+    blocks = [found.group() for found in _CERT_RE.finditer(content)]
+    pem = "".join(f"{block}\n" for block in blocks)
+    if len(pem.encode()) > _MAX_CA_BYTES:
+        return "", f"os certificados passam de {_MAX_CA_BYTES} bytes; deixe só os da CA adicional"
+    whole = len(_CERT_BEGIN_RE.findall(content)) == len(blocks)  # nenhum cortado
+    if not blocks or not whole or not _gateway_loads_ca(pem):
+        return "", "não tem só certificados PEM válidos"
+    return pem, ""
+
+
+def _gateway_extra_ca(current: str | None) -> str:
+    """A CA adicional para o gateway. Um arquivo que não serve não troca a do gateway em execução
+    (`current`), salvo se ela também não servir: esse gateway nem sobe, e precisa sair do laço."""
+    path = get_settings().api_gateway_extra_ca_file
+    if not path:
+        return ""
+    pem, problem = _read_extra_ca(path)
+    if not problem:
+        _unusable_ca.pop(path, None)
+        return pem
+    if current is None:
+        log.warning("CA adicional do gateway sem uso em %s (%s); seguindo só com as CAs públicas", path, problem)
+    elif _unusable_ca.get(path) != problem:
+        log.warning("CA adicional do gateway sem uso em %s (%s); os gateways em execução seguem com a que têm, "
+                    "se ela servir", path, problem)
+    _unusable_ca[path] = problem
+    return current if current and _gateway_loads_ca(current) else ""
 
 
 def api_gateway_sidecar_config(system_id: str, current_ca: str | None = None) -> dict[str, str]:
     """A parte do ambiente do sidecar que vem da configuração do portal, sem a chave. Se ela mudar,
     a reconciliação troca o sidecar. `current_ca` é a CA adicional do sidecar que está sendo
-    conferido: vale no lugar do arquivo ilegível, para isso não parecer uma mudança."""
+    conferido: vale no lugar do arquivo que não serve, para isso não parecer uma mudança."""
     from .services.external_secrets import API_GATEWAY_PORT
 
     settings = get_settings()
@@ -743,7 +787,8 @@ def api_gateway_sidecar_config(system_id: str, current_ca: str | None = None) ->
 @_holding_system_lock
 def refresh_api_gateway(system: System) -> None:
     """Deixa o sidecar do gateway como o sistema precisa, sem tocar o container dele: cria o ausente,
-    troca o não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
+    troca o não vigente e remove o que ficou sem API ativa. No Kubernetes, só a política de rede é
+    reaplicada. Delega ao driver ativo.
 
     Com a trava do sistema: duas trocas ao mesmo tempo girariam a chave uma da outra."""
     if not system.container_id:
@@ -846,7 +891,8 @@ def reconcile() -> None:
       gateway de saída não vigente (chave, configuração do portal, imagem base ou rede do container
       do sistema diferentes das atuais) é trocado, desde que a imagem esteja no host (a passada a
       baixa antes, se faltar e algum sistema a usar), e o que sobrou num sistema sem API externa
-      ativa é removido;
+      ativa é removido. No Kubernetes o gateway é um container do Pod: ausente ou não vigente, o Pod é
+      recriado; o que sobrou sem API ativa fica até a próxima recriação do Pod;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o

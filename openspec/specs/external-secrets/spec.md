@@ -21,10 +21,10 @@ O portal SHALL manter um catálogo de segredos externos e SHALL permitir somente
 - **THEN** o portal recusa com mensagem de permissão insuficiente
 
 ### Requirement: Destino válido e seguro
-O portal SHALL aceitar como destino somente um endereço `https://` com host e, opcionalmente, porta e prefixo de caminho, e SHALL recusar destinos sem TLS, com credenciais embutidas no endereço, ou que apontem para o próprio host local, para endereços de rede privada ou de metadados de nuvem. O nome do cabeçalho SHALL ser um nome de cabeçalho HTTP válido.
+O portal SHALL aceitar como destino somente um endereço `https://` com host e, opcionalmente, porta e prefixo de caminho, e SHALL recusar destinos sem TLS, com credenciais embutidas no endereço, ou que apontem para o próprio host local, para endereços de rede privada ou de metadados de nuvem. Os destinos internos declarados na instalação são a exceção. O nome do cabeçalho SHALL ser um nome de cabeçalho HTTP válido.
 
 #### Scenario: Destino sem TLS é recusado
-- **WHEN** um admin informa o destino `http://api.exemplo.com`
+- **WHEN** um admin informa o destino `http://api.exemplo.com`, que não foi declarado como interno
 - **THEN** o portal recusa e informa que o destino precisa ser HTTPS
 
 #### Scenario: Destino interno é recusado
@@ -34,6 +34,13 @@ O portal SHALL aceitar como destino somente um endereço `https://` com host e, 
 #### Scenario: Endereço com credencial embutida é recusado
 - **WHEN** um admin informa o destino `https://usuario:senha@api.exemplo.com`
 - **THEN** o portal recusa o cadastro
+
+### Requirement: Cadastro de destino interno declarado
+Um destino em `http` ou em rede privada SHALL ser aceito somente se esquema, host e porta forem os de um destino interno declarado na instalação.
+
+#### Scenario: Destino interno declarado é aceito
+- **WHEN** a instalação declara `http://litellm.ia.svc.cluster.local:4000` e um admin informa `http://litellm.ia.svc.cluster.local:4000/v1`
+- **THEN** o portal aceita o cadastro, e recusa o mesmo host em outra porta
 
 ### Requirement: Valor protegido em repouso e na interface
 O portal SHALL guardar o valor do segredo cifrado e SHALL NOT exibi-lo, devolvê-lo em nenhuma tela ou resposta, nem gravá-lo em auditoria ou log depois de salvo. A interface SHALL indicar apenas que há um valor definido e quando ele foi trocado pela última vez.

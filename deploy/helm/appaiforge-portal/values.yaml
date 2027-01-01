@@ -299,6 +299,43 @@ networkPolicy:
   egressExceptCidrs:
     - 169.254.0.0/16
 
+# Gateway de saída para APIs externas (change gateway-no-kubernetes, ADR 0040): o container do Pod do
+# sistema que põe a credencial nas chamadas. Ver "Gateway de saída" no README do chart.
+apiGateway:
+  # Destinos da rede interna que o admin pode cadastrar mesmo em `http` ou em rede privada. Casam por
+  # esquema, host e porta exatos. Um item inválido impede o portal de subir; o log diz qual e em que
+  # campo. Campos:
+  #   host       nome ou IP, sem esquema nem porta (obrigatório)
+  #   port       porta do endereço cadastrado, a do Service (obrigatório)
+  #   scheme     https (padrão) ou http. Em http, a credencial atravessa a rede em claro
+  #   namespace  e podLabels: os Pods que a política de rede libera; só valem juntos, e no formato do
+  #              Kubernetes
+  #   podPort    porta do Pod, quando difere da do Service
+  #   cidrs      faixas de IP liberadas, para um destino fora do cluster. Não podem tocar loopback,
+  #              link-local nem metadados de nuvem, mesmo embutidos em IPv6, nem 64:ff9b:1::/48 (por isso
+  #              100.64.0.0/10, fd00::/8, 64:ff9b::/96 e 2002::/16 inteiras são recusadas)
+  # Sem Pods nem faixas, vale a regra geral de saída, na porta do Pod, com networkPolicy.egressExceptCidrs.
+  # Tirar um destino daqui não corta uma API ativa: em https ele pode seguir recebendo a credencial.
+  # Para cortar, desative, revogue ou exclua a API.
+  internalDestinations: []
+  # Exemplo, com um LiteLLM no namespace "ia" (Service na porta 80, Pod na 4000):
+  #   - scheme: http
+  #     host: litellm.ia.svc.cluster.local
+  #     port: 80
+  #     namespace: ia
+  #     podLabels:
+  #       app.kubernetes.io/name: litellm
+  #     podPort: 4000
+  # Aceita qualquer destino https em rede privada, sem declarar um a um. Prefira a lista acima.
+  allowPrivateDestinations: false
+  # CA adicional confiada pelo gateway, para APIs com certificado de CA corporativa. O ConfigMap é
+  # criado por fora, no namespace da release. Trocar o conteúdo recria os Pods com API ativa. Só os
+  # certificados em PEM são usados, até 120.000 bytes: não aponte para um pacote completo de CAs, porque
+  # as públicas já vêm no gateway. Um arquivo inválido é ignorado, com aviso no log do portal.
+  extraCa:
+    configMapName: ""
+    key: ca.crt
+
 postgres:
   image:
     repository: postgres

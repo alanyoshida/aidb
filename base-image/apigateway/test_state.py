@@ -701,6 +701,21 @@ def test_repr_da_credencial_nao_mostra_o_valor():
     run(scenario())
 
 
+@pytest.mark.parametrize("sent, internal", [
+    ({"internal": True}, True), ({"internal": False}, False), ({}, False),
+    ({"internal": None}, False), ({"internal": "true"}, False), ({"internal": 1}, False),
+])
+def test_marca_interna_da_rota_so_vale_se_for_verdadeira(sent, internal):
+    async def scenario():
+        portal, _, state = make()
+        config = portal.config()
+        config["routes"][0].update(sent)
+        portal.config = lambda: config
+        await use(state)  # a falta do campo não derruba a consulta
+        assert state.routes["crm"].internal is internal
+    run(scenario())
+
+
 # ---------- cliente do portal ----------
 
 KEY = Fernet.generate_key().decode()
@@ -859,7 +874,8 @@ def without(data: dict, name: str) -> dict:
 
 
 @pytest.mark.parametrize("op, payload", [
-    ("config", CONFIG), ("config", {**CONFIG, "routes": []}), ("config", {"unchanged": True}),
+    ("config", CONFIG), ("config", {**CONFIG, "routes": [{**ROUTE, "internal": True}]}),
+    ("config", {**CONFIG, "routes": []}), ("config", {"unchanged": True}),
     ("credential", CREDENTIAL), ("credential", {**CREDENTIAL, "expires_in": 3600.5}),
     ("credential", {"unavailable": True}), ("calls", {"recorded": 0}),
 ])
