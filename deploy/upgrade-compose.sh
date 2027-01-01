@@ -62,6 +62,10 @@ rollback_hint() {
         "${COMPOSE[*]}" "$BACKUP_FILE"
     fi
     printf '  %s up -d --build\n' "${COMPOSE[*]}"
+    printf 'Gateway de saída para APIs externas, se a versão de onde partiu é anterior ao ADR 0039:\n'
+    printf '  - antes do "up", confira que %s define APPAIFORGE_API_GATEWAY_SERVICE_TOKEN\n' "$ENV_FILE"
+    printf '  - depois dele, remova os containers *-apigw, se o portal novo chegou a subir\n'
+    printf '  Passo a passo em docs/operacao.md da v%s, item "Voltar à versão anterior".\n' "$VERSION"
   } >&2
 }
 
