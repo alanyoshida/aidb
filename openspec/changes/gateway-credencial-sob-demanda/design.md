@@ -35,7 +35,12 @@ antigo.
 portal inalcançável ou com erro 5xx.
 
 **D7. Chamadas em andamento terminam.** Antes, revogar cortava respostas em fluxo, porque o sidecar era recriado.
-Agora a revogação vale para as próximas chamadas.
+Agora a revogação vale para as próximas chamadas. A exceção é ficar sem nenhuma API ativa: o
+gateway deixa de ser necessário, é removido, e as chamadas em andamento caem.
+
+**D8. O gateway acompanha a imagem do portal.** O portal e o gateway falam um formato próprio, então a troca da
+imagem base configurada também torna o gateway não vigente. A imagem é obtida antes de invalidar a chave: sem ela, o
+gateway em execução continua.
 
 ## Risks / Trade-offs
 
