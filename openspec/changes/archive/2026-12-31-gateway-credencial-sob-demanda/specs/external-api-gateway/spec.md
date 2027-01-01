@@ -53,6 +53,17 @@ Com o portal inalcançável, o gateway SHALL seguir atendendo com a configuraç�
 - **WHEN** o gateway inicia com o portal fora do ar e recebe uma chamada
 - **THEN** responde 503, e volta a atender quando o portal responder
 
+### Requirement: Registro isolado por sistema e sem efeito na chamada
+O registro SHALL ser gravado no sistema a que a chave do gateway pertence. Uma falha ao registrar SHALL NOT impedir nem atrasar a chamada. Um registro com conteúdo inválido SHALL NOT impedir a gravação dos demais.
+
+#### Scenario: Portal indisponível para o registro
+- **WHEN** o gateway não consegue falar com o portal para registrar uma chamada
+- **THEN** a chamada da app é atendida normalmente
+
+#### Scenario: Registro com conteúdo inválido no lote
+- **WHEN** a app chama um caminho com um caractere que o banco não aceita
+- **THEN** essa chamada e as demais do mesmo lote são registradas
+
 ## MODIFIED Requirements
 
 ### Requirement: Segredo fora do container do sistema
@@ -67,7 +78,7 @@ O portal SHALL entregar o valor de um segredo externo somente ao gateway do sist
 - **THEN** o valor do segredo não aparece
 
 ### Requirement: Registro das chamadas
-O gateway SHALL registrar no portal cada chamada com o sistema, o alias, o nome do segredo, o método, o caminho sem a query string, o status, os tamanhos, a duração e o desfecho (atendida, recusada por limite, recusada por indisponibilidade, recusada por falta de credencial ou falha do destino), e SHALL NOT registrar corpos, cabeçalhos nem o valor do segredo. O registro SHALL ser gravado no sistema a que a chave do gateway pertence. O portal SHALL exibir esse registro na Auditoria do sistema a quem o gerencia. Uma falha ao registrar SHALL NOT impedir nem atrasar a chamada. Um registro com conteúdo inválido SHALL NOT impedir a gravação dos demais.
+O gateway SHALL registrar no portal cada chamada com o sistema, o alias, o nome do segredo, o método, o caminho sem a query string, o status, os tamanhos, a duração e o desfecho (atendida, recusada por limite, recusada por indisponibilidade, recusada por falta de credencial ou falha do destino), e SHALL NOT registrar corpos, cabeçalhos nem o valor do segredo. O portal SHALL exibir esse registro na Auditoria do sistema a quem o gerencia.
 
 #### Scenario: Chamada atendida aparece na auditoria
 - **WHEN** a app faz uma chamada atendida pelo alias `openai`
@@ -76,14 +87,6 @@ O gateway SHALL registrar no portal cada chamada com o sistema, o alias, o nome 
 #### Scenario: Recusa por limite aparece na auditoria
 - **WHEN** uma chamada é recusada por limite
 - **THEN** a Auditoria do sistema mostra a recusa com o alias e o motivo
-
-#### Scenario: Portal indisponível para o registro
-- **WHEN** o gateway não consegue falar com o portal para registrar uma chamada
-- **THEN** a chamada da app é atendida normalmente
-
-#### Scenario: Registro com conteúdo inválido no lote
-- **WHEN** a app chama um caminho com um caractere que o banco não aceita
-- **THEN** essa chamada e as demais do mesmo lote são registradas
 
 ### Requirement: Acesso à internet desligado bloqueia o gateway
 Quando o acesso à internet do sistema está desligado, o gateway SHALL recusar todas as novas chamadas em até 5 segundos. O modo restrito de domínios SHALL NOT afetar o gateway, cujo destino já foi aprovado pelo admin no catálogo.

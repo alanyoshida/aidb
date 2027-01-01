@@ -344,7 +344,12 @@ def test_trocar_o_valor_vale_em_segundos_sem_recriar(ligado):
     assert _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR)
     es.update_secret(ligado.ids["eco"].secret, name="Eco", base_url=ligado.url, header_name="Authorization",
                      header_prefix="Bearer ", value=VALOR_NOVO, actor=ligado.admin)
-    _esperar(lambda: _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR_NOVO), PRAZO_MAXIMO, "troca do valor")
+
+    def _com_o_valor_novo() -> bool:
+        out = _chamar(antes[0])  # um 503 isolado (portal lento) não traz `auth_sha`
+        return out["status"] == 200 and out["body"]["auth_sha"] == _sha(VALOR_NOVO)
+
+    _esperar(_com_o_valor_novo, PRAZO_MAXIMO, "troca do valor")
     assert _chamar(antes[0])["body"]["auth_sha"] == _sha(VALOR_NOVO)  # e não volta ao anterior
     assert _chamar(antes[0], "outra")["body"]["auth_sha"] == _sha(VALOR)
     _conferir_intocados(ligado, antes)
