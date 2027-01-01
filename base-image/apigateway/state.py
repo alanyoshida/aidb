@@ -35,6 +35,7 @@ class RouteConfig:
     header_prefix: str
     max_rpm: int
     credential_revision: str
+    internal: bool = False  # só o portal marca; sem a marca, o destino segue a regra comum
 
 
 @dataclass(frozen=True)
@@ -130,8 +131,9 @@ class PortalState:
         self._confirmed_at = started
 
     def _apply(self, reply: dict) -> None:
-        names = RouteConfig.__dataclass_fields__
-        self.routes = {r["alias"]: RouteConfig(**{name: r[name] for name in names}) for r in reply["routes"]}
+        names = RouteConfig.__dataclass_fields__.keys() - {"internal"}
+        self.routes = {r["alias"]: RouteConfig(**{name: r[name] for name in names}, internal=r.get("internal") is True)
+                       for r in reply["routes"]}
         self.internet_enabled = reply["internet_enabled"]
         self._revision = reply["revision"]
         self._entries = {alias: self._entries.get(alias) or _Entry() for alias in self.routes}

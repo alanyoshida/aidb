@@ -5,12 +5,14 @@ Ele nunca devolve o valor da credencial (só o SHA-256 dela), exceto nas rotas q
 """
 
 import asyncio
+import contextlib
 import datetime
 import hashlib
 import ipaddress
 import json
 import os
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -27,7 +29,7 @@ from cryptography.x509.oid import NameOID
 
 import sidecar
 from gateway import (Gateway, GatewayError, PortalRecorder, Route, TokenBucket, build_target, check_destination,
-                     secret_markers, serve)
+                     pin_target, secret_markers, serve)
 from portal import PortalClient, PortalDenied, PortalUnavailable
 from state import Credential, CredentialUnavailable, PortalState, RouteConfig
 from test_state import Clock, FakePortal, PortalServer, reply_with
@@ -714,8 +716,10 @@ def test_sem_credencial_responde_503_e_registra_credential_unavailable():
     run(scenario())
 
 
-@pytest.mark.parametrize("base_url", ["http://api.exemplo.test/v1", "https://", "https://[::1/v1",
-                                      "https://api.exemplo.test:porta/v1"])
+@pytest.mark.parametrize("base_url", ["ftp://api.exemplo.test/v1", "https://", "https://[::1/v1",
+                                      "https://api.exemplo.test:porta/v1", "https://api.exemplo.test:0/v1",
+                                      "https://api.exemplo.test:70000/v1",
+                                      "https://ação.exemplo.test/v1", "https://api.exemplo.test/\x00"])
 def test_destino_malformado_na_configuracao_responde_503(base_url):
     async def scenario():
         checked = []
@@ -1031,8 +1035,6 @@ def test_certificado_de_outro_nome_e_recusado_mesmo_no_ip_conferido():
 
 
 def test_pin_target():
-    from gateway import pin_target
-
     assert pin_target("https://api.x.test/v1/a?b=1", "api.x.test", "203.0.113.7") == (
         "https://203.0.113.7/v1/a?b=1", {"sni_hostname": "api.x.test"})
     assert pin_target("https://api.x.test:8443/v1", "api.x.test", "2001:db8::1") == (
@@ -1056,3 +1058,239 @@ def test_nomes_diferentes_no_mesmo_ip_nao_dividem_conexao():
             r = await h.client.get("/outra/eco")
             assert r.status_code == 502 and len(h.upstream.requests) == 1    # certificado não vale para o nome
     run(scenario())
+
+
+# ---------- destinos internos (change gateway-no-kubernetes, D6 e D7) ----------
+
+@contextlib.asynccontextmanager
+async def _http_upstream():
+    """API de teste sem TLS. Devolve ela e a porta."""
+    upstream = Upstream()
+    server = await asyncio.start_server(upstream.handle, "127.0.0.1", 0)
+    try:
+        yield upstream, server.sockets[0].getsockname()[1]
+    finally:
+        server.close()
+
+
+def _resolve_to(monkeypatch, *ips: str) -> None:
+    """Faz todo nome resolver para `ips`, na checagem real do gateway."""
+    async def getaddrinfo(self, host, port, **kwargs):
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+                for ip in ips]
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
+
+
+def _count_credentials(h: Harness) -> list[str]:
+    asked, credential = [], h.state.credential
+
+    async def counted(alias):
+        asked.append(alias)
+        return await credential(alias)
+
+    h.state.credential = counted
+    return asked
+
+
+def test_rota_interna_http_recebe_a_credencial():
+    async def scenario():
+        async with _http_upstream() as (up, port), Harness(destination_check=_pin_loopback) as h:
+            h.state.routes["openai"] = route_config(f"http://litellm.ia.svc:{port}/v1", internal=True)
+            r = await h.client.post("/openai/eco?a=1", content=b"oi", headers={"Authorization": "Bearer da-app"})
+            assert r.status_code == 200 and r.json() == {"ok": True, "body": "oi"}
+            [request] = up.requests
+            assert request["auth_sha"] == hashlib.sha256(HEADER_VALUE.encode()).hexdigest()
+            assert (request["host"], request["path"], request["query"]) == (f"litellm.ia.svc:{port}", "/v1/eco", "a=1")
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "ok"
+            _no_secret_anywhere(h, r.text)
+    run(scenario())
+
+
+@pytest.mark.parametrize("allow_private", [False, True])
+def test_http_sem_marca_e_recusado_sem_conectar(allow_private):
+    async def scenario():
+        checked = []
+
+        async def check(*args):
+            checked.append(args)
+            return "127.0.0.1"
+
+        async with _http_upstream() as (up, port), \
+                Harness(destination_check=check, allow_private=allow_private) as h:
+            h.state.routes["openai"] = route_config(f"http://litellm.ia.svc:{port}/v1")
+            asked = _count_credentials(h)
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 502 and "não permitido" in r.json()["erro"]
+            assert (asked, checked, up.requests) == ([], [], [])
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "blocked_destination"
+    run(scenario())
+
+
+@pytest.mark.parametrize("bad_url, status", [("http://litellm.ia.svc:4000", 502), ("https://[::1", 503)])
+def test_rota_recusada_nao_derruba_as_outras(bad_url, status):
+    async def scenario():
+        def state(url):
+            portal = RoutedPortal({"r1": bad_url, "r2": url}, ruim=("r1", "x", None), openai=("r2", SECRET, None))
+            return PortalState(portal, clock=Clock())
+
+        async with Harness(state=state) as h:
+            assert (await h.client.get("/ruim/eco")).status_code == status
+            assert (await h.client.get("/openai/eco")).status_code == 200
+            assert len(h.upstream.requests) == 1
+    run(scenario())
+
+
+@pytest.mark.parametrize("ip", [
+    "127.0.0.1", "169.254.169.254", "fd00:ec2::254", "100.100.100.200", "::1", "fe80::1", "0.0.0.0", "::",
+    "224.0.0.1", "ff02::1", "fd00:ec2::254%eth0",
+    "::ffff:169.254.169.254", "::ffff:127.0.0.1", "::ffff:100.100.100.200", "::ffff:127.0.0.1%eth0",
+    "64:ff9b::169.254.169.254", "64:ff9b::100.100.100.200", "2002:a9fe:a9fe::1", "2002:7f00:1::",
+    "::169.254.169.254", "::127.0.0.1",
+])
+@pytest.mark.parametrize("allow_private", [False, True])
+def test_local_e_metadados_recusados_ate_na_rota_interna(ip, allow_private, monkeypatch):
+    _resolve_to(monkeypatch, ip)
+    for host in (ip, "litellm.ia.svc"):
+        with pytest.raises(GatewayError) as exc:
+            run(check_destination(host, 4000, allow_private))
+        assert (exc.value.status, exc.value.outcome) == (502, "blocked_destination")
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_destino_interno_que_passa_a_resolver_para_metadados_nao_busca_a_credencial(scheme, monkeypatch):
+    async def scenario():
+        async with Harness(destination_check=check_destination) as h:
+            h.state.routes["openai"] = route_config(f"{scheme}://litellm.ia.svc:4000", internal=True)
+            asked = _count_credentials(h)
+            _resolve_to(monkeypatch, "10.0.0.5", "169.254.169.254")  # basta um dos endereços ser proibido
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 502 and asked == []
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "blocked_destination"
+    run(scenario())
+
+
+@pytest.mark.parametrize("ip", ["10.0.0.5", "fd12::5", "::ffff:10.0.0.5", "64:ff9b::10.0.0.5", "2002:a00:5::1",
+                                "::10.0.0.5", "100.64.0.9"])
+def test_rede_privada_so_na_rota_interna(ip, monkeypatch):
+    """A rota comum é recusada na conferência; a interna passa dela e chega a buscar a credencial."""
+    async def scenario(internal):
+        async with Harness(destination_check=check_destination) as h:
+            h.state.routes["openai"] = route_config("https://litellm.ia.svc:4000", internal=internal)
+            h.state.value = None  # para antes de conectar
+            asked = _count_credentials(h)
+            _resolve_to(monkeypatch, ip)
+            r = await h.client.get("/openai/eco")
+            return r.status_code, asked
+
+    assert run(scenario(False)) == (502, [])
+    monkeypatch.undo()
+    assert run(scenario(True)) == (503, ["openai"])
+
+
+def test_nat64_de_ipv4_publico_continua_aceito_na_rota_comum():
+    assert run(check_destination("64:ff9b::8.8.8.8", 443, False)) == "64:ff9b::808:808"
+
+
+def test_nome_que_o_resolvedor_nao_aceita_tem_erro_proprio():
+    with pytest.raises(GatewayError) as exc:
+        run(check_destination("a..b", 443, False))
+    assert exc.value.outcome == "upstream_failure"
+
+
+@pytest.mark.parametrize("base_url, port, netloc", [
+    ("http://litellm.ia.svc:4000/v1", 4000, "litellm.ia.svc:4000"),
+    ("http://litellm.ia.svc", 80, "litellm.ia.svc"),
+    ("http://litellm.ia.svc:80", 80, "litellm.ia.svc"),
+    ("http://litellm.ia.svc:443", 443, "litellm.ia.svc:443"),
+    ("https://litellm.ia.svc", 443, "litellm.ia.svc"),
+    ("https://litellm.ia.svc:80", 80, "litellm.ia.svc:80"),
+    ("http://[fd00:0::5]:4000", 4000, "[fd00:0::5]:4000"),
+    ("http://[fd00::5]", 80, "[fd00::5]"),
+])
+def test_host_enviado_e_o_do_cadastro(base_url, port, netloc):
+    async def scenario():
+        sent = []
+
+        async def answer(request):
+            sent.append(request)
+            return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+        async with Harness(destination_check=_pin_loopback) as h:
+            h.state.routes["openai"] = route_config(base_url, internal=True)
+            route = Route.from_config(h.state.routes["openai"])
+            assert (route.scheme, route.port) == (base_url.partition(":")[0], port)
+            client = h.gateway._client_for(route)
+            client._transport = httpx.MockTransport(answer)
+            assert (await h.client.get("/openai/eco")).status_code == 200
+        [request] = sent
+        assert request.headers.get_list("host") == [netloc]
+        default = {"http": 80, "https": 443}[route.scheme]
+        assert (request.url.scheme, request.url.host, request.url.port or default) == (route.scheme, "127.0.0.1", port)
+        assert ("sni_hostname" in request.extensions) == (route.scheme == "https")
+    run(scenario())
+
+
+def test_marca_retirada_vale_na_conferencia_seguinte():
+    async def scenario():
+        async with _http_upstream() as (up, port):
+            clock, portals = Clock(), []
+
+            class MarkedPortal(RoutedPortal):
+                marks = {"interna": True, "openai": False}
+
+                def config(self):
+                    config = super().config()
+                    for route in config["routes"]:
+                        route["internal"] = self.marks[route["alias"]]
+                    config.pop("revision")
+                    return {"revision": json.dumps(config), **config}
+
+            def state(url):
+                portals.append(MarkedPortal({"r1": f"http://litellm.ia.svc:{port}/v1", "r2": url},
+                                            interna=("r1", SECRET, None), openai=("r2", SECRET, None)))
+                return PortalState(portals[0], clock=clock)
+
+            async with Harness(state=state, destination_check=_pin_loopback) as h:
+                assert (await h.client.get("/interna/eco")).status_code == 200
+                portals[0].marks = {"interna": False, "openai": False}
+                clock.now = 6
+                r = await h.client.get("/interna/eco")
+                assert r.status_code == 502 and len(up.requests) == 1
+                assert portals[0].count["credential"] == 1
+                # as outras APIs do sistema seguem atendidas
+                assert (await h.client.get("/openai/eco")).status_code == 200
+    run(scenario())
+
+
+def test_marca_retirada_durante_a_busca_recusa_a_chamada():
+    async def scenario():
+        async with _http_upstream() as (up, port), Harness(destination_check=_pin_loopback) as h:
+            url = f"http://litellm.ia.svc:{port}/v1"
+            h.state.routes["openai"] = route_config(url, internal=True)
+            h.state.on_credential = lambda: h.state.routes.update(openai=route_config(url))
+            assert (await h.client.get("/openai/eco")).status_code == 502
+            assert up.requests == []
+    run(scenario())
+
+
+def test_http_e_https_do_mesmo_host_nao_dividem_cliente():
+    async def scenario():
+        async with Harness() as h:
+            clients = {id(h.gateway._client_for(Route.from_config(route_config(url, internal=True))))
+                       for url in ("http://a.test", "https://a.test", "https://a.test/v1", "https://a.test:8443")}
+            assert len(clients) == 3
+    run(scenario())
+
+
+@pytest.mark.parametrize("rest", ["/@evil.test", "//evil.test/x", "/:443/x", "/https://evil.test", ""])
+def test_caminho_nao_troca_esquema_host_nem_porta(rest):
+    for base in ("http://litellm.ia.svc:443", "http://litellm.ia.svc", "https://litellm.ia.svc:80/v1"):
+        url = build_target(Route.from_config(route_config(base, internal=True)), rest, "")
+        assert httpx.URL(url).copy_with(path="/") == httpx.URL(base).copy_with(path="/")
+
+
+def test_pin_target_http_nao_usa_sni():
+    assert pin_target("http://a.test:4000/v1", "a.test", "10.0.0.5") == ("http://10.0.0.5:4000/v1", {})
