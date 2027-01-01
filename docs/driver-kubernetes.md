@@ -85,6 +85,7 @@ O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que r
 | trocar valor, destino ou limite; revogar ou excluir | não; vale em até 5 segundos |
 | mudar `apiGateway.internalDestinations` | não; o portal reinicia e reaplica a política de rede |
 | mudar `apiGateway.allowPrivateDestinations`, o conteúdo da CA adicional, o endereço interno do portal ou a imagem base | sim, na reconciliação, só os Pods com API ligada (a imagem base recria todos) |
+| retirar do chaveiro a chave mestra anterior ([troca da chave mestra](operacao.md#trocar-a-chave-mestra)) | sim, na reconciliação, os Pods com API ligada cujo gateway ainda usa a chave retirada |
 
 - **Depois de revogar a última API**, o gateway fica no Pod, recusando tudo, até a próxima recriação.
 - **Se o container do gateway cair**, o Pod sai do Service, e a app deixa de responder até o kubelet religá-lo.

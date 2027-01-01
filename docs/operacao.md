@@ -329,7 +329,7 @@ Cada sistema com API externa ativa tem um gateway: no Docker, o container `appai
 
 ### Destinos internos
 
-Por padrão, uma API externa só pode apontar para um endereço `https` público. Para usar um serviço da rede interna, como um LiteLLM no cluster, quem instala o portal declara o destino. Só os declarados podem ser `http` ou ficar em rede privada. Vale nos dois drivers:
+Por padrão, uma API externa só pode apontar para um endereço `https` público. Para usar um serviço da rede interna, como um LiteLLM no cluster, quem instala o portal declara o destino. Só os declarados podem ser `http` ou, sem `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, ficar em rede privada. Vale nos dois drivers:
 
 - **Helm:** `apiGateway.internalDestinations`, uma lista em YAML.
 - **Compose:** `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS`, a mesma lista em JSON, numa linha só.
@@ -367,7 +367,10 @@ Depois do `helm upgrade`, um admin cadastra o segredo em **Administração → S
 - **O sistema precisa estar com o acesso à internet ligado**, mesmo para um destino interno: desligado, o gateway recusa todas as chamadas.
 - **Em `http`, a credencial atravessa a rede em claro.** Prefira `https` quando o serviço oferecer; para um certificado de CA própria, use `apiGateway.extraCa` (`APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE`).
 - **A app alcança o destino direto, sem a credencial.** A política de rede vale para o Pod inteiro. Um serviço que responda sem autenticação fica aberto às apps que o usam.
-- **Para tirar um destino da lista**, desative ou exclua antes a API que o usa. Fora da lista, o gateway recusa as chamadas em até 5 segundos depois de o portal voltar. Mas, com a API ainda ativa, a porta de um destino `https` continua liberada pela regra geral de saída. A de um destino `http` é fechada na reconciliação.
+- **Tirar um destino da lista não é um jeito de cortar o acesso.** Para cortar, desative, revogue ou exclua a API. Com a API ainda ativa, o efeito de sair da lista depende do destino, a partir de 5 segundos depois de o portal voltar:
+  - `http`: o gateway recusa as chamadas, e no Kubernetes a porta é fechada na reconciliação;
+  - `https` em rede privada, sem `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`: o gateway recusa as chamadas, mas no Kubernetes a porta continua liberada pela regra geral de saída;
+  - `https` público, ou em rede privada com essa opção ligada: volta a ser um destino comum e **continua recebendo a credencial**.
 
 ## Trocar a chave mestra
 

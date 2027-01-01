@@ -183,7 +183,7 @@ Regras completas e o que continua aberto em [`docs/seguranca.md`](../../../docs/
 
 Um sistema com API externa ligada ganha no Pod o container `apigateway`, que põe a credencial nas chamadas sem a app vê-la ([ADR 0040](../../../docs/adr/0040-gateway-de-saida-no-kubernetes.md)). Não há o que ligar no chart, nem permissão nova na `Role`. Os valores abaixo só são necessários para destinos da rede interna ou com CA própria.
 
-**Destinos internos.** Um serviço do cluster, como um LiteLLM, só é aceito como destino se for declarado:
+**Destinos internos.** Um serviço do cluster, como um LiteLLM, só é aceito como destino se for declarado (ou, em `https`, com `apiGateway.allowPrivateDestinations`):
 
 ```yaml
 apiGateway:
@@ -197,7 +197,7 @@ apiGateway:
       podPort: 4000       # a do Pod, quando difere da do Service
 ```
 
-Para um destino fora do cluster, use `cidrs` no lugar de `namespace` e `podLabels`. Um item inválido impede o portal de subir, e o log diz qual é. Em `http` a credencial atravessa a rede em claro, e a app alcança o destino direto, sem a credencial. Todos os campos e cuidados em [Destinos internos](../../../docs/operacao.md#destinos-internos).
+Para um destino fora do cluster, use `cidrs` no lugar de `namespace` e `podLabels`. Um item inválido impede o portal de subir, e o log diz qual é. Em `http` a credencial atravessa a rede em claro, e a app alcança o destino direto, sem a credencial. Tirar o destino da lista não corta o acesso de uma API ativa: um destino `https` pode continuar recebendo a credencial. Para cortar, desative, revogue ou exclua a API. Todos os campos e cuidados em [Destinos internos](../../../docs/operacao.md#destinos-internos).
 
 **CA adicional.** Para uma API com certificado de CA corporativa:
 

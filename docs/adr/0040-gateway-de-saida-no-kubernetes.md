@@ -49,6 +49,8 @@ na regra geral de saída, sujeita às faixas negadas da instalação.
 - Em `http`, a credencial atravessa a rede em claro. É escolha de quem instala.
 - Se o container do gateway cair, o Pod sai do Service até o kubelet religá-lo, como já acontece com os outros
   auxiliares.
-- Um destino `https` tirado da lista com a API ainda ativa passa a contar como destino comum: o gateway recusa as
-  chamadas, mas a porta dele segue liberada na regra geral.
+- Tirar um destino da lista não corta o acesso de uma API ainda ativa. O gateway passa a recusar os destinos `http` e
+  os `https` de rede privada sem a opção global. Um `https` público, ou privado com a opção ligada, volta a ser
+  destino comum e continua recebendo a credencial. A porta de todo destino `https` segue liberada na regra geral. Para
+  cortar, a API precisa ser desativada, revogada ou excluída.
 - Nenhuma permissão nova no cluster.
