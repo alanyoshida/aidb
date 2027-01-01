@@ -1,9 +1,8 @@
 """Segredos externos e gateway de saída (change gateway-de-segredos-externos).
 
 - Catálogo (D1, spec external-secrets): só admin cria, edita, troca o valor e exclui. O valor é
-  cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo, exceto `gateway_routes`, que
-  só o provisionamento do sidecar chama. Ao gateway que o pede numa rota selada, quem entrega o
-  valor é `gateway_delivery.credential_for`.
+  cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo. Ao gateway que o pede numa
+  rota selada, quem entrega o valor é `gateway_delivery.credential_for`.
 - Autorização por sistema (spec external-secret-access): o admin autoriza com um limite de
   chamadas por minuto e um alias, que vira `EXTERNAL_API_<ALIAS>` na app; o dono liga e desliga.
 - Ativação só em sistema que isola o agente do gateway (D3) e num driver que oferece o gateway (D13).
@@ -39,7 +38,7 @@ from ..models import (
     utcnow,
 )
 from ..rbac import manages_system
-from ..security import decrypt_secret, encrypt_secret
+from ..security import encrypt_secret
 from . import audit
 from .systems import NotPermitted
 
@@ -357,8 +356,8 @@ def delete_secret(secret_id: str, actor: User | None = None) -> None:
         s.flush()
         s.delete(secret)
     _audit(actor, "external_secret.delete", secret_id, {"nome": name})
-    # o alias some do ambiente da app: recria o sistema (e o gateway junto)
-    _refresh_systems(affected)
+    # como na revogação: o alias sai do ambiente da app na próxima recriação
+    refresh_gateways(affected)
 
 
 def _active_system_ids(s, secret_id: str) -> list[str]:
@@ -485,7 +484,7 @@ def revoke_grant(grant_id: str, actor: User | None = None) -> None:
         s.delete(grant)
     _audit(actor, "external_secret.revoke", secret_id, {"nome": name, "alias": alias}, system_id=system_id)
     if was_active:
-        # efeito imediato só no gateway (D6); o alias sai do ambiente da app na próxima recriação
+        # o gateway deixa de atender o alias; ele sai do ambiente da app na próxima recriação
         refresh_gateways([system_id])
 
 
@@ -654,20 +653,6 @@ def app_env(system_id: str) -> dict[str, str]:
     return {env_name(a.alias_key): gateway_url(a.alias_key) for a in _active_apis(system_id)}
 
 
-def gateway_routes(system_id: str) -> list[dict]:
-    """Rotas do sidecar, com o cabeçalho já montado com o valor decifrado. Só o provisionamento do
-    sidecar chama isto, e o resultado vai só para o ambiente do sidecar (spec external-api-gateway,
-    requirement "Segredo fora do container do sistema")."""
-    return [
-        {
-            "alias": a.alias_key.lower(), "secret_name": a.secret_name, "base_url": a.base_url,
-            "header_name": a.header_name, "header_value": a.header_prefix + decrypt_secret(a.value_encrypted),
-            "max_rpm": a.max_rpm,
-        }
-        for a in _active_apis(system_id)
-    ]
-
-
 def agent_context(system_id: str) -> list[dict]:
     """O que o agente precisa para escrever a app (D12): nunca o valor."""
     return [
@@ -709,8 +694,10 @@ def _lock_for(system_id: str) -> threading.Lock:
 
 
 def refresh_gateways(system_ids: list[str]) -> None:
-    """Recria só o sidecar do gateway (D6): revogação, edição do segredo, limite, toggle de internet.
-    Fora do request e serializado por sistema."""
+    """Confere o sidecar do gateway depois de revogar, excluir, editar o segredo, mudar o limite ou o
+    acesso à internet. O vigente busca a mudança no portal e não é tocado; só é trocado o de chave
+    não vigente, que pode ser do modelo antigo, com os valores no ambiente. Fora do request e
+    serializado por sistema."""
     ids = list(dict.fromkeys(system_ids))
     if not ids:
         return
@@ -732,7 +719,7 @@ def refresh_gateways(system_ids: list[str]) -> None:
 
 
 def _refresh_systems(system_ids: list[str]) -> None:
-    """Ativar, desativar e excluir mudam `EXTERNAL_API_*` no ambiente da app: recria o sistema
+    """Ativar e desativar mudam `EXTERNAL_API_*` no ambiente da app: recria o sistema
     (mesmo caminho das conexões), o que recria o gateway junto."""
     from .connections import _refresh_systems as refresh
 

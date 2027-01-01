@@ -687,15 +687,12 @@ def apigateway_sidecar_name(slug: str) -> str:
     return f"{system_container_name(slug)}-apigw"
 
 
-def api_gateway_sidecar_env(system: System) -> dict[str, str] | None:
-    """Ambiente do sidecar do gateway de saída (change gateway-de-segredos-externos, D6): rotas com o
-    cabeçalho já montado (o único lugar onde o valor do segredo existe fora do portal), limite e o
-    estado do acesso à internet. None quando o sistema não tem nenhuma API externa ativa."""
-    from .services.external_secrets import API_GATEWAY_PORT, gateway_routes
+def api_gateway_sidecar_env(system: System, key: str) -> dict[str, str]:
+    """Ambiente do sidecar do gateway de saída (change gateway-credencial-sob-demanda): `key` é a
+    chave com que ele busca no portal as rotas, o estado da internet e as credenciais. Nada disso
+    vai no ambiente, e por isso mudar qualquer um deles não recria o sidecar."""
+    from .services.external_secrets import API_GATEWAY_PORT
 
-    routes = gateway_routes(system.id)
-    if not routes:
-        return None
     settings = get_settings()
     extra_ca = ""
     if settings.api_gateway_extra_ca_file:
@@ -708,18 +705,19 @@ def api_gateway_sidecar_env(system: System) -> dict[str, str] | None:
     return {
         "SYSTEM_ID": system.id,
         "LISTEN_PORT": str(API_GATEWAY_PORT),
-        "GATEWAY_ROUTES": json.dumps(routes),
-        "INTERNET_ENABLED": "true" if system.internet_enabled else "false",
         "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true" if settings.api_gateway_allow_private_destinations else "false",
         "GATEWAY_EXTRA_CA_PEM": extra_ca,
         "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
-        "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN": settings.api_gateway_service_token,
+        "APPAIFORGE_API_GATEWAY_KEY": key,
     }
 
 
+@_holding_system_lock
 def refresh_api_gateway(system: System) -> None:
-    """Recria só o sidecar do gateway (revogação, edição do segredo, limite, toggle de internet) —
-    sem tocar o container do sistema. Delega ao driver ativo."""
+    """Deixa o sidecar do gateway como o sistema precisa, sem tocar o container dele: cria o ausente,
+    troca o que tem chave não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
+
+    Com a trava do sistema: duas trocas ao mesmo tempo girariam a chave uma da outra."""
     if not system.container_id:
         return
     from .drivers import get_driver
