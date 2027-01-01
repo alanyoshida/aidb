@@ -54,7 +54,8 @@ def test_campos_e_padroes(declarar):
 BASE = {"host": "api.interna", "port": 443}
 
 
-@pytest.mark.parametrize("raw", ["{", "{}", "null", '"texto"', "3"])
+@pytest.mark.parametrize("raw", ["{", "{}", "null", '"texto"', "3", "[" * 200_000, "[" + "9" * 5000 + "]"],
+                         ids=lambda raw: raw[:6])
 def test_json_que_nao_e_lista_e_recusado(raw):
     with pytest.raises(InvalidInternalDestinations, match=ENV) as erro:
         load(raw)
@@ -102,6 +103,13 @@ def test_json_que_nao_e_lista_e_recusado(raw):
     ({**BASE, "namespace": 1}, ".namespace"),
     ({**BASE, "podLabels": {"app": "litellm"}}, ".namespace"),
     ({**BASE, "podLabels": {"app": "litellm"}, "namespace": ""}, ".namespace"),
+    *(({**BASE, "namespace": ns, "podLabels": {"app": "litellm"}}, ".namespace")
+      for ns in ("IA", "ia_x", "-ia", "ia-", "ia.b", "ia\n", "a" * 64)),
+    *(({**BASE, "namespace": "ia", "podLabels": {chave: "litellm"}}, ".podLabels")
+      for chave in ("", "app litellm", "-app", "app-", "/app", "exemplo.com/", "a/b/c", "Exemplo.com/app",
+                    "exemplo..com/app", "ação", "a" * 64, "a" * 254 + "/app")),
+    *(({**BASE, "namespace": "ia", "podLabels": {"app": valor}}, ".podLabels")
+      for valor in ("lite llm", "-x", "x-", "a/b", "ação", "x\n", "a" * 64)),
     ({"host": "PRIMEIRO.interna", "port": 443, "scheme": "https"}, ""),
 ])
 def test_item_invalido_diz_o_indice_e_o_campo(item, campo):
@@ -110,7 +118,26 @@ def test_item_invalido_diz_o_indice_e_o_campo(item, campo):
     assert str(erro.value).startswith(f"{ENV}[1]{campo}: ")
 
 
+def test_namespace_e_rotulos_no_limite_do_kubernetes():
+    rotulos = {"app.kubernetes.io/name": "LiteLLM_1.2-x", "a" * 63: "b" * 63, "a" * 253 + "/Nome_1.x": "", "x": "1"}
+    [destino] = load(json.dumps([{**BASE, "namespace": "a" * 63, "podLabels": rotulos}]))
+    assert (destino.namespace, destino.pod_labels) == ("a" * 63, rotulos)
+
+
+@pytest.mark.parametrize("raw", [
+    '[{"host": "api.interna", "port": 443, "port": 8443}]',
+    '[{"host": "api.interna", "port": 443, "namespace": "ia", "podLabels": {"app": "a", "app": "b"}}]',
+])
+def test_chave_json_repetida_e_recusada(raw):
+    with pytest.raises(InvalidInternalDestinations, match="repetida") as erro:
+        load(raw)
+    assert str(erro.value).startswith(f"{ENV}: ")
+
+
 @pytest.mark.parametrize("cidr", [
+    "64:ff9b::/96", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:0/104", "64:ff9b::6464:64c8/128", "2002::/16",
+    "2002:a9fe::/32", "2002:7f00:1::/48", "::/96", "::a9fe:a9fe/128", "::7f00:1", "64:ff9b:1::/48",
+    "64:ff9b:1:5::/64", "64::/16",
     "0.0.0.0/0", "::/0", "127.0.0.0/8", "127.0.0.1", "126.0.0.0/7", "::1", "169.254.0.0/16",
     "169.254.169.254/32", "169.254.10.0/24", "168.0.0.0/6", "fe80::/10", "fe80::1/128", "fd00:ec2::254",
     "fd00::/8", "100.100.100.200/32", "100.64.0.0/10", "::ffff:0:0/96", "::ffff:169.254.169.254/128",
@@ -122,7 +149,8 @@ def test_faixa_que_toca_loopback_ou_metadados_e_recusada(cidr):
 
 
 def test_faixas_privadas_comuns_sao_aceitas():
-    faixas = ["10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24", "100.100.100.0/25", "fd00:1::/32"]
+    faixas = ["10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24", "100.100.100.0/25", "fd00:1::/32", "64:ff9b::a00:0/104",
+              "2002:a00::/24", "::ffff:10.0.0.0/104"]
     [destino] = load(json.dumps([{**BASE, "cidrs": faixas}]))
     assert destino.cidrs == tuple(faixas)
 
@@ -211,6 +239,8 @@ def test_destino_declarado_passa_pelas_demais_checagens(declarar, url):
     "127.0.0.1", "169.254.169.254", "fd00:ec2::254", "100.100.100.200", "::1", "::ffff:169.254.169.254",
     "::ffff:127.0.0.1", "::ffff:100.100.100.200", "fe80::1", "224.0.0.1", "ff02::1", "0.0.0.0", "::",
     "fd00:ec2::254%eth0",
+    "64:ff9b::169.254.169.254", "64:ff9b::a9fe:a9fe", "64:ff9b::100.100.100.200", "2002:a9fe:a9fe::1",
+    "2002:7f00:1::", "::169.254.169.254", "::127.0.0.1", "64:ff9b:1::1", "64:ff9b:1:a00:5::",
 ])
 def test_local_e_metadados_nunca(ip):
     assert is_metadata_or_local(ip)
@@ -221,6 +251,32 @@ def test_local_e_metadados_nunca(ip):
             validate_base_url(f"https://[{ip}]" if ":" in ip else f"https://{ip}", allow_private=allow_private)
 
 
-@pytest.mark.parametrize("ip", ["10.0.0.5", "100.100.100.201", "fd00::1", "8.8.8.8", "::ffff:10.0.0.5"])
+@pytest.mark.parametrize("ip", ["10.0.0.5", "100.100.100.201", "fd00::1", "8.8.8.8", "::ffff:10.0.0.5",
+                                "64:ff9b::10.0.0.5", "2002:a00:5::1", "::10.0.0.5"])
 def test_rede_privada_comum_nao_e_local_nem_metadados(ip):
     assert not is_metadata_or_local(ip)
+
+
+@pytest.mark.parametrize("ip", ["64:ff9b::10.0.0.5", "2002:a00:5::1", "::10.0.0.5", "::ffff:10.0.0.5"])
+def test_ipv4_privado_embutido_so_com_destinos_privados_liberados(ip):
+    with pytest.raises(InvalidSecret, match="rede privada"):
+        validate_base_url(f"https://[{ip}]", allow_private=False)
+    assert validate_base_url(f"https://[{ip}]", allow_private=True)
+
+
+def test_nat64_de_ipv4_publico_segue_aceito():
+    assert validate_base_url("https://[64:ff9b::808:808]", allow_private=False) == "https://[64:ff9b::808:808]"
+
+
+@pytest.mark.parametrize("host", ["127.1", "0x7f.1", "2130706433", "0x7f000001", "8.8.8.8.", "127.0.0.1.",
+                                  "ação.exemplo.com", "a..b", "api.exemplo.com%41"])
+@pytest.mark.parametrize("allow_private", [False, True])
+def test_cadastro_recusa_host_disfarcado(host, allow_private):
+    with pytest.raises(InvalidSecret):
+        validate_base_url(f"https://{host}/v1", allow_private=allow_private)
+
+
+@pytest.mark.parametrize("host", ["api.exemplo.com.", "xn--ao-eja4a.exemplo.com", "1password.com", "api_x.exemplo.com",
+                                  "8.8.8.8"])
+def test_cadastro_segue_aceitando_nomes_comuns(host):
+    assert validate_base_url(f"https://{host}", allow_private=False) == f"https://{host}"

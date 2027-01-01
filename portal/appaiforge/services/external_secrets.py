@@ -27,7 +27,14 @@ from sqlalchemy import delete, select
 from ..auth import current_identity
 from ..config import get_settings
 from ..db import session_scope
-from ..internal_destinations import DEFAULT_PORTS, is_metadata_or_local, is_metadata_or_local_name, match
+from ..internal_destinations import (
+    DEFAULT_PORTS,
+    is_metadata_or_local,
+    is_metadata_or_local_name,
+    is_plain_host,
+    is_private,
+    match,
+)
 from ..models import (
     ExecutionMode,
     ExternalApiCall,
@@ -111,7 +118,7 @@ def _host_is_blocked(host: str, allow_private: bool) -> bool:
             return True
         # nome sem domínio é serviço da rede interna (postgres, portal...): só com allow_private
         return "." not in name and not allow_private
-    return is_metadata_or_local(ip) or (not allow_private and not ip.is_global)
+    return is_metadata_or_local(ip) or (not allow_private and is_private(ip))
 
 
 def validate_base_url(url: str, *, allow_private: bool | None = None) -> str:
@@ -136,6 +143,8 @@ def validate_base_url(url: str, *, allow_private: bool | None = None) -> str:
     host = parts.hostname or ""
     if not host:
         raise InvalidSecret("o destino precisa ter um host")
+    if not is_plain_host(host):
+        raise InvalidSecret("host do destino inválido: use um nome sem acentos ou um endereço IP completo")
     if port is not None and not 1 <= port <= 65535:
         raise InvalidSecret("porta do destino inválida")
     if any(seg in ("..", ".") for seg in parts.path.split("/")) or "\\" in parts.path:

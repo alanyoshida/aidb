@@ -1147,7 +1147,7 @@ def test_rota_recusada_nao_derruba_as_outras(bad_url, status):
     "224.0.0.1", "ff02::1", "fd00:ec2::254%eth0",
     "::ffff:169.254.169.254", "::ffff:127.0.0.1", "::ffff:100.100.100.200", "::ffff:127.0.0.1%eth0",
     "64:ff9b::169.254.169.254", "64:ff9b::100.100.100.200", "2002:a9fe:a9fe::1", "2002:7f00:1::",
-    "::169.254.169.254", "::127.0.0.1",
+    "::169.254.169.254", "::127.0.0.1", "64:ff9b:1::1", "64:ff9b:1:808:8:800::",
 ])
 @pytest.mark.parametrize("allow_private", [False, True])
 def test_local_e_metadados_recusados_ate_na_rota_interna(ip, allow_private, monkeypatch):

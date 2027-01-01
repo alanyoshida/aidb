@@ -159,11 +159,14 @@ class TokenBucket:
         return (1 - self.tokens) / self.rate
 
 
-# Metadados de nuvem em faixas privadas comuns: AWS por IPv6 e Alibaba Cloud. O portal tem a mesma lista.
+# Metadados de nuvem em faixas privadas comuns: AWS por IPv6 e Alibaba Cloud. As três listas abaixo e
+# `_ip_readings` têm cópia no portal (`internal_destinations`).
 _METADATA_IPS = {ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")}
 # Faixas IPv6 que trazem um IPv4 dentro, com os bits à direita dele: mapeado, NAT64, 6to4 e o antigo `::a.b.c.d`
 _IPV4_CARRIERS = tuple((ipaddress.ip_network(network), shift) for network, shift in (
     ("::ffff:0:0/96", 0), ("64:ff9b::/96", 0), ("2002::/16", 80), ("::/96", 0)))
+# NAT64 local (RFC 8215): a posição do IPv4 embutido varia com a rede, e não há como conferi-lo
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 
 def _ip_readings(ip: ipaddress._BaseAddress) -> list[ipaddress._BaseAddress]:
@@ -179,7 +182,7 @@ def _ip_readings(ip: ipaddress._BaseAddress) -> list[ipaddress._BaseAddress]:
 def _ip_blocked(ip: ipaddress._BaseAddress, allow_private: bool) -> bool:
     return any(
         reading.is_loopback or reading.is_unspecified or reading.is_multicast or reading.is_link_local
-        or reading in _METADATA_IPS or not (allow_private or reading.is_global)
+        or reading in _METADATA_IPS or reading in _LOCAL_NAT64 or not (allow_private or reading.is_global)
         for reading in _ip_readings(ip))
 
 

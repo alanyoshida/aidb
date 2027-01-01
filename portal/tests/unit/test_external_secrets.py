@@ -217,6 +217,16 @@ def test_allow_private_aceita_rede_privada_e_nome_sem_dominio_mas_nunca_loopback
             es.validate_base_url(url, allow_private=True)
 
 
+def test_segredo_ja_cadastrado_com_host_recusado_segue_no_catalogo(ctx):
+    sid = _secret(ctx)
+    _grant(ctx, sid, ctx["x"])
+    with session_scope() as s:
+        s.get(ExternalSecret, sid).base_url = "https://127.1/v1"
+    assert [x["base_url"] for x in es.list_secrets()] == ["https://127.1/v1"]
+    assert [x["base_url"] for x in es.list_system_secrets(ctx["x"].id)] == ["https://127.1/v1"]
+    es.delete_secret(sid, actor=ctx["admin"])
+
+
 @pytest.mark.parametrize("name", ["Authorization", "X-Api-Key", "api-key"])
 def test_cabecalho_valido(name):
     assert es.validate_header_name(name) == name
