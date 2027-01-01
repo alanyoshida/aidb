@@ -251,6 +251,7 @@ def test_record_usage_idempotente(owner_system):
         assert len(rows) == 1
         assert rows[0].input_tokens == 10 and rows[0].output_tokens == 5
         assert rows[0].cost == pytest.approx(0.002)
+        assert (rows[0].user_id, rows[0].user_email) == (editor.id, editor.email)
     assert record_usage(dict(payload, id="evt-2")) is True
 
 

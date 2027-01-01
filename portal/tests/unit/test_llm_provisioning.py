@@ -72,6 +72,14 @@ def test_provedor_openai_compatible(editor, tmp_path):
     assert block["npm"] == "@ai-sdk/openai-compatible"
     assert block["options"]["baseURL"] == "https://api.minha.ai/v1"
     assert set(block["models"]) == {"m1", "m2"}
+    # sem declarar a variável, o opencode chamava o provedor sem credencial
+    assert block["env"] == list(_credencial(system))
+
+
+def _credencial(system) -> dict:
+    from appaiforge.provisioning import _broker_credential_env
+
+    return _broker_credential_env(system)
 
 
 def test_provider_env_usa_env_name_do_catalogo(editor):

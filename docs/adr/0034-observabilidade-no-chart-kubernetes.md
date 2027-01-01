@@ -65,7 +65,7 @@ o mesmo nome que a borda das apps vai usar. Permissões: um `ClusterRole` só co
 - Recursos por sistema passam a ter dois caminhos: Prometheus pelo cAdvisor no Docker (ADR 0026) e o
   destino OTLP no cluster. Unificar fica para quando o operador escolher o backend de métricas de
   produção.
-- O broker continua fora do chart. Implantado à parte, ele aponta para o Service do Collector.
+- (Mudou na change `broker-no-chart`: o chart pode subir o broker, já ligado ao Collector.) O broker continua fora do chart. Implantado à parte, ele aponta para o Service do Collector.
 - O agente liga o feature gate `receiver.kubeletstats.enableCPUUsageMetrics`: CPU sai como uso em
   núcleos (`k8s.pod.cpu.usage`), não como a `*.cpu.utilization` que o `kubeletstats` 0.112 marca
   como obsoleta. Verificado num cluster kind contra o APM Server 9.5.6 de teste.

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import session_scope
-from ..models import TokenUsage
+from ..models import AgentRun, TokenUsage
 
 
 def _as_int(value) -> int:
@@ -76,6 +76,9 @@ def record_usage(payload: dict) -> bool:
         ).scalar_one_or_none()
         if existing is not None:
             return False
+        run = s.get(AgentRun, data["run_id"])
+        if run is not None:  # quem pediu a execução, como na contagem feita sem o broker
+            data.update(user_id=run.user_id, user_email=run.user_email)
         s.add(TokenUsage(**data))
         try:
             s.flush()

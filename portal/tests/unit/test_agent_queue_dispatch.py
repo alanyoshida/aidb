@@ -150,6 +150,20 @@ def test_usage_nao_e_contado_em_dobro_no_banco(editor, fake_workspace):
     assert rows[0].output_tokens == 10
 
 
+def test_com_o_broker_o_uso_vem_so_do_litellm(editor, fake_workspace, monkeypatch):
+    from appaiforge.config import get_settings
+    from appaiforge.models import TokenUsage
+    from sqlalchemy import select
+
+    monkeypatch.setattr(get_settings(), "inference_broker_enabled", True)
+    queue = AgentQueue(ScriptedHarness())
+    system = create_system(editor, "Dispatch3", "dispatch-usage-broker")
+    run = queue.enqueue(system.id, editor.id, "faça algo", chat_session_id=None)
+    _wait_run(queue, run.id)
+    with session_scope() as s:
+        assert s.execute(select(TokenUsage).where(TokenUsage.run_id == run.id)).scalars().all() == []
+
+
 class NonBashPermissionHarness(HarnessPort):
     """Simula o opencode pedindo permissão para algo que não é bash/SQL
     (ex.: external_directory) — bug relatado: virava "comando de banco" vazio."""

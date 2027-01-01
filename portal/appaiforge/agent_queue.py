@@ -485,7 +485,8 @@ class AgentQueue:
                                 span.set_attribute("file", event.meta["file"])
                             span.set_attribute("status", status)
                             span.end()
-            if event.kind == "usage":
+            # com o broker, o uso vem do LiteLLM (`record_usage`): gravar aqui também somaria em dobro
+            if event.kind == "usage" and not get_settings().inference_broker_enabled:
                 # nem todo provedor reporta modelo no evento; cai para o config do sistema
                 provider = event.meta.get("provider") or system_dict["provider"]
                 model = event.meta.get("model") or system_dict["model"]

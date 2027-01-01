@@ -76,14 +76,14 @@ def test_secrets_de_pull_dos_pods_de_sistema():
     assert [r.name for r in refs] == ["registro-a", "registro-b"]
 
 
-def _pod(images: dict, secrets: list[str]):
+def _pod(images: dict, secrets: list[str], annotations: dict | None = None):
     from types import SimpleNamespace
 
     return SimpleNamespace(spec=SimpleNamespace(
         containers=[SimpleNamespace(name=n, image=i, volume_mounts=[SimpleNamespace(mount_path="/etc/httpsproxy")]
                                     if n == "httpsproxy" else None) for n, i in images.items()],
         image_pull_secrets=[SimpleNamespace(name=s) for s in secrets] or None,
-    ))
+    ), metadata=SimpleNamespace(annotations=annotations))
 
 
 def test_divergencia_de_spec_recria_o_pod(monkeypatch):
@@ -96,7 +96,8 @@ def test_divergencia_de_spec_recria_o_pod(monkeypatch):
 
     monkeypatch.setattr(systems, "get_system", lambda sid: SimpleNamespace(agent_profile="opencode"))
     monkeypatch.setattr(external_secrets, "has_active_apis", lambda sid: False)
-    settings = SimpleNamespace(base_image="r/base:2", claude_code_image="r/cc:2", k8s_image_pull_secrets="reg")
+    settings = SimpleNamespace(base_image="r/base:2", claude_code_image="r/cc:2", k8s_image_pull_secrets="reg",
+                               inference_broker_enabled=False, inference_broker_url="http://broker:4001")
     monkeypatch.setattr("appaiforge.config.get_settings", lambda: settings)
     current = {"agent": "r/base:2", "git": "r/base:2", "httpsproxy": "r/base:2"}
 
@@ -106,3 +107,11 @@ def test_divergencia_de_spec_recria_o_pod(monkeypatch):
     assert "git" in kubernetes_driver._spec_drift(_pod(old_git, ["reg"]), "s", settings)
     old_agent = {**current, "agent": "appaiforge/base:0.1.0"}
     assert "agent" in kubernetes_driver._spec_drift(_pod(old_agent, ["reg"]), "s", settings)
+
+    # ligar o broker recria o Pod que fala direto com o provedor; desligar, o contrário (broker-no-chart)
+    settings.inference_broker_enabled = True
+    assert "provedor -> http://broker:4001" in kubernetes_driver._spec_drift(_pod(current, ["reg"]), "s", settings)
+    com_broker = _pod(current, ["reg"], {"appaiforge.inference": "http://broker:4001"})
+    assert kubernetes_driver._spec_drift(com_broker, "s", settings) == ""
+    settings.inference_broker_enabled = False
+    assert "acesso ao LLM" in kubernetes_driver._spec_drift(com_broker, "s", settings)

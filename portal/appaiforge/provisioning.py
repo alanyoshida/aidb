@@ -416,6 +416,9 @@ def write_opencode_config(system: System, config_dir: str, manifest: list[dict])
             provider_id: {
                 "npm": "@ai-sdk/openai-compatible",
                 "name": provider["label"],
+                # o opencode só procura a credencial no ambiente de um provedor que não conhece se a
+                # variável for declarada; sem isto, chamava sem chave nenhuma
+                "env": [provider["env_name"]],
                 "options": {"baseURL": base_url},
                 "models": models,
             }

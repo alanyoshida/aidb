@@ -499,7 +499,7 @@ def _render_network(system, user) -> None:
         off_notice = "desabilitado — só o broker de inferência continua alcançável"
         internet_help = (
             "Desligado, o proxy de saída não libera nenhum destino externo; o broker de inferência "
-            "(quando habilitado) não é afetado — ele nunca passa por este proxy."
+            "(quando habilitado) continua alcançável."
         )
         restricted_help = (
             "Ligado, substitui a allow-list padrão (provedor de LLM/broker + registros de pacote) "
