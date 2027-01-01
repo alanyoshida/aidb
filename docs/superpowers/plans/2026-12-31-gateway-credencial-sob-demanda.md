@@ -208,11 +208,11 @@ Para `PortalClient`, com um servidor HTTP local: `test_trafego_nao_contem_chave_
 
 **Produz:**
 - `Route` troca `header_value` por `header_prefix` e `credential_revision`, e perde `secret_markers`. Função `secret_markers(value: str, prefix: str) -> list[bytes]`: valor e cabeçalho inteiro, só os com 8 ou mais caracteres.
-- `Gateway(state, **opções atuais menos internet_enabled)`. Ordem em `_serve`: `state.refresh()`, rota (404), `build_target`, internet, limite, destino, credencial, envio. `CredentialUnavailable` vira `GatewayError(503, "a credencial desta API não está disponível agora", "credential_unavailable")`.
+- `Gateway(state, **opções atuais menos internet_enabled)`. Ordem em `_serve`: `state.refresh()`, rota (404), `build_target`, internet, limite, destino, credencial, releitura da rota, envio. `credential()` pode reler a configuração: se `state.routes[alias]` já não é a rota usada para montar o endereço e conferir o destino, recomeça a partir da rota uma única vez, sem gastar outra ficha; se mudar de novo, 503 `credential_unavailable`. `refresh()` roda em toda requisição, antes de ler qualquer campo do estado. `CredentialUnavailable` vira `GatewayError(503, "a credencial desta API não está disponível agora", "credential_unavailable")`.
 - Limite: um `TokenBucket` por alias, criado sob demanda. Mudou `max_rpm`: capacidade e reposição novas, fichas = `min(atuais, nova capacidade)`. Alias que sumiu perde o balde.
 - Status 401 do destino chama `state.rejected(alias)`; a resposta segue para a app.
 - `PortalRecorder(portal: PortalClient, *, interval, batch, log)` envia por `portal.call("calls", {"calls": [...]})`; falha perde só o lote, como hoje.
-- `sidecar.py` lê `SYSTEM_ID`, `APPAIFORGE_API_GATEWAY_KEY`, `APPAIFORGE_PORTAL_INTERNAL_URL`, `LISTEN_PORT`, `GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, `GATEWAY_EXTRA_CA_PEM`. Somem `GATEWAY_ROUTES`, `INTERNET_ENABLED`, `routes_from_env`. Sem chave, sai com código 1 e mensagem que não a imprime.
+- `sidecar.py` lê `SYSTEM_ID`, `APPAIFORGE_API_GATEWAY_KEY`, `APPAIFORGE_PORTAL_INTERNAL_URL`, `LISTEN_PORT`, `GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, `GATEWAY_EXTRA_CA_PEM`. Somem `GATEWAY_ROUTES`, `INTERNET_ENABLED`, `routes_from_env`. Sem chave, sai com código 1 e mensagem que não a imprime. Ao encerrar, para de atender, depois `PortalState.aclose()`, depois `PortalClient.aclose()`.
 - Dockerfile: `httpx==0.28.1 cryptography==51.0.1` na mesma linha (hoje ela vem só por dependência indireta).
 
 - [ ] **Passo 1:** adaptar o `Harness` de `test_gateway.py` a um `FakeState` com uma rota e o valor `SECRET`, sem afrouxar nenhuma asserção existente, e acrescentar:
@@ -224,6 +224,7 @@ def test_reler_a_configuracao_nao_devolve_fichas():      # max_rpm=2: 2 chamadas
 def test_reduzir_o_limite_vale_na_proxima_chamada():
 def test_401_do_destino_chega_a_app_e_marca_a_credencial():
 def test_chamada_em_fluxo_termina_mesmo_com_revogacao():
+def test_destino_trocado_durante_a_busca_nao_recebe_a_chave_nova():   # PortalState real + FakePortal; o destino antigo não recebe nada
 def test_sidecar_sem_chave_sai_com_erro_sem_imprimir_ambiente():
 ```
 
