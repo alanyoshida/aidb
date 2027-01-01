@@ -23,4 +23,4 @@ O passo a passo de cada tarefa está em `docs/superpowers/plans/2026-12-31-gatew
 - [x] 5.1 Integração e E2E com Docker real, inclusive tráfego observado e portal fora do ar
 - [x] 5.2 Unitários e componentes, `detect_changes` e arquivamento da change (ajustando o Purpose de `external-secret-access`)
 
-BDD: no CI do PR. Variantes Kubernetes da integração: não rodaram nesta change, que não altera aquele driver.
+BDD: no CI do PR. Integração com Kubernetes: rodou no cluster kind depois da abertura do PR, com a imagem base desta change; o teste contra o portal instalado no cluster foi pulado.
