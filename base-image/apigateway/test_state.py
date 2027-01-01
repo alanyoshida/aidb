@@ -715,8 +715,9 @@ class PortalServer:
     """Servidor HTTP em loopback. `answer(pedido aberto, corpo selado)` devolve (status, corpo) ou
     (status, corpo, cabeçalhos extras)."""
 
-    def __init__(self, answer):
+    def __init__(self, answer, key: str = KEY):
         self.answer = answer
+        self.key = key
         self.requests: list[tuple[str, dict, dict]] = []
         self.traffic = b""
 
@@ -726,7 +727,7 @@ class PortalServer:
             lines = head.decode().split("\r\n")
             headers = {n.lower(): v.strip() for n, _, v in (line.partition(":") for line in lines[1:] if line)}
             body = await reader.readexactly(int(headers["content-length"]))
-            request = json.loads(Fernet(KEY).decrypt(body, ttl=60))
+            request = json.loads(Fernet(self.key).decrypt(body, ttl=60))
             self.requests.append((lines[0], headers, request))
             status, content, *extra = self.answer(request, body)
             response = (f"HTTP/1.1 {status} X\r\ncontent-length: {len(content)}\r\nconnection: close\r\n"
@@ -740,7 +741,7 @@ class PortalServer:
     async def __aenter__(self):
         self.server = await asyncio.start_server(self.handle, "127.0.0.1", 0)
         self.url = f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
-        self.client = PortalClient(self.url + "/", "sistema-1", KEY)
+        self.client = PortalClient(self.url + "/", "sistema-1", self.key)
         return self
 
     async def __aexit__(self, *exc):
@@ -748,8 +749,8 @@ class PortalServer:
         self.server.close()
 
 
-def reply_with(payload: dict):
-    return lambda request, _: (200, seal({**payload, "nonce": request["nonce"], "reply": request["op"]}))
+def reply_with(payload: dict, key: str = KEY):
+    return lambda request, _: (200, seal({**payload, "nonce": request["nonce"], "reply": request["op"]}, key))
 
 
 def test_trafego_nao_contem_chave_nem_valor():

@@ -9,19 +9,28 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import os
+import signal
 import ssl
+import subprocess
+import sys
 import tempfile
 import time
 
 import httpx
 import pytest
 from cryptography import x509
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from gateway import Gateway, GatewayError, PortalRecorder, Route, TokenBucket, build_target, check_destination, serve
-from sidecar import routes_from_env
+import sidecar
+from gateway import (Gateway, GatewayError, PortalRecorder, Route, TokenBucket, build_target, check_destination,
+                     secret_markers, serve)
+from portal import PortalClient, PortalDenied, PortalUnavailable
+from state import Credential, CredentialUnavailable, PortalState, RouteConfig
+from test_state import Clock, FakePortal, PortalServer, reply_with
 
 SECRET = "sk-valor-de-teste-que-nunca-pode-vazar"
 HEADER_VALUE = "Bearer " + SECRET
@@ -138,6 +147,8 @@ class Upstream:
             send("200 OK", b"{}", f"x-echo: {auth}\r\n")
         elif path == "/v1/erro":
             send("500 Internal Server Error", b'{"erro":"do destino"}')
+        elif path == "/v1/nao-autorizado":
+            send("401 Unauthorized", b'{"erro":"chave recusada"}')
         elif path == "/v1/lento":
             await asyncio.sleep(5)
         elif path == "/v1/stream":
@@ -165,8 +176,41 @@ async def _allow_all(host, port, allow_private):
     return None
 
 
+def route_config(base_url: str, **changes) -> RouteConfig:
+    return RouteConfig(**{"alias": "openai", "secret_name": "OpenAI", "base_url": base_url,
+                          "header_name": "Authorization", "header_prefix": "Bearer ", "max_rpm": 600,
+                          "credential_revision": "r1", **changes})
+
+
+class FakeState:
+    """O que o gateway usa de `PortalState`, com uma rota e o valor `SECRET`. `on_credential` roda
+    dentro de `credential()`, como uma releitura da configuração."""
+
+    def __init__(self, route: RouteConfig, internet_enabled: bool = True):
+        self.routes = {route.alias: route}
+        self.internet_enabled = internet_enabled
+        self.value: str | None = SECRET
+        self.on_credential = lambda: None
+        self.refreshes = 0
+        self.rejections: list[str] = []
+
+    async def refresh(self) -> None:
+        self.refreshes += 1
+
+    async def credential(self, alias: str) -> Credential:
+        await asyncio.sleep(0)
+        self.on_credential()
+        if self.value is None or alias not in self.routes:
+            raise CredentialUnavailable("sem credencial")
+        return Credential(self.value, self.routes[alias].credential_revision)
+
+    def rejected(self, alias: str) -> None:
+        self.rejections.append(alias)
+
+
 class Harness:
-    """API de teste (HTTPS) + gateway (HTTP em loopback) + cliente da app."""
+    """API de teste (HTTPS) + gateway (HTTP em loopback) + cliente da app. `state` recebe o endereço
+    da API de teste e devolve o estado; sem ele, um `FakeState`."""
 
     def __init__(self, **gateway_kwargs):
         self.gateway_kwargs = gateway_kwargs
@@ -178,16 +222,17 @@ class Harness:
         self.up_server = await asyncio.start_server(self.upstream.handle, "127.0.0.1", 0, ssl=_server_ssl())
         up_port = self.up_server.sockets[0].getsockname()[1]
         route_kwargs = self.gateway_kwargs.pop("route", {})
-        route = Route(alias="openai", secret_name="OpenAI", base_url=f"https://127.0.0.1:{up_port}/v1",
-                      header_name="Authorization", header_value=HEADER_VALUE,
-                      max_rpm=route_kwargs.get("max_rpm", 600))
-        if route_kwargs.get("base_url"):
-            route = Route(alias="openai", secret_name="OpenAI", base_url=route_kwargs["base_url"],
-                          header_name="Authorization", header_value=HEADER_VALUE, max_rpm=600)
+        self.up_url = f"https://127.0.0.1:{up_port}/v1"
+        make_state = self.gateway_kwargs.pop("state", None)
+        internet_enabled = self.gateway_kwargs.pop("internet_enabled", True)
+        if make_state:
+            self.state = make_state(self.up_url)
+        else:
+            self.state = FakeState(route_config(**{"base_url": self.up_url, **route_kwargs}), internet_enabled)
         kwargs = {"ssl_context": _client_ssl(), "destination_check": _allow_all,
                   "recorder": self.entries.append, "log": lambda *a: self.logs.append(" ".join(map(str, a)))}
         kwargs.update(self.gateway_kwargs)
-        self.gateway = Gateway([route], **kwargs)
+        self.gateway = Gateway(self.state, **kwargs)
         self.gw_server = await serve("127.0.0.1", 0, self.gateway)
         self.base = f"http://127.0.0.1:{self.gw_server.sockets[0].getsockname()[1]}"
         self.client = httpx.AsyncClient(base_url=self.base, timeout=10, trust_env=False)
@@ -280,7 +325,7 @@ def test_forma_absoluta_e_host_forjado_nao_mudam_o_destino():
 
 def test_build_target_confere_host_porta_e_prefixo():
     route = Route(alias="a", secret_name="", base_url="https://api.exemplo.com/v1", header_name="Authorization",
-                  header_value="x", max_rpm=1)
+                  header_prefix="", credential_revision="r1", max_rpm=1)
     assert build_target(route, "/chat", "q=1") == "https://api.exemplo.com/v1/chat?q=1"
     assert build_target(route, "", "") == "https://api.exemplo.com/v1"
     for bad in ("/@evil.com", "/../x", "/a#b"):
@@ -481,55 +526,324 @@ def test_destino_que_ecoa_o_segredo_num_cabecalho_tem_o_cabecalho_descartado():
     run(scenario())
 
 
-def test_registro_em_lote_nao_derruba_a_chamada_com_o_portal_fora():
+@pytest.mark.parametrize("failure", [PortalUnavailable("fora do ar"), PortalDenied("recusado")])
+def test_registro_em_lote_nao_derruba_a_chamada_com_o_portal_fora(failure):
     async def scenario():
-        recorder = PortalRecorder("http://127.0.0.1:1", "token", "sys-1", interval=0.05)
-        for i in range(3):
-            recorder.record({"alias": "a", "method": "GET", "path": f"/{i}", "outcome": "ok"})
-        async with httpx.AsyncClient(trust_env=False, timeout=1) as client:
-            await recorder.flush(client)  # portal fora: não levanta
-        assert recorder.pending == []
+        portal = FakePortal()
+        portal.failing = {"calls": failure}
+        recorder = PortalRecorder(portal, interval=0.01)
+        running = asyncio.create_task(recorder.run())
+        for lote in (1, 2):  # a primeira falha não encerra o envio
+            for i in range(3):
+                recorder.record({"alias": "a", "method": "GET", "path": f"/{i}", "outcome": "ok"})
+            for _ in range(200):
+                if portal.count["calls"] == lote:
+                    break
+                await asyncio.sleep(0.01)
+            assert portal.count["calls"] == lote and recorder.pending == []
+        assert not running.done()
+        running.cancel()
 
     run(scenario())
 
 
-def test_registro_envia_o_lote_com_o_token():
+def test_registro_envia_o_lote_selado_com_a_chave_do_sistema():
     async def scenario():
-        received = []
+        call = {"alias": "a", "method": "GET", "path": "/x", "outcome": "ok"}
+        async with PortalServer(reply_with({"recorded": 1})) as server:
+            recorder = PortalRecorder(server.client)
+            await recorder.flush()  # nada a enviar
+            recorder.record(call)
+            await recorder.flush()
+            [(line, headers, request)] = server.requests
+            assert "POST /internal/api-gateway/v1/calls" in line and headers["x-aidb-apigw-system"] == "sistema-1"
+            assert request["calls"] == [call]
+            assert b'"path"' not in server.traffic
 
-        async def portal(reader, writer):
-            head = await reader.readuntil(b"\r\n\r\n")
-            length = int(next(l for l in head.decode().split("\r\n") if l.lower().startswith("content-length"))
-                         .split(":")[1])
-            received.append((head.decode(), json.loads(await reader.readexactly(length))))
-            writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
-            await writer.drain()
-            writer.close()
+    run(scenario())
 
-        server = await asyncio.start_server(portal, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        recorder = PortalRecorder(f"http://127.0.0.1:{port}", "token-xyz", "sys-1")
-        recorder.record({"alias": "a", "method": "GET", "path": "/x", "outcome": "ok"})
-        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
-            await recorder.flush(client)
-        server.close()
-        head, body = received[0]
-        assert "POST /internal/api-gateway/calls" in head and "x-aidb-apigw-token: token-xyz" in head.lower()
-        assert body == {"system_id": "sys-1", "calls": [{"alias": "a", "method": "GET", "path": "/x", "outcome": "ok"}]}
 
+# ---------- rota e marcadores ----------
+
+def test_rota_montada_da_configuracao():
+    route = Route.from_config(route_config("https://api.openai.com/v1", max_rpm=5))
+    assert (route.alias, route.host, route.port, route.prefix, route.max_rpm) == ("openai", "api.openai.com", 443, "/v1", 5)
+    assert (route.header_prefix, route.credential_revision) == ("Bearer ", "r1")
+
+
+@pytest.mark.parametrize("value, prefix, expected", [
+    ("valor-longo", "Bearer ", {b"valor-longo", b"Bearer valor-longo"}),
+    ("curto", "Bearer ", {b"Bearer curto"}),
+    ("curto", "", set()),
+    # prefixo sem espaço: o valor sozinho também é reconhecido
+    ("valor-longo", "token=", {b"valor-longo", b"token=valor-longo"}),
+    # esquema cadastrado junto do valor: só a parte secreta também é reconhecida
+    ("Basic dXN1YXJpbw==", "", {b"Basic dXN1YXJpbw==", b"dXN1YXJpbw=="}),
+])
+def test_marcadores_do_valor(value, prefix, expected):
+    assert set(secret_markers(value, prefix)) == expected
+
+
+# ---------- estado buscado no portal (change gateway-credencial-sob-demanda) ----------
+
+class RoutedPortal(FakePortal):
+    """Portal falso em que cada revisão da credencial tem o seu destino."""
+
+    def __init__(self, urls: dict[str, str], max_rpm: int = 600, **secrets):
+        super().__init__(**secrets)
+        self.urls, self.max_rpm = urls, max_rpm
+
+    def config(self) -> dict:
+        config = super().config()
+        for route in config["routes"]:
+            route["base_url"], route["max_rpm"] = self.urls[route["credential_revision"]], self.max_rpm
+        config.pop("revision")
+        return {"revision": json.dumps(config), **config}
+
+
+def test_revogado_responde_404_sem_contatar_o_destino():
+    async def scenario():
+        clock, portals = Clock(), []
+
+        def state(url):
+            portals.append(RoutedPortal({"r1": url}, openai=("r1", SECRET, None)))
+            return PortalState(portals[0], clock=clock)
+
+        async with Harness(state=state) as h:
+            assert (await h.client.get("/openai/eco")).status_code == 200
+            portals[0].secrets.clear()
+            clock.now = 6
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 404 and len(h.upstream.requests) == 1
+            await h.wait_entries(2)
+            assert h.entries[1]["outcome"] == "unavailable"
+            assert h.gateway.buckets == {}
+    run(scenario())
+
+
+def test_sem_credencial_responde_503_e_registra_credential_unavailable():
+    async def scenario():
+        async with Harness() as h:
+            h.state.value = None
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 503
+            assert r.json() == {"erro": "a credencial desta API não está disponível agora"}
+            await h.wait_entries()
+            assert h.upstream.requests == []
+            assert (h.entries[0]["outcome"], h.entries[0]["status"]) == ("credential_unavailable", 503)
+            assert h.entries[0]["secret_name"] == "OpenAI"
+    run(scenario())
+
+
+def test_portal_fora_desde_o_inicio_responde_503():
+    async def scenario():
+        portal = FakePortal()
+        portal.down()
+        async with Harness(state=lambda url: PortalState(portal, clock=Clock())) as h:
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 503 and h.upstream.requests == []
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "credential_unavailable" and h.entries[0]["alias"] == "openai"
+    run(scenario())
+
+
+def test_reler_a_configuracao_nao_devolve_fichas():
+    async def scenario():
+        clock, portals = Clock(), []
+
+        def state(url):
+            portals.append(RoutedPortal({"r1": url, "r2": url}, max_rpm=2, openai=("r1", SECRET, None)))
+            return PortalState(portals[0], clock=clock)
+
+        async with Harness(state=state) as h:
+            for _ in range(2):
+                assert (await h.client.get("/openai/eco")).status_code == 200
+            portals[0].secrets["openai"] = ("r2", "outro-valor", None)  # a configuração muda de fato
+            clock.now = 6
+            assert (await h.client.get("/openai/eco")).status_code == 429
+            assert portals[0].count["config"] == 2 and h.state.routes["openai"].credential_revision == "r2"
+            assert len(h.upstream.requests) == 2
+    run(scenario())
+
+
+def test_reduzir_o_limite_vale_na_proxima_chamada():
+    async def scenario():
+        now = [0.0]
+        async with Harness(clock=lambda: now[0]) as h:
+            assert (await h.client.get("/openai/eco")).status_code == 200
+            h.state.routes["openai"] = route_config(h.up_url, max_rpm=1)
+            assert (await h.client.get("/openai/eco")).status_code == 200
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 429 and r.headers["retry-after"] == "60"  # a reposição também é a nova
+            # aumentar não dá fichas na hora: só a reposição fica mais rápida
+            h.state.routes["openai"] = route_config(h.up_url, max_rpm=60)
+            assert (await h.client.get("/openai/eco")).status_code == 429
+            now[0] = 1.0
+            assert (await h.client.get("/openai/eco")).status_code == 200
+    run(scenario())
+
+
+def test_mudar_o_limite_credita_o_tempo_passado_pela_reposicao_antiga():
+    now = [0.0]
+    bucket = TokenBucket(2, clock=lambda: now[0])
+    assert bucket.take() is None and bucket.take() is None
+    now[0] = 30.0
+    bucket.resize(600)
+    assert bucket.take() is None and bucket.take() == pytest.approx(0.1)
+
+
+def test_401_do_destino_chega_a_app_e_marca_a_credencial():
+    async def scenario():
+        async with Harness() as h:
+            assert (await h.client.get("/openai/erro")).status_code == 500
+            assert h.state.rejections == []
+            r = await h.client.get("/openai/nao-autorizado")
+            assert r.status_code == 401 and r.json() == {"erro": "chave recusada"}
+            assert h.state.rejections == ["openai"]
+    run(scenario())
+
+
+def test_chamada_em_fluxo_termina_mesmo_com_revogacao():
+    async def scenario():
+        async with Harness() as h:
+            received = b""
+            async with h.client.stream("GET", "/openai/stream") as r:
+                async for chunk in r.aiter_raw():
+                    if not received:
+                        h.state.routes.clear()
+                        assert (await h.client.get("/openai/eco")).status_code == 404
+                    received += chunk
+            assert received == b"data: 0\n\ndata: 1\n\ndata: 2\n\n"
+    run(scenario())
+
+
+def test_destino_trocado_durante_a_busca_nao_recebe_a_chave_nova():
+    async def scenario():
+        new = Upstream()
+        new_server = await asyncio.start_server(new.handle, "127.0.0.1", 0, ssl=_server_ssl())
+        new_url = f"https://127.0.0.1:{new_server.sockets[0].getsockname()[1]}/v1"
+        portals, checked = [], []
+
+        def state(url):
+            portals.append(RoutedPortal({"r1": url, "r2": new_url}, max_rpm=1, openai=("r1", SECRET, None)))
+            return PortalState(portals[0], clock=Clock())
+
+        async def check(host, port, allow_private):
+            checked.append(port)
+
+        async with Harness(state=state, destination_check=check) as h:
+            await h.state.refresh()
+            # o alias passa a outro segredo e destino, e a configuração em memória ainda é recente
+            portals[0].secrets["openai"] = ("r2", "chave-nova", None)
+            # com uma ficha só: recomeçar não gasta outra
+            assert (await h.client.get("/openai/eco")).status_code == 200
+            assert h.upstream.requests == []
+            [request] = new.requests
+            assert request["auth_sha"] == hashlib.sha256(b"Bearer chave-nova").hexdigest()
+            assert request["host"] == new_url.removeprefix("https://").removesuffix("/v1")
+            assert checked == [h.up_server.sockets[0].getsockname()[1], new_server.sockets[0].getsockname()[1]]
+        new_server.close()
+    run(scenario())
+
+
+def test_rota_que_muda_de_novo_recusa_sem_contatar_o_destino():
+    async def scenario():
+        async with Harness() as h:
+            revisions = iter(range(2, 10))
+
+            def change():
+                h.state.routes["openai"] = route_config(h.up_url, credential_revision=f"r{next(revisions)}")
+
+            h.state.on_credential = change
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == 503 and h.upstream.requests == []
+            assert next(revisions) == 4  # uma tentativa e um só recomeço
+            await h.wait_entries()
+            assert h.entries[0]["outcome"] == "credential_unavailable"
+    run(scenario())
+
+
+@pytest.mark.parametrize("change, status", [("route", 404), ("internet", 503)])
+def test_revogar_ou_desligar_durante_a_busca_vale_para_a_chamada(change, status):
+    async def scenario():
+        async with Harness() as h:
+            credential = h.state.credential
+
+            async def slow(alias):
+                value = await credential(alias)
+                if change == "route":
+                    h.state.routes.clear()
+                else:
+                    h.state.internet_enabled = False
+                return value
+
+            h.state.credential = slow
+            r = await h.client.get("/openai/eco")
+            assert r.status_code == status and h.upstream.requests == []
+    run(scenario())
+
+
+def test_toda_requisicao_confere_o_estado():
+    async def scenario():
+        async with Harness() as h:
+            await h.client.get("/openai/eco")
+            await h.client.get("/outra/eco")
+            assert h.state.refreshes == 2
     run(scenario())
 
 
 # ---------- 4.6: entrada do sidecar ----------
 
-def test_rotas_lidas_do_ambiente(monkeypatch):
-    monkeypatch.setenv("GATEWAY_ROUTES", json.dumps([{
-        "alias": "OpenAI", "secret_name": "OpenAI", "base_url": "https://api.openai.com/v1",
-        "header_name": "Authorization", "header_value": HEADER_VALUE, "max_rpm": 5,
-    }]))
-    [route] = routes_from_env()
-    assert (route.alias, route.host, route.port, route.prefix, route.max_rpm) == ("openai", "api.openai.com", 443, "/v1", 5)
-    assert SECRET not in repr(route.netloc)
+@pytest.mark.parametrize("key", [None, "", "chave-invalida-que-nao-pode-aparecer"])
+def test_sidecar_sem_chave_sai_com_erro_sem_imprimir_ambiente(key):
+    env = {**os.environ, "SYSTEM_ID": "sistema-do-teste", "GATEWAY_EXTRA_CA_PEM": "", "OUTRA": SECRET}
+    env.pop("APPAIFORGE_API_GATEWAY_KEY", None)
+    if key is not None:
+        env["APPAIFORGE_API_GATEWAY_KEY"] = key
+    done = subprocess.run([sys.executable, sidecar.__file__], env=env, capture_output=True, text=True, timeout=30)
+    output = done.stdout + done.stderr
+    assert done.returncode == 1 and "APPAIFORGE_API_GATEWAY_KEY" in output
+    assert "Traceback" not in output and SECRET not in output and "sistema-do-teste" not in output
+    assert not key or key not in output
+
+
+def test_sidecar_atende_com_o_estado_do_portal_e_encerra_em_ordem(monkeypatch, capsys):
+    async def scenario():
+        events, servers = [], []
+
+        async def serve_and_keep(*args):
+            servers.append(await serve(*args))
+            return servers[0]
+
+        def traced(cls):
+            original = cls.aclose
+
+            async def aclose(self):
+                events.append((cls.__name__, servers[0].is_serving()))
+                await original(self)
+            monkeypatch.setattr(cls, "aclose", aclose)
+
+        monkeypatch.setattr(sidecar, "serve", serve_and_keep)
+        traced(PortalState)
+        traced(PortalClient)
+        key = Fernet.generate_key().decode()
+        config = {"revision": "c1", "internet_enabled": True, "routes": []}
+        async with PortalServer(reply_with(config, key), key) as portal:
+            for name, value in {"SYSTEM_ID": "sistema-1", "APPAIFORGE_API_GATEWAY_KEY": key, "LISTEN_PORT": "0",
+                                "APPAIFORGE_PORTAL_INTERNAL_URL": portal.url}.items():
+                monkeypatch.setenv(name, value)
+            running = asyncio.create_task(sidecar.main_async())
+            while not servers:
+                await asyncio.sleep(0.01)
+            port = servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False) as client:
+                assert (await client.get(f"http://127.0.0.1:{port}/crm/x")).status_code == 404
+            assert portal.requests[0][2]["op"] == "config"
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.wait_for(running, timeout=5)
+            assert events[:2] == [("PortalState", False), ("PortalClient", False)]
+        assert key not in capsys.readouterr().out
+    run(scenario())
 
 
 # ---------- conexão no IP conferido (pentest A-15) ----------
@@ -542,9 +856,7 @@ def test_conecta_no_ip_conferido_e_valida_o_certificado_pelo_nome():
     async def scenario():
         async with Harness(destination_check=_pin_loopback) as h:
             up_port = h.up_server.sockets[0].getsockname()[1]
-            h.gateway.routes["openai"] = Route(
-                alias="openai", secret_name="OpenAI", base_url=f"https://localhost:{up_port}/v1",
-                header_name="Authorization", header_value=HEADER_VALUE, max_rpm=600)
+            h.state.routes["openai"] = route_config(f"https://localhost:{up_port}/v1")
             r = await h.client.get("/openai/eco")
             assert r.status_code == 200
             assert h.upstream.requests[0]["host"] == f"localhost:{up_port}"  # o nome segue no Host
@@ -555,9 +867,7 @@ def test_certificado_de_outro_nome_e_recusado_mesmo_no_ip_conferido():
     async def scenario():
         async with Harness(destination_check=_pin_loopback) as h:
             up_port = h.up_server.sockets[0].getsockname()[1]
-            h.gateway.routes["openai"] = Route(
-                alias="openai", secret_name="OpenAI", base_url=f"https://api.exemplo.test:{up_port}/v1",
-                header_name="Authorization", header_value=HEADER_VALUE, max_rpm=600)
+            h.state.routes["openai"] = route_config(f"https://api.exemplo.test:{up_port}/v1")
             r = await h.client.get("/openai/eco")
             assert r.status_code == 502 and h.upstream.requests == []
     run(scenario())
@@ -583,11 +893,8 @@ def test_nomes_diferentes_no_mesmo_ip_nao_dividem_conexao():
     async def scenario():
         async with Harness(destination_check=_pin_loopback) as h:
             up_port = h.up_server.sockets[0].getsockname()[1]
-            common = {"secret_name": "OpenAI", "header_name": "Authorization", "header_value": HEADER_VALUE,
-                      "max_rpm": 600}
-            h.gateway.routes["openai"] = Route(alias="openai", base_url=f"https://localhost:{up_port}/v1", **common)
-            h.gateway.routes["outra"] = Route(alias="outra", base_url=f"https://api.exemplo.test:{up_port}/v1", **common)
-            h.gateway.buckets["outra"] = h.gateway.buckets["openai"]
+            h.state.routes["openai"] = route_config(f"https://localhost:{up_port}/v1")
+            h.state.routes["outra"] = route_config(f"https://api.exemplo.test:{up_port}/v1", alias="outra")
             assert (await h.client.get("/openai/eco")).status_code == 200   # abre e mantém a conexão
             r = await h.client.get("/outra/eco")
             assert r.status_code == 502 and len(h.upstream.requests) == 1    # certificado não vale para o nome

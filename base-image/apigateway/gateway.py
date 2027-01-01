@@ -3,10 +3,10 @@
 Um processo por sistema, no sidecar `<slug>-apigw` (`network_mode: container:<id>` do sistema).
 Escuta só em loopback; a app chama `http://127.0.0.1:<porta>/<alias>/<caminho>` e o gateway:
 
-1. acha a rota do alias (destino, cabeçalho de autenticação já montado, limite por minuto);
+1. confere a configuração no estado buscado no portal (`state.py`) e acha a rota do alias;
 2. monta a URL presa ao destino cadastrado (host, porta e prefixo; sem `..`, sem trocar de host);
-3. descarta cabeçalhos hop-by-hop e o cabeçalho de autenticação vindo da app, acrescenta o do
-   segredo e chama o destino por HTTPS com o certificado verificado, sem seguir redirecionamentos;
+3. obtém a credencial, descarta cabeçalhos hop-by-hop e o de autenticação vindo da app, acrescenta
+   o do segredo e chama o destino por HTTPS com o certificado verificado, sem seguir redirecionamentos;
 4. devolve a resposta em fluxo, sem acumular o corpo, e cancela a chamada se a app desconectar;
 5. registra a chamada (método, caminho sem query, status, tamanhos, duração), nunca corpo,
    cabeçalhos nem o valor.
@@ -28,6 +28,9 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 import httpx
+
+from portal import PortalClient, PortalDenied, PortalUnavailable
+from state import CredentialUnavailable, PortalState, RouteConfig
 
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te",
@@ -59,8 +62,9 @@ class Route:
     secret_name: str
     base_url: str
     header_name: str
-    header_value: str
+    header_prefix: str
     max_rpm: int
+    credential_revision: str
     host: str = field(init=False)
     port: int = field(init=False)
     prefix: str = field(init=False)
@@ -74,22 +78,20 @@ class Route:
         object.__setattr__(self, "prefix", parts.path.rstrip("/"))
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Route":
-        return cls(
-            alias=str(data["alias"]).lower(), secret_name=str(data.get("secret_name", "")),
-            base_url=str(data["base_url"]), header_name=str(data["header_name"]),
-            header_value=str(data["header_value"]), max_rpm=int(data["max_rpm"]),
-        )
+    def from_config(cls, config: RouteConfig) -> "Route":
+        return cls(**vars(config))
 
     @property
     def netloc(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return host if self.port == 443 else f"{host}:{self.port}"
 
-    def secret_markers(self) -> list[bytes]:
-        """Trechos que identificam o valor (o cabeçalho inteiro e o que vem depois do prefixo)."""
-        candidates = {self.header_value, self.header_value.split(" ")[-1]}
-        return [c.encode() for c in candidates if len(c) >= 8]
+
+def secret_markers(value: str, prefix: str) -> list[bytes]:
+    """Trechos que identificam a credencial na resposta: o valor, o cabeçalho inteiro e o fim do
+    cabeçalho depois do último espaço (o esquema pode ter sido cadastrado junto do valor)."""
+    header = prefix + value
+    return [c.encode() for c in {value, header, header.split(" ")[-1]} if len(c) >= 8]
 
 
 def build_target(route: Route, rest: str, query: str) -> str:
@@ -112,17 +114,29 @@ class TokenBucket:
     """Limite por minuto (D7): capacidade e reposição de `rpm` fichas por minuto."""
 
     def __init__(self, rpm: int, clock: Callable[[], float] = time.monotonic):
+        self.rpm = rpm
         self.capacity = float(max(1, rpm))
         self.tokens = self.capacity
         self.rate = self.capacity / 60.0
         self.clock = clock
         self.last = clock()
 
-    def take(self) -> float | None:
-        """None quando há ficha; senão, segundos até a próxima."""
+    def _refill(self) -> None:
         now = self.clock()
         self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
         self.last = now
+
+    def resize(self, rpm: int) -> None:
+        """Limite novo sem devolver fichas; o tempo já passado conta pela reposição anterior, e o que
+        passar da capacidade nova cai no próximo `take`."""
+        self._refill()
+        self.rpm = rpm
+        self.capacity = float(max(1, rpm))
+        self.rate = self.capacity / 60.0
+
+    def take(self) -> float | None:
+        """None quando há ficha; senão, segundos até a próxima."""
+        self._refill()
         if self.tokens >= 1:
             self.tokens -= 1
             return None
@@ -183,9 +197,8 @@ def pin_target(url: str, host: str, ip: str | None) -> tuple[str, dict]:
 class Gateway:
     def __init__(
         self,
-        routes: list[Route],
+        state: PortalState,
         *,
-        internet_enabled: bool = True,
         allow_private: bool = False,
         ssl_context: ssl.SSLContext | None = None,
         recorder: Recorder | None = None,
@@ -196,9 +209,9 @@ class Gateway:
         max_body: int = MAX_BODY_BYTES,
         log: Callable[..., None] = lambda *a: None,
     ):
-        self.routes = {r.alias: r for r in routes}
-        self.buckets = {r.alias: TokenBucket(r.max_rpm, clock) for r in routes}
-        self.internet_enabled = internet_enabled
+        self.state = state
+        self.buckets: dict[str, TokenBucket] = {}
+        self._clock = clock
         self.allow_private = allow_private
         self.recorder = recorder or (lambda entry: None)
         self.destination_check = destination_check
@@ -259,21 +272,14 @@ class Gateway:
         alias = alias.lower()
         entry["alias"] = alias[:120]
         entry["path"] = (raw_path or "/")[:300]
-        route = self.routes.get(alias)
-        if route is None:
-            raise GatewayError(404, "API externa não disponível neste sistema", "unavailable")
-        entry["secret_name"] = route.secret_name
-        url = build_target(route, (slash + rest) if slash else "", query)
-        entry["path"] = urlsplit(url).path[:300]
-        if not self.internet_enabled:
-            raise GatewayError(503, "o acesso à internet deste sistema está desligado", "internet_off")
-        wait = self.buckets[alias].take()
-        if wait is not None:
-            raise GatewayError(429, "limite de chamadas por minuto atingido", "rate_limited",
-                               {"retry-after": str(max(1, int(wait + 0.999)))})
-        pinned_ip = await self.destination_check(route.host, route.port, self.allow_private)
+        try:
+            route, url, pinned_ip, value = await self._admit(alias, (slash + rest) if slash else "", query, entry)
+        except CredentialUnavailable:
+            raise self._no_credential() from None
 
-        upstream_headers, body = self._prepare_request(route, headers, reader, entry)
+        # Daqui até `build_request` não pode haver `await`: a rota foi conferida no fim de `_admit`, e
+        # é isso que garante que a credencial só vai ao destino que a configuração cita (D5).
+        upstream_headers, body = self._prepare_request(route, value, headers, reader, entry)
         target, extensions = pin_target(url, route.host, pinned_ip)
         if extensions:
             upstream_headers = [*upstream_headers, ("host", route.netloc)]
@@ -286,10 +292,54 @@ class Gateway:
             raise GatewayError(504, "o destino não respondeu a tempo", "upstream_failure") from None
         except httpx.HTTPError:
             raise GatewayError(502, "não foi possível falar com o destino", "upstream_failure") from None
+        if response.status_code == 401:
+            self.state.rejected(alias)
         try:
-            await self._relay(route, method, response, reader, writer, entry)
+            await self._relay(route, secret_markers(value, route.header_prefix), method, response, reader, writer,
+                              entry)
         finally:
             await response.aclose()
+
+    @staticmethod
+    def _no_credential() -> GatewayError:
+        return GatewayError(503, "a credencial desta API não está disponível agora", "credential_unavailable")
+
+    async def _admit(self, alias: str, rest: str, query: str, entry: dict) -> tuple[Route, str, str | None, str]:
+        """Rota, URL, IP conferido e valor da credencial, todos da mesma configuração.
+
+        A configuração pode mudar enquanto se confere o destino ou se busca a credencial. Nesse caso
+        recomeça da rota, uma vez só e sem gastar outra ficha."""
+        await self.state.refresh()
+        for gone in self.buckets.keys() - self.state.routes.keys():
+            del self.buckets[gone]
+        for attempt in range(2):
+            config = self.state.routes.get(alias)
+            if config is None:
+                raise GatewayError(404, "API externa não disponível neste sistema", "unavailable")
+            route = Route.from_config(config)
+            entry["secret_name"] = route.secret_name
+            url = build_target(route, rest, query)
+            entry["path"] = urlsplit(url).path[:300]
+            if not self.state.internet_enabled:
+                raise GatewayError(503, "o acesso à internet deste sistema está desligado", "internet_off")
+            if attempt == 0:
+                self._take_token(route)
+            pinned_ip = await self.destination_check(route.host, route.port, self.allow_private)
+            credential = await self.state.credential(alias)
+            if self.state.routes.get(alias) == config and self.state.internet_enabled:
+                return route, url, pinned_ip, credential.value
+        raise self._no_credential()
+
+    def _take_token(self, route: Route) -> None:
+        bucket = self.buckets.get(route.alias)
+        if bucket is None:
+            bucket = self.buckets[route.alias] = TokenBucket(route.max_rpm, self._clock)
+        elif bucket.rpm != route.max_rpm:
+            bucket.resize(route.max_rpm)
+        wait = bucket.take()
+        if wait is not None:
+            raise GatewayError(429, "limite de chamadas por minuto atingido", "rate_limited",
+                               {"retry-after": str(max(1, int(wait + 0.999)))})
 
     async def _read_head(self, reader: asyncio.StreamReader) -> tuple[str, str, list[tuple[str, str]]]:
         try:
@@ -315,7 +365,7 @@ class Gateway:
             headers.append((name, value.strip()))
         return method.upper(), target, headers
 
-    def _prepare_request(self, route: Route, headers: list[tuple[str, str]], reader, entry: dict):
+    def _prepare_request(self, route: Route, value: str, headers: list[tuple[str, str]], reader, entry: dict):
         lower = [(n.lower(), v) for n, v in headers]
         te = ",".join(v for n, v in lower if n == "transfer-encoding").lower()
         lengths = [v for n, v in lower if n == "content-length"]
@@ -326,7 +376,7 @@ class Gateway:
         out = [(n, v) for n, v in headers if n.lower() not in drop]
         # identidade: o corpo volta sem compressão, para o gateway conferir que o valor não vaza
         out.append(("accept-encoding", "identity"))
-        out.append((route.header_name, route.header_value))
+        out.append((route.header_name, route.header_prefix + value))
 
         body = None
         if "chunked" in te:
@@ -377,11 +427,11 @@ class Gateway:
             entry["request_bytes"] += size
             yield data
 
-    async def _relay(self, route: Route, method: str, response: httpx.Response, reader, writer, entry: dict) -> None:
+    async def _relay(self, route: Route, markers: list[bytes], method: str, response: httpx.Response, reader,
+                     writer, entry: dict) -> None:
         status = response.status_code
         entry["status"] = status
         entry["outcome"] = "ok" if status < 400 else "upstream_error"
-        markers = route.secret_markers()
         no_body = method == "HEAD" or status in (204, 304) or 100 <= status < 200
         length = response.headers.get("content-length")
         chunked = not no_body and (length is None or "transfer-encoding" in response.headers)
@@ -458,11 +508,9 @@ class PortalRecorder:
     """Envia o registro das chamadas ao portal em lote (D9), desacoplado das chamadas: se o portal
     estiver fora, perde-se só o registro."""
 
-    def __init__(self, portal_url: str, token: str, system_id: str, *, interval: float = 2.0, batch: int = 50,
+    def __init__(self, portal: PortalClient, *, interval: float = 2.0, batch: int = 50,
                  log: Callable[..., None] = lambda *a: None):
-        self.url = portal_url.rstrip("/") + "/internal/api-gateway/calls"
-        self.token = token
-        self.system_id = system_id
+        self.portal = portal
         self.interval = interval
         self.batch = batch
         self.log = log
@@ -476,22 +524,20 @@ class PortalRecorder:
         if len(self.pending) >= self.batch:
             self.wakeup.set()
 
-    async def flush(self, client: httpx.AsyncClient) -> None:
-        if not self.pending or not self.token:
+    async def flush(self) -> None:
+        if not self.pending:
             return
         calls, self.pending = self.pending[:500], self.pending[500:]
         try:
-            await client.post(self.url, json={"system_id": self.system_id, "calls": calls},
-                              headers={"x-aidb-apigw-token": self.token})
-        except httpx.HTTPError as exc:
-            self.log("registro de chamadas não enviado ao portal:", type(exc).__name__)
+            await self.portal.call("calls", {"calls": calls})
+        except (PortalUnavailable, PortalDenied) as exc:
+            self.log("registro de chamadas não enviado ao portal:", exc)
 
     async def run(self) -> None:
-        async with httpx.AsyncClient(trust_env=False, timeout=5.0) as client:
-            while True:
-                try:
-                    await asyncio.wait_for(self.wakeup.wait(), timeout=self.interval)
-                except asyncio.TimeoutError:
-                    pass
-                self.wakeup.clear()
-                await self.flush(client)
+        while True:
+            try:
+                await asyncio.wait_for(self.wakeup.wait(), timeout=self.interval)
+            except asyncio.TimeoutError:
+                pass
+            self.wakeup.clear()
+            await self.flush()
