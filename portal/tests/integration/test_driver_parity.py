@@ -8,6 +8,7 @@ import os
 
 import pytest
 from tests.conftest import admin_user
+from tests.integration.test_api_gateway import _esperar_refresh
 
 pytestmark = [pytest.mark.integration]
 
@@ -270,11 +271,25 @@ def test_paridade_checkpoint_hook_plantado_e_restauracao(driver, tmp_path, monke
         _cleanup(driver, system)
 
 
+def _porta_de_saida_liberada(system, port: int) -> bool:
+    """Só no Kubernetes: a política de rede do sistema, como está no cluster, libera a porta."""
+    from kubernetes import client as k8s
+
+    from appaiforge.config import get_settings
+    from appaiforge.edge import system_container_name
+
+    policy = k8s.NetworkingV1Api().read_namespaced_network_policy(
+        system_container_name(system.slug), get_settings().k8s_namespace)
+    return port in [p.port for rule in policy.spec.egress for p in rule.ports or []]
+
+
 @pytest.mark.parametrize("driver", DRIVERS)
 def test_paridade_gateway_de_saida(driver, tmp_path, monkeypatch, clean_db):
     """Change `gateway-no-kubernetes`: com uma API externa ativa, a app alcança o gateway no endereço
-    local, e revogar não recria a unidade de execução, nos dois drivers. O portal não responde neste
-    teste, então o gateway recusa a chamada; o caminho completo está em `test_api_gateway.py` e
+    local, e revogar a tira da configuração do gateway sem recriar a unidade de execução, nos dois
+    drivers. O efeito visível da última revogação é de cada um: no Docker o gateway sai; no Kubernetes ele
+    fica, e a porta do destino fecha. O portal não responde neste teste, então o gateway recusa a
+    chamada; o caminho completo está em `test_api_gateway.py` e
     `test_kubernetes_api_gateway.py`."""
     import time
 
@@ -290,13 +305,14 @@ def test_paridade_gateway_de_saida(driver, tmp_path, monkeypatch, clean_db):
     from appaiforge.provisioning import provision_system, refresh_api_gateway
     from appaiforge.services import catalog
     from appaiforge.services import external_secrets as es
+    from appaiforge.services.gateway_delivery import config_for
     from appaiforge.services.systems import create_system, get_system
 
     catalog.ensure_presets()
     admin = auth.create_user(f"parity-gw-{driver}@t.local", "pw", UserType.admin.value)
     system = create_system(admin, "ParidadeGw", f"parity-gw-{driver}-{os.urandom(3).hex()}")
     monkeypatch.setattr(es, "_refresh_systems", lambda ids: None)  # o sistema é criado uma vez, abaixo
-    secret_id = es.create_secret("Eco", "https://api.exemplo.com", "Authorization", "valor-ficticio",
+    secret_id = es.create_secret("Eco", "https://api.exemplo.com:8443", "Authorization", "valor-ficticio",
                                  actor=admin)["id"]
     grant_id = es.grant_secret(secret_id, system.id, 30, "eco", actor=admin)["grant_id"]
     es.activate(system, grant_id, actor=admin)
@@ -314,11 +330,19 @@ def test_paridade_gateway_de_saida(driver, tmp_path, monkeypatch, clean_db):
             assert time.time() < deadline, f"o gateway não respondeu a tempo: {status!r}"
             time.sleep(1)
         driver_obj.reconcile_one(system.id, system.slug)  # nada diverge: não levanta ComputeUnitNotFound
+        assert [r["alias"] for r in config_for(system.id)["routes"]] == ["eco"]
+        assert driver == "docker" or _porta_de_saida_liberada(system, 8443)
 
         es.revoke_grant(grant_id, actor=admin)
         refresh_api_gateway(get_system(system.id))
         driver_obj.reconcile_one(system.id, system.slug)
         assert get_system(system.id).container_id == container_id
         assert driver_obj.exec_in_app(system, ["true"])[0] == 0
+        assert config_for(system.id)["routes"] == []
+        if driver == "docker":
+            assert chamar() == "000"  # ninguém mais escuta na porta do gateway
+        else:
+            assert chamar() == "503" and not _porta_de_saida_liberada(system, 8443)
     finally:
+        _esperar_refresh()  # o que revogar dispara em segundo plano não pode recriar nada depois da limpeza
         _cleanup(driver, system)

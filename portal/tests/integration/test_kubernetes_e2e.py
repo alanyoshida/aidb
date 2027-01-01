@@ -14,7 +14,8 @@ usa `kubectl port-forward` em vez de conectar direto no IP do Pod.
 task 5.1) cobre o caminho real sem esse port-forward: exercita o MESMO roteiro, mas com o código
 executando de dentro do Pod real do portal (`appaiforge-portal`, namespace `appaiforge`,
 manifesto `openspec/changes/deploy-portal-in-cluster/portal-deployment.yaml`) — `_harness_url`
-sem nenhum monkeypatch, resolvendo pelo DNS do `Service` que `publish()` já cria. Pula se esse
+sem nenhum monkeypatch, resolvendo pelo DNS do `Service` que `publish()` já cria. Só roda com
+`APPAIFORGE_TEST_K8S_IN_CLUSTER_PORTAL=1`, porque grava no portal instalado, e pula se esse
 Deployment real não estiver aplicado (é infraestrutura de sessão de validação, não algo que a
 suíte sobe por si)."""
 
@@ -387,7 +388,12 @@ def _portal_real_disponivel():
     """`appaiforge-portal` (Deployment real dentro do cluster, change `deploy-portal-in-cluster`,
     tasks 3.2/4.1-4.2) é infraestrutura de sessão de validação, aplicada manualmente seguindo o
     README do change — esta suíte nunca sobe isso por si (ao contrário do cluster `kind` em si,
-    que `_KIND_AVAILABLE` já cobre)."""
+    que `_KIND_AVAILABLE` já cobre).
+
+    Só com pedido explícito: um portal instalado que esteja em uso receberia os dados do teste."""
+    if os.environ.get("APPAIFORGE_TEST_K8S_IN_CLUSTER_PORTAL") != "1":
+        pytest.skip("este teste cria Pods no namespace do portal instalado e grava um usuário e um sistema no banco "
+                    "dele; para rodá-lo num portal descartável, use APPAIFORGE_TEST_K8S_IN_CLUSTER_PORTAL=1")
     try:
         pod = _k8s_api().list_namespaced_pod(PORTAL_NAMESPACE, label_selector="app.kubernetes.io/component=portal").items
     except Exception:

@@ -1,5 +1,6 @@
 """Fixtures compartilhadas dos testes de integração (Docker real)."""
 
+import functools
 import os
 import socket
 import threading
@@ -51,11 +52,28 @@ def remove_system_containers(slug: str) -> None:
             pass
 
 
+def delete_all(deletions) -> None:
+    """Chama cada exclusão, aceita o que já não existe (404) e vai até o fim mesmo se uma falhar: o erro
+    sai depois, e o resto não fica para trás no cluster."""
+    from kubernetes.client.rest import ApiException
+
+    errors = []
+    for delete in deletions:
+        try:
+            delete()
+        except ApiException as exc:
+            if exc.status != 404:
+                errors.append(exc)
+        except Exception as exc:  # noqa: BLE001 - cluster fora do ar no meio da limpeza
+            errors.append(exc)
+    if errors:
+        raise ExceptionGroup("a limpeza do teste deixou objetos no cluster", errors)
+
+
 def remove_k8s_system(slug: str, namespace: str) -> None:
     """Remove do cluster tudo o que o driver Kubernetes cria para um sistema de teste: Pod, ConfigMap,
     Secret, política de rede, Service, os dois PVCs e as rotas dos dois modos. Só por nome exato."""
     from kubernetes import client as k8s
-    from kubernetes.client.rest import ApiException
 
     from appaiforge.drivers.kubernetes_driver import (
         _all_route_objects, _config_map_name, _delete_custom, _gitdir_pvc_name, _secret_name, _workspace_pvc_name,
@@ -63,7 +81,7 @@ def remove_k8s_system(slug: str, namespace: str) -> None:
     from appaiforge.edge import system_container_name
 
     api, name = k8s.CoreV1Api(), system_container_name(slug)
-    for delete, resource_name in (
+    delete_all([functools.partial(delete, resource_name) for delete, resource_name in (
         (lambda n: api.delete_namespaced_pod(n, namespace, grace_period_seconds=0), name),
         (lambda n: api.delete_namespaced_config_map(n, namespace), _config_map_name(slug)),
         (lambda n: api.delete_namespaced_secret(n, namespace), _secret_name(slug)),
@@ -71,14 +89,8 @@ def remove_k8s_system(slug: str, namespace: str) -> None:
         (lambda n: api.delete_namespaced_service(n, namespace), name),
         (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _workspace_pvc_name(slug)),
         (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _gitdir_pvc_name(slug)),
-    ):
-        try:
-            delete(resource_name)
-        except ApiException as exc:
-            if exc.status != 404:
-                raise
-    for group, version, plural, object_name in _all_route_objects(name):
-        _delete_custom(k8s.CustomObjectsApi(), namespace, group, version, plural, object_name)
+    )] + [functools.partial(_delete_custom, k8s.CustomObjectsApi(), namespace, *route)
+          for route in _all_route_objects(name)])
 
 
 @pytest.fixture()

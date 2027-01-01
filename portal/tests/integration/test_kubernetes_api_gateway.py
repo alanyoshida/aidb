@@ -14,14 +14,17 @@ deste host visto do cluster; sem ele, é o gateway da rede Docker do nó, como n
 """
 
 import ipaddress
+import functools
 import json
 import os
+import shutil
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
-from tests.integration.conftest import remove_k8s_system, start_http_server
+from tests.integration.conftest import delete_all, remove_k8s_system, start_http_server
 from tests.integration.test_api_gateway import PRAZO_MAXIMO, VALOR, VALOR_NOVO, _esperar, _esperar_refresh, _sha
 
 pytestmark = pytest.mark.integration
@@ -80,9 +83,12 @@ async def main():
 asyncio.run(main())
 """
 
+PRAZO_DA_SONDA = 30  # segundos até desistir de um Service que nunca respondeu
+
 # Abre uma conexão nova a cada 0,1 s, como quem chega pelo Service, até a entrada padrão fechar
 SONDA = r"""
-import http.client, json, sys, threading, time
+import http.client, json, os, sys, threading, time
+inicio = time.monotonic()
 fim = threading.Event()
 threading.Thread(target=lambda: (sys.stdin.read(), fim.set()), daemon=True).start()
 falhas, primeira, maior, tentativas, avisou = 0, None, 0.0, 0, False
@@ -92,10 +98,11 @@ while not fim.is_set():
     try:
         conexao = http.client.HTTPConnection(sys.argv[1], 8080, timeout=1)
         conexao.request("GET", "/")
-        ok = conexao.getresponse().status < 500
+        status = conexao.getresponse().status
+        ok, motivo = status < 500, f"HTTP {status}"
         conexao.close()
-    except (OSError, http.client.HTTPException):
-        ok = False
+    except (OSError, http.client.HTTPException) as exc:
+        ok, motivo = False, f"{type(exc).__name__}: {exc}"
     if ok:
         if primeira is not None:
             maior, primeira = max(maior, time.monotonic() - primeira), None
@@ -105,6 +112,9 @@ while not fim.is_set():
     elif avisou:
         falhas += 1
         primeira = agora if primeira is None else primeira
+    elif time.monotonic() - inicio > float(sys.argv[2]):
+        print(f"o Service não respondeu em {sys.argv[2]} s; última tentativa: {motivo}", flush=True)
+        os._exit(1)  # a thread presa na entrada padrão impediria a saída normal
     time.sleep(0.1)
 print(json.dumps({"fora_s": round(maior, 1), "falhas": falhas, "tentativas": tentativas, "no_ar": primeira is None}))
 """
@@ -122,6 +132,10 @@ def cluster():
     from kubernetes import config as k8s_config
     from kubernetes.client.rest import ApiException
 
+    if NAMESPACE == "appaiforge":
+        pytest.fail("APPAIFORGE_TEST_K8S_NAMESPACE=appaiforge é o namespace do portal instalado; use um de teste")
+    if shutil.which("kubectl") is None:
+        pytest.skip("sem o comando kubectl neste host")
     try:
         k8s_config.load_kube_config(context=CONTEXTO)
     except Exception as exc:  # noqa: BLE001 - sem kubeconfig, ou sem o contexto nele
@@ -142,8 +156,12 @@ def cluster():
 def _gateway_docker(nos) -> str | None:
     import docker
 
+    try:
+        redes = docker.from_env().networks.list()
+    except (docker.errors.DockerException, OSError) as exc:
+        pytest.skip(f"sem Docker neste host ({type(exc).__name__}); informe APPAIFORGE_TEST_K8S_HOST_IP")
     enderecos = [ipaddress.ip_address(a.address) for no in nos for a in no.status.addresses if a.type == "InternalIP"]
-    for rede in docker.from_env().networks.list():
+    for rede in redes:
         for faixa in (rede.attrs.get("IPAM") or {}).get("Config") or []:
             gateway = faixa.get("Gateway")
             if gateway and any(ip in ipaddress.ip_network(faixa["Subnet"]) for ip in enderecos):
@@ -231,15 +249,14 @@ def ambiente(cluster, clean_db, tmp_path, monkeypatch):
                  20, f"portal de teste alcançável do cluster em {cluster}:{porta} (firewall do host?)")
         yield SimpleNamespace(rodada=rodada, host=host, pod=lambda papel: f"{rodada}-{papel}")
     finally:
-        for papel in papeis:
-            for apagar in (_api().delete_namespaced_pod, _api().delete_namespaced_service):
-                try:
-                    apagar(f"{rodada}-{papel}", NAMESPACE)
-                except k8s.ApiException as exc:
-                    if exc.status != 404:
-                        raise
-        parar()
-        get_settings.cache_clear()
+        try:
+            delete_all([functools.partial(apagar, f"{rodada}-{papel}", NAMESPACE) for papel in papeis
+                        for apagar in (_api().delete_namespaced_pod, _api().delete_namespaced_service)])
+        finally:
+            try:
+                parar()
+            finally:
+                get_settings.cache_clear()
 
 
 def _http_do_auxiliar(pod: str, url: str) -> bool:
@@ -281,8 +298,10 @@ def ligado(ambiente, monkeypatch):
     try:
         yield SimpleNamespace(system=system, admin=admin, ids=ids, urls=urls, ambiente=ambiente)
     finally:
-        _esperar_refresh()
-        remove_k8s_system(system.slug, NAMESPACE)
+        try:
+            _esperar_refresh()
+        finally:
+            remove_k8s_system(system.slug, NAMESPACE)
 
 
 @pytest.fixture()
@@ -407,10 +426,28 @@ def test_chave_e_valor_fora_do_spec_e_do_container_do_agente(no_ar):
     assert com_a_chave == ["apigateway"]
 
     spec = json.dumps(pod)
-    ambiente = _kubectl("exec", nome, "-c", "agent", "--", "sh", "-c",
-                        "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; true")
-    assert "EXTERNAL_API_ECO=http://127.0.0.1:15600/eco" in ambiente
-    logs = "".join(_kubectl("logs", nome, "-c", c["name"]) for c in pod["spec"]["containers"])
+    # O supervisor (PID 1) fecha o próprio `/proc`, até para quem entra no container com o usuário dele.
+    # Os filhos dele, harness incluído, herdam o ambiente do container e têm de estar legíveis.
+    processos = _no_agente(system, """
+import json, os, pathlib
+vistos = []
+for pasta in pathlib.Path("/proc").glob("[0-9]*"):
+    try:
+        ambiente = (pasta / "environ").read_bytes().decode("utf-8", "replace").split("\\0")
+        pai = int((pasta / "stat").read_text().rpartition(")")[2].split()[1])
+    except OSError:
+        continue
+    if int(pasta.name) != os.getpid():
+        vistos.append({"pai": pai, "ambiente": ambiente})
+print(json.dumps(vistos))
+""")
+    filhos = [p for p in processos if p["pai"] == 1]
+    assert any("EXTERNAL_API_ECO=http://127.0.0.1:15600/eco" in p["ambiente"] for p in filhos), (
+        f"a busca não leu o ambiente de nenhum filho do supervisor ({len(processos)} processos lidos)")
+    ambiente = json.dumps(processos) + _kubectl("exec", nome, "-c", "agent", "--", "env")
+    logs_por_container = {c["name"]: _kubectl("logs", nome, "-c", c["name"]) for c in pod["spec"]["containers"]}
+    assert "ouvindo em 127.0.0.1:15600" in logs_por_container["apigateway"]
+    logs = "".join(logs_por_container.values())
     for segredo in (chave, VALOR):
         assert segredo not in spec and segredo not in ambiente and segredo not in logs
 
@@ -420,6 +457,8 @@ def test_chave_e_valor_fora_do_spec_e_do_container_do_agente(no_ar):
                         entrada=texto + "\n").split()
 
     # a busca enxerga os arquivos do agente (o ConfigMap é montado por links: o caminho tem a versão dele)
+    _kubectl("exec", nome, "-c", "agent", "--", "sh", "-c", "echo texto-de-controle > /workspace/controle.txt")
+    assert arquivos_com("texto-de-controle") == ["/workspace/controle.txt"]
     assert any(a.startswith("/opencode-config/") for a in arquivos_com("connect_tcp_ports"))
     assert arquivos_com(chave) == [] and arquivos_com(VALOR) == []
 
@@ -510,10 +549,14 @@ def test_gateway_morto_volta_com_a_mesma_chave(no_ar, record_property):
     for queda in (1, 2):
         sonda = subprocess.Popen(
             ["kubectl", "--context", CONTEXTO, "-n", NAMESPACE, "exec", "-i", no_ar.ambiente.pod("portal"), "--",
-             "python3", "-c", SONDA, _nome(system)],
+             "python3", "-c", SONDA, _nome(system), str(PRAZO_DA_SONDA)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        desistir = threading.Timer(PRAZO_DA_SONDA + 15, sonda.kill)  # se nem o `kubectl exec` responder
+        desistir.start()
         try:
-            assert sonda.stdout.readline().strip() == "no ar"
+            primeira_linha = sonda.stdout.readline().strip()
+            desistir.cancel()
+            assert primeira_linha == "no ar", f"a sonda não começou: {primeira_linha or 'sem resposta do kubectl'}"
             morto_em = time.monotonic()
             _kubectl("exec", _nome(system), "-c", "apigateway", "--",
                      "python3", "-c", "import os, signal; os.kill(1, signal.SIGTERM)")
@@ -524,6 +567,7 @@ def test_gateway_morto_volta_com_a_mesma_chave(no_ar, record_property):
             time.sleep(3)  # o Service volta a apontar para o Pod
             saida, _ = sonda.communicate(timeout=20)  # fecha a entrada: a sonda resume e termina
         finally:
+            desistir.cancel()
             sonda.kill()
         medida = json.loads(saida.strip().splitlines()[-1])
         assert medida.pop("no_ar"), f"a app não voltou a responder pelo Service: {medida}"
