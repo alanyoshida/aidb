@@ -20,7 +20,8 @@ etapa 1 de `docs/superpowers/specs/2026-12-30-credenciais-sob-demanda-design.md`
 
 - `external-api-gateway`: credencial sob demanda, identidade por sistema, tolerância a portal fora do ar.
 - `external-secret-access`: revogação e limite em até 5 segundos.
-- `external-secrets`: exclusão em até 5 segundos, sem recriar o sistema.
+- `external-secrets`: troca e exclusão em até 5 segundos, sem recriar o sistema.
+- `portal-installation`: o token global do gateway deixa de ser obrigatório no compose de produção.
 
 ## Impact
 
