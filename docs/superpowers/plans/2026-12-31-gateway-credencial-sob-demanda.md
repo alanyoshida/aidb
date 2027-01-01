@@ -167,6 +167,7 @@ class PortalState:
 Regras que os testes fixam:
 - `refresh` consulta se passaram mais de 5 s da última **tentativa**, com trava: chamadas simultâneas aproveitam a mesma consulta. Sucesso (inclusive `unchanged`) renova o prazo de 15 min. `PortalDenied` limpa tudo e recusa.
 - `credential` reaproveita o valor se a revisão é a da rota. Senão, busca, com uma trava por alias. Revisão recebida diferente da rota: `refresh(force=True)` e uma segunda tentativa; se ainda diferir, `CredentialUnavailable`.
+- Busca de credencial que falhou (`PortalUnavailable`) ou veio sem valor: nova tentativa do mesmo alias só depois de 5 s, ou antes se a revisão da rota mudar. Quem espera na trava aproveita o resultado, inclusive a falha.
 - Portal fora com a **mesma** revisão em memória e não vencida: usa a que tem. Revisão mudou e não deu para buscar: recusa, porque a anterior pode ter sido trocada por vazamento.
 - `expires_in` numérico define o vencimento; com 20% restantes, a chamada usa o valor atual e dispara uma renovação em segundo plano.
 - `rejected` marca para nova busca, no máximo uma vez a cada 60 s por alias; se a busca falhar, segue com o valor atual.
