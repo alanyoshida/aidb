@@ -47,4 +47,7 @@ Vale para o driver Docker. O Kubernetes ainda não oferece o gateway.
   andamento terminam. Quando sai a última API ativa do sistema, o sidecar é removido.
 - Os relógios do portal e do host dos gateways precisam concordar em até 60 segundos.
 - A chave do sistema fica no ambiente do sidecar: quem controla o Docker do host a lê.
-- Na atualização, portal e imagem base vão juntos, e a reconciliação troca os sidecars antigos.
+- Na atualização, portal e imagem base vão juntos, e a reconciliação troca os sidecars antigos. Mudar a
+  imagem base configurada também troca o sidecar, porque ele e o portal falam um formato próprio.
+- A imagem é obtida antes de invalidar a chave. Sem ela, o sidecar em execução continua; se for um
+  antigo, uma revogação só o alcança quando a imagem estiver disponível ou quando sair a última API.

@@ -192,6 +192,8 @@ class DockerProvisioningDriver:
             else:
                 if _apigateway_is_current(sidecar, system.id, system_container_id):
                     return
+            if not _gateway_image_ready(client, system.slug):
+                return
         self._provision_apigateway_sidecar(system, system_container_id)
 
     def publish(self, system: System) -> None:
@@ -325,7 +327,7 @@ class DockerProvisioningDriver:
     def _provision_apigateway_sidecar(self, system: System, system_container_id: str) -> None:
         """Gateway de saída: container próprio, `network_mode: container:<id>` do sistema (mesmo padrão
         dos outros sidecars). O ambiente dele traz só a chave com que busca as credenciais no portal;
-        os rótulos, a impressão digital dela e o resumo do restante do ambiente. Sem API
+        os rótulos, a impressão digital dela e o resumo do restante do ambiente e da imagem. Sem API
         externa ativa, só remove o que houver."""
         from .. import api_gateway_key
         from .. import provisioning as _p
@@ -338,7 +340,8 @@ class DockerProvisioningDriver:
             _remove_container_if_exists(client, name)
             return
         # Girar invalida na hora a chave do sidecar em execução. Vem antes da remoção para que, se
-        # falhar, ele continue atendendo. Se a criação falhar depois do giro, o que sobrar (nada, ou
+        # falhar, ele continue atendendo; quem troca um em execução confere antes a imagem
+        # (`_gateway_image_ready`). Se a criação falhar depois do giro, o que sobrar (nada, ou
         # um container com rótulo não vigente ou parado) é consertado pela reconciliação seguinte.
         key = api_gateway_key.rotate(system.id)
         env = _p.api_gateway_sidecar_env(system, key)
@@ -379,7 +382,7 @@ class DockerProvisioningDriver:
         except docker.errors.NotFound:
             if not active:
                 return
-            reason = "ausente"
+            sidecar, reason = None, "ausente"
         else:
             if owner_description(sidecar.labels, system_id, installation_id()) is not None:
                 return
@@ -390,6 +393,10 @@ class DockerProvisioningDriver:
                 _revive_sidecar(sidecar, system_id, slug, system_restarted)
                 return
             reason = "não vigente"
+        if not _gateway_image_ready(client, slug):
+            if sidecar is not None and _shares_network(sidecar, system_container_id):
+                _revive_sidecar(sidecar, system_id, slug, system_restarted)
+            return
         log.warning("reconciliação: sidecar do gateway de saída %s para %s; recriando", reason, slug)
         from ..services.systems import get_system
 
@@ -454,21 +461,43 @@ _STOPPED_STATES = ("created", "exited")
 
 
 # Rótulos do gateway de saída (change gateway-credencial-sob-demanda, D3): a impressão digital da
-# chave e o resumo do restante do ambiente.
+# chave e o resumo do restante do ambiente e da imagem (D8).
 _APIGW_KEY_LABEL = "appaiforge.apigw-key"
 _APIGW_CONFIG_LABEL = "appaiforge.apigw-config"
 
 
+def _shares_network(sidecar, system_container_id: str) -> bool:
+    return sidecar.attrs["HostConfig"]["NetworkMode"] == f"container:{system_container_id}"
+
+
+def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
+    """A imagem do gateway está no host ou pôde ser baixada. Conferida antes de girar a chave e
+    remover o gateway em execução: sem ela, ele fica como está e a próxima passada tenta de novo."""
+    from .. import provisioning as _p
+
+    image = _p.get_settings().base_image
+    try:
+        try:
+            client.images.get(image)
+        except docker.errors.ImageNotFound:
+            client.images.pull(image)
+    except Exception as exc:  # noqa: BLE001 - não pode impedir o resto da reconciliação do sistema
+        log.warning("gateway de saída de %s não foi trocado: imagem %s indisponível: %s", slug, image, exc)
+        return False
+    return True
+
+
 def _apigateway_is_current(sidecar, system_id: str, system_container_id: str) -> bool:
-    """O sidecar está na rede do container atual do sistema, foi criado com a configuração atual do
-    portal e com uma chave que ele ainda aceita. Sem os rótulos, é do modelo antigo, que recebia o
-    valor dos segredos no ambiente. A imagem não entra: trocá-la não recria os sidecars."""
+    """O sidecar está na rede do container atual do sistema, foi criado com a configuração e a
+    imagem atuais do portal e com uma chave que ele ainda aceita. Sem os rótulos, é do modelo antigo,
+    que recebia o valor dos segredos no ambiente."""
     from .. import api_gateway_key
     from .. import provisioning as _p
 
-    config = _p.api_gateway_sidecar_config(system_id)
+    env = dict(item.partition("=")[::2] for item in sidecar.attrs.get("Config", {}).get("Env") or [])
+    config = _p.api_gateway_sidecar_config(system_id, current_ca=env.get("GATEWAY_EXTRA_CA_PEM", ""))
     return (
-        sidecar.attrs["HostConfig"]["NetworkMode"] == f"container:{system_container_id}"
+        _shares_network(sidecar, system_container_id)
         and sidecar.labels.get(_APIGW_CONFIG_LABEL) == _p.api_gateway_config_fingerprint(config)
         and sidecar.labels.get(_APIGW_KEY_LABEL) in api_gateway_key.accepted_fingerprints(system_id)
     )

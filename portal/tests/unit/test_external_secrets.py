@@ -63,9 +63,10 @@ def _secret(ctx, name="OpenAI", url="https://api.openai.com", **kw) -> str:
 
 
 def _resumo(env: dict) -> str:
-    """O que o rótulo `appaiforge.apigw-config` deve trazer: o ambiente sem a chave."""
-    sem_chave = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
-    return hashlib.sha256(json.dumps(sem_chave, sort_keys=True).encode()).hexdigest()[:16]
+    """O que o rótulo `appaiforge.apigw-config` deve trazer: a imagem e o ambiente sem a chave."""
+    conteudo = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
+    conteudo["image"] = get_settings().base_image
+    return hashlib.sha256(json.dumps(conteudo, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _grant(ctx, secret_id, system, rpm=60, alias=None) -> str:
@@ -582,7 +583,8 @@ class _Container:
     def __init__(self, host, name, labels, environment=None, status="running", network_mode=None, **_):
         self.host, self.name, self.labels, self.status = host, name, labels, status
         self.environment = environment or {}
-        self.attrs = {"HostConfig": {"NetworkMode": network_mode}}
+        self.attrs = {"HostConfig": {"NetworkMode": network_mode},
+                      "Config": {"Env": [f"{k}={v}" for k, v in self.environment.items()]}}
         self.id = f"id-{len(host.events)}-{name}"
 
     def remove(self, force=False):
@@ -601,12 +603,34 @@ class _Container:
         self.host.events.append(("restart", self.name))
 
 
+class _Images:
+    """`missing`: imagens que não estão no host; `offline`: nem podem ser baixadas."""
+
+    def __init__(self, host):
+        self.host, self.missing, self.offline = host, set(), False
+
+    def get(self, name):
+        import docker
+
+        if name in self.missing:
+            raise docker.errors.ImageNotFound(name)
+
+    def pull(self, name):
+        import docker
+
+        if self.offline:
+            raise docker.errors.APIError("registro fora do ar")
+        self.host.events.append(("pull", name))
+        self.missing.discard(name)
+
+
 class _DockerHost:
     """Cliente falso: guarda os containers pelo nome e anota o que foi feito com eles."""
 
     def __init__(self):
         self.by_name, self.events, self.fail = {}, [], None
         self.containers = self
+        self.images = _Images(self)
 
     def put(self, name, system_id, **labels):
         base = {"appaiforge.managed": "true", "appaiforge.system_id": system_id}
@@ -840,6 +864,129 @@ def test_refresh_ignora_sistema_arquivado(ctx, host, caplog):
     assert host.events == [] and "não foi possível reaplicar" not in caplog.text
 
 
+def _passada(ctx, monkeypatch) -> list[str]:
+    """Uma passada da reconciliação neste sistema; devolve as rotas republicadas."""
+    from appaiforge import provisioning
+    from appaiforge.drivers.docker_driver import DockerProvisioningDriver
+
+    publicadas: list[str] = []
+    monkeypatch.setattr(provisioning, "publish_app_by_slug", publicadas.append)
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).status = SystemStatus.active
+    provisioning._reconcile_system(DockerProvisioningDriver(), ctx["x"].id)
+    return publicadas
+
+
+def _configurar(monkeypatch, **variaveis) -> None:
+    for nome, valor in variaveis.items():
+        monkeypatch.setenv(f"APPAIFORGE_{nome}", str(valor))
+    get_settings.cache_clear()
+
+
+def _estragar(ca, como: str) -> None:
+    if como == "ausente":
+        ca.unlink()
+    else:
+        ca.write_bytes(b"certificado \xe7")  # latin-1, não UTF-8
+
+
+@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+def test_ca_ilegivel_nao_troca_o_sidecar_nem_aborta_a_passada(ctx, host, monkeypatch, tmp_path, caplog, como):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado\nde teste\n")
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    host.events.clear()
+    _estragar(ca, como)
+    for _ in range(3):
+        assert _passada(ctx, monkeypatch) == ["seg-x"]
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar
+    assert caplog.text.count(str(ca)) == 1  # um aviso, não um por passada
+
+    ca.write_text("certificado\nde teste\n")  # voltou igual: nada a trocar
+    _passada(ctx, monkeypatch)
+    assert host.events == []
+    _estragar(ca, como)  # outro episódio: avisa de novo, e o resto da configuração segue conferido
+    _passada(ctx, monkeypatch)
+    assert caplog.text.count(str(ca)) == 2
+    _configurar(monkeypatch, PORTAL_INTERNAL_URL="http://portal-novo:8080")
+    _passada(ctx, monkeypatch)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+
+
+@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+def test_sidecar_criado_sem_a_ca_ilegivel_e_trocado_quando_ela_volta(ctx, host, monkeypatch, tmp_path, caplog, como):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado de teste")
+    _estragar(ca, como)
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _reconcile(ctx)
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == "" and str(ca) in caplog.text
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+    ca.write_text("certificado de teste")
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == "certificado de teste"
+
+
+def test_imagem_nova_e_baixada_antes_de_trocar_o_sidecar(ctx, host, monkeypatch):
+    _reconcile(ctx)
+    host.events.clear()
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _reconcile(ctx)
+    assert host.events == [("pull", "appaiforge/base:nova"), ("remove", SIDECAR), ("run", SIDECAR)]
+    assert _vigente(ctx, host.by_name[SIDECAR])
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+@pytest.mark.parametrize("via", ["reconciliacao", "refresh"])
+@pytest.mark.parametrize("modelo", ["antigo", "novo"])
+def test_sem_a_imagem_o_sidecar_em_execucao_fica_com_a_chave_valida(ctx, host, monkeypatch, caplog, via, modelo):
+    if modelo == "novo":
+        _reconcile(ctx)
+    else:
+        host.put(SIDECAR, ctx["x"].id)
+    sidecar, versao = host.by_name[SIDECAR], _versao(ctx)
+    host.events.clear()
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+
+    def conferir():
+        if via == "refresh":
+            REFRESH_GATEWAYS([ctx["x"].id])
+            _wait_refresh()
+        else:
+            assert _passada(ctx, monkeypatch) == ["seg-x"]
+
+    conferir()
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar and _versao(ctx) == versao
+    assert "appaiforge/base:nova" in caplog.text and "registro fora do ar" in caplog.text
+    host.images.offline = False
+    conferir()
+    assert host.events[-2:] == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_sem_a_imagem_o_sidecar_parado_e_religado_so_se_a_rede_dele_existe(ctx, host, monkeypatch):
+    _reconcile(ctx)
+    host.by_name[SIDECAR].status = "exited"
+    host.events.clear()
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _reconcile(ctx)
+    assert host.events == [("start", SIDECAR)]
+    host.by_name[SIDECAR].status = "exited"
+    host.put(SISTEMA, ctx["x"].id)
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
 def _sem_api_ativa() -> None:
     with session_scope() as s:
         s.execute(select(ExternalSecretGrant)).scalar_one().active = False
@@ -1015,6 +1162,7 @@ def _reconcile_apigw(ctx, monkeypatch, *, active: bool, present: bool):
 
     class FakeClient:
         containers = FakeContainers()
+        images = _Images(None)
 
     monkeypatch.setattr(docker_driver, "_docker", lambda: FakeClient())
     monkeypatch.setattr(docker_driver, "_revive_sidecar", lambda *a: revived.append(a[0].name))

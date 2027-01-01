@@ -129,7 +129,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    docker build -t appaiforge/claude-code:<versão> -f base-image/Dockerfile.claude-code base-image
    ```
    No Kubernetes, publique as duas no registro do cluster (ou carregue-as no kind) antes do `helm upgrade`.
-   - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
+   - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados, menos o gateway de saída (`<slug>-apigw`), que a reconciliação troca quando a imagem nova está disponível. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
    - **Kubernetes:** a reconciliação recria os Pods de sistema que ainda usam a imagem anterior.
    - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado.
 4. **Catálogo de conexões** (a partir da versão com o [ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
@@ -145,7 +145,7 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
 6. **Gateway de saída, no driver Docker** (a partir da versão com o [ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)). A reconciliação logo depois da subida troca cada gateway antigo, que guarda os valores no ambiente, por um que os busca no portal. Os sistemas não são recriados; as chamadas a APIs externas em andamento naquele instante caem.
-   - **Imagem base.** O gateway novo precisa da imagem base da versão nova (passo 3). Quem fixa `APPAIFORGE_BASE_IMAGE` deve atualizá-la antes: com a imagem antiga, o gateway trocado responde 404 a todas as APIs e a reconciliação o considera em dia. Se isso acontecer, corrija a variável e remova os containers `*-apigw` deste portal, que ela recria.
+   - **Imagem base.** O gateway novo precisa da imagem base da versão nova (passo 3). Se ela não está no host e não pode ser baixada, o gateway antigo continua em execução, com um aviso no log do portal, e a reconciliação tenta de novo a cada passada. Nesse intervalo o gateway antigo não recebe mudanças: uma API revogada continua atendida por ele, a não ser que fosse a última ativa do sistema. Quem fixa `APPAIFORGE_BASE_IMAGE` deve atualizá-la antes: com a imagem antiga, o gateway trocado responde 404 a todas as APIs. Se isso acontecer, corrija a variável e recrie o portal; a reconciliação troca os gateways.
    - **Token antigo.** Até serem trocados, os gateways antigos registram as chamadas com `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`. Mantenha o valor que já estava em uso durante a atualização. Sem ele as chamadas seguem, mas o registro delas é recusado.
    - **Quando remover o token.** Liste os gateways:
 
@@ -305,8 +305,8 @@ spec:
 
 Só o driver Docker tem esse gateway: nada desta seção vale para o Kubernetes. Cada sistema com API externa ativa tem um container `<slug>-apigw`, que busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
 
-- **O que troca o gateway.** Revogar, trocar o valor, mudar o limite ou o acesso à internet chega a ele em até 5 segundos, sem recriar nada. Já uma mudança em `APPAIFORGE_PORTAL_INTERNAL_URL`, na CA extra ou em `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` troca o gateway na reconciliação seguinte, sem recriar o sistema.
-- **Imagem base.** Uma versão nova da imagem base não alcança o gateway em execução: recrie o sistema para aplicá-la.
+- **O que troca o gateway.** Revogar, trocar o valor, mudar o limite ou o acesso à internet chega a ele em até 5 segundos, sem recriar nada. Já uma mudança em `APPAIFORGE_PORTAL_INTERNAL_URL`, na CA extra ou em `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` troca o gateway na reconciliação seguinte, sem recriar o sistema. Se o arquivo da CA extra ficar ilegível ou não for UTF-8, o gateway em execução segue com a que tem, e sai um aviso no log do portal; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo voltar.
+- **Imagem base.** Mudar `APPAIFORGE_BASE_IMAGE`, ou atualizar o portal, que muda o padrão dela, troca o gateway na reconciliação seguinte, sem recriar o sistema. A imagem é obtida antes: se não está no host nem pode ser baixada, o gateway em execução continua, e o log do portal avisa. Só a referência conta: reconstruir a imagem com a mesma tag não troca o gateway; para isso, recrie o sistema.
 - **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs <container>-apigw`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
 - **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.
 - **Depois de uma falha.** Quando a busca de uma credencial falha, as chamadas podem ser recusadas por até 5 segundos depois de o portal voltar.

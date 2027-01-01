@@ -117,6 +117,10 @@ def test_o_que_o_driver_pede_passa_inteiro(stack):
     assert daemon.seen[-1][2] == b"tar" * 100000
     assert client.containers.list(all=True, filters={"label": "appaiforge.managed=true"}) == []
     assert client.networks.get("net") is not None
+    # o driver confere a imagem do gateway de saída, e a baixa se faltar, antes de trocar o container
+    client.images.get("appaiforge/base:1")
+    client.images.pull("appaiforge/base:2")
+    assert any(m == "POST" and "/images/create" in t for m, t, _ in daemon.seen)
 
 
 def test_exec_devolve_saida_e_codigo(stack):

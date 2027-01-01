@@ -696,29 +696,46 @@ def api_gateway_sidecar_env(system: System, key: str) -> dict[str, str]:
 
 
 def api_gateway_config_fingerprint(config: dict[str, str]) -> str:
-    """Resumo de `api_gateway_sidecar_config`, para o rótulo do sidecar."""
-    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
+    """Resumo de `api_gateway_sidecar_config` e da imagem configurada, para o rótulo do sidecar."""
+    content = {**config, "image": get_settings().base_image}
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def api_gateway_sidecar_config(system_id: str) -> dict[str, str]:
+_unreadable_ca: set[str] = set()  # arquivos já avisados, para não repetir o aviso a cada conferência
+
+
+def _gateway_extra_ca(current: str | None) -> str:
+    path = get_settings().api_gateway_extra_ca_file
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = "não é UTF-8" if isinstance(exc, UnicodeDecodeError) else exc.strerror
+        if current is None:
+            log.warning("CA adicional do gateway ilegível em %s (%s); seguindo só com as CAs públicas", path, reason)
+        elif path not in _unreadable_ca:
+            log.warning("CA adicional do gateway ilegível em %s (%s); os gateways em execução seguem com a que têm",
+                        path, reason)
+        _unreadable_ca.add(path)
+        return current or ""
+    _unreadable_ca.discard(path)
+    return content
+
+
+def api_gateway_sidecar_config(system_id: str, current_ca: str | None = None) -> dict[str, str]:
     """A parte do ambiente do sidecar que vem da configuração do portal, sem a chave. Se ela mudar,
-    a reconciliação troca o sidecar."""
+    a reconciliação troca o sidecar. `current_ca` é a CA adicional do sidecar que está sendo
+    conferido: vale no lugar do arquivo ilegível, para isso não parecer uma mudança."""
     from .services.external_secrets import API_GATEWAY_PORT
 
     settings = get_settings()
-    extra_ca = ""
-    if settings.api_gateway_extra_ca_file:
-        try:
-            with open(settings.api_gateway_extra_ca_file) as f:
-                extra_ca = f.read()
-        except OSError:
-            log.warning("CA adicional do gateway não encontrada em %s; seguindo só com as CAs públicas",
-                        settings.api_gateway_extra_ca_file)
     return {
         "SYSTEM_ID": system_id,
         "LISTEN_PORT": str(API_GATEWAY_PORT),
         "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true" if settings.api_gateway_allow_private_destinations else "false",
-        "GATEWAY_EXTRA_CA_PEM": extra_ca,
+        "GATEWAY_EXTRA_CA_PEM": _gateway_extra_ca(current_ca),
         "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
     }
 
@@ -826,8 +843,9 @@ def reconcile() -> None:
       divergentes da configuração — é recriada (`provision_system`) e a rota republicada; um
       sistema recriado com sucesso volta a ativo sem mensagem; falha ao recriar deixa em erro;
     - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada. O
-      gateway de saída não vigente (chave, configuração do portal ou rede do container do sistema
-      diferentes das atuais) é trocado, e o que sobrou num sistema sem API externa ativa é removido;
+      gateway de saída não vigente (chave, configuração do portal, imagem base ou rede do container
+      do sistema diferentes das atuais) é trocado, desde que a imagem esteja disponível, e o que
+      sobrou num sistema sem API externa ativa é removido;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o

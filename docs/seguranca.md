@@ -345,7 +345,8 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
   5 segundos, o gateway confere de novo no portal. Revogar, trocar o valor, mudar o limite ou desligar
   o acesso à internet vale para as chamadas seguintes em até esse prazo, sem recriar nada; as que já
   estavam em andamento terminam. Quando sai a última API ativa do sistema, o gateway é removido na
-  hora, e as chamadas em andamento caem.
+  hora, e as chamadas em andamento caem. Exceção, na atualização de uma versão anterior ao ADR 0039: o
+  gateway antigo só recebe mudanças ao ser trocado, o que espera a imagem base nova estar disponível.
 - **Portal fora do ar, até 15 minutos.** Sem conseguir falar com o portal (rede, tempo limite de 3
   segundos ou erro), o gateway segue com a configuração e as credenciais que tem por até 15 minutos
   desde a última conferência, e depois responde 503. Nesse intervalo, uma revogação feita no portal
