@@ -201,6 +201,8 @@ def test_migracao_que_falha_para_antes_de_subir(install):
     assert str(dump) in output
     assert "v1.17.0" in output
     assert "pg_restore" in output
+    # os gateways de saída novos não servem ao portal antigo: a dica leva ao passo a passo
+    assert "docs/operacao.md" in output and "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN" in output and "-apigw" in output
 
 
 def test_imagens_construidas_do_checkout(install):

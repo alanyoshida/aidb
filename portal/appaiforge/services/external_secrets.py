@@ -1,8 +1,8 @@
 """Segredos externos e gateway de saída (change gateway-de-segredos-externos).
 
 - Catálogo (D1, spec external-secrets): só admin cria, edita, troca o valor e exclui. O valor é
-  cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo, exceto `gateway_routes`, que
-  só o provisionamento do sidecar chama.
+  cifrado (Fernet) e nunca devolvido por nenhuma função deste módulo. Ao gateway que o pede numa
+  rota selada, quem entrega o valor é `gateway_delivery.credential_for`.
 - Autorização por sistema (spec external-secret-access): o admin autoriza com um limite de
   chamadas por minuto e um alias, que vira `EXTERNAL_API_<ALIAS>` na app; o dono liga e desliga.
 - Ativação só em sistema que isola o agente do gateway (D3) e num driver que oferece o gateway (D13).
@@ -19,7 +19,7 @@ import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select
@@ -34,11 +34,12 @@ from ..models import (
     ExternalSecretGrant,
     ExternalSecretNotice,
     System,
+    SystemStatus,
     User,
     utcnow,
 )
 from ..rbac import manages_system
-from ..security import decrypt_secret, encrypt_secret
+from ..security import encrypt_secret
 from . import audit
 from .systems import NotPermitted
 
@@ -356,8 +357,8 @@ def delete_secret(secret_id: str, actor: User | None = None) -> None:
         s.flush()
         s.delete(secret)
     _audit(actor, "external_secret.delete", secret_id, {"nome": name})
-    # o alias some do ambiente da app: recria o sistema (e o gateway junto)
-    _refresh_systems(affected)
+    # como na revogação: o alias sai do ambiente da app na próxima recriação
+    refresh_gateways(affected)
 
 
 def _active_system_ids(s, secret_id: str) -> list[str]:
@@ -484,7 +485,7 @@ def revoke_grant(grant_id: str, actor: User | None = None) -> None:
         s.delete(grant)
     _audit(actor, "external_secret.revoke", secret_id, {"nome": name, "alias": alias}, system_id=system_id)
     if was_active:
-        # efeito imediato só no gateway (D6); o alias sai do ambiente da app na próxima recriação
+        # o gateway deixa de atender o alias; ele sai do ambiente da app na próxima recriação
         refresh_gateways([system_id])
 
 
@@ -616,6 +617,8 @@ class _ActiveApi:
     header_prefix: str
     value_encrypted: str
     max_rpm: int
+    secret_id: str
+    value_updated_at: datetime
 
 
 def _active_apis(system_id: str) -> list[_ActiveApi]:
@@ -631,6 +634,7 @@ def _active_apis(system_id: str) -> list[_ActiveApi]:
                 alias=g.alias or "", alias_key=g.alias_key or "", secret_name=sec.name,
                 description=sec.description or "", base_url=sec.base_url, header_name=sec.header_name,
                 header_prefix=sec.header_prefix or "", value_encrypted=sec.value_encrypted, max_rpm=g.max_rpm,
+                secret_id=sec.id, value_updated_at=sec.value_updated_at,
             )
             for g, sec in rows
         ]
@@ -645,23 +649,20 @@ def has_active_apis(system_id: str) -> bool:
         ).first() is not None
 
 
+def any_system_uses_apis() -> bool:
+    """Algum sistema que a reconciliação confere tem API externa ativa."""
+    with session_scope() as s:
+        return s.execute(
+            select(ExternalSecretGrant.id).join(System, System.id == ExternalSecretGrant.system_id).where(
+                ExternalSecretGrant.active.is_(True),
+                System.status.not_in([SystemStatus.archived, SystemStatus.provisioning]),
+            ).limit(1)
+        ).first() is not None
+
+
 def app_env(system_id: str) -> dict[str, str]:
     """`EXTERNAL_API_<ALIAS>` da app: só o endereço local do gateway, nunca o valor."""
     return {env_name(a.alias_key): gateway_url(a.alias_key) for a in _active_apis(system_id)}
-
-
-def gateway_routes(system_id: str) -> list[dict]:
-    """Rotas do sidecar, com o cabeçalho já montado com o valor decifrado. Só o provisionamento do
-    sidecar chama isto, e o resultado vai só para o ambiente do sidecar (spec external-api-gateway,
-    requirement "Segredo fora do container do sistema")."""
-    return [
-        {
-            "alias": a.alias_key.lower(), "secret_name": a.secret_name, "base_url": a.base_url,
-            "header_name": a.header_name, "header_value": a.header_prefix + decrypt_secret(a.value_encrypted),
-            "max_rpm": a.max_rpm,
-        }
-        for a in _active_apis(system_id)
-    ]
 
 
 def agent_context(system_id: str) -> list[dict]:
@@ -705,8 +706,10 @@ def _lock_for(system_id: str) -> threading.Lock:
 
 
 def refresh_gateways(system_ids: list[str]) -> None:
-    """Recria só o sidecar do gateway (D6): revogação, edição do segredo, limite, toggle de internet.
-    Fora do request e serializado por sistema."""
+    """Confere o sidecar do gateway depois de revogar, excluir, editar o segredo, mudar o limite ou o
+    acesso à internet. O vigente busca a mudança no portal em até 5 segundos e não é tocado; só é
+    trocado o não vigente, que pode ser do modelo antigo, com os valores no ambiente. Sistema arquivado
+    não tem containers e é ignorado. Fora do request e serializado por sistema."""
     ids = list(dict.fromkeys(system_ids))
     if not ids:
         return
@@ -719,7 +722,7 @@ def refresh_gateways(system_ids: list[str]) -> None:
             try:
                 with _lock_for(sid):
                     system = get_system(sid)
-                    if system is not None:
+                    if system is not None and system.status != SystemStatus.archived:
                         refresh_api_gateway(system)
             except Exception:
                 log.exception("não foi possível reaplicar o gateway do sistema %s", sid)
@@ -728,7 +731,7 @@ def refresh_gateways(system_ids: list[str]) -> None:
 
 
 def _refresh_systems(system_ids: list[str]) -> None:
-    """Ativar, desativar e excluir mudam `EXTERNAL_API_*` no ambiente da app: recria o sistema
+    """Ativar e desativar mudam `EXTERNAL_API_*` no ambiente da app: recria o sistema
     (mesmo caminho das conexões), o que recria o gateway junto."""
     from .connections import _refresh_systems as refresh
 
@@ -740,21 +743,34 @@ def _refresh_systems(system_ids: list[str]) -> None:
 
 _OUTCOMES = {
     "ok", "upstream_error", "rate_limited", "unavailable", "internet_off", "blocked_destination",
-    "upstream_failure", "leak_blocked", "bad_request",
+    "upstream_failure", "leak_blocked", "bad_request", "credential_unavailable",
 }
 _MAX_BATCH = 500
+_MAX_INT = 2**31 - 1  # maior valor das colunas inteiras
 _last_purge = {"at": 0.0}
 
 
 def _clip(value, size: int) -> str:
-    return str(value or "")[:size]
+    """Texto que o banco aceita: sem NUL nem substituto solto (que o UTF-8 não codifica), cortado."""
+    text = str(value or "").replace("\x00", "")
+    return text.encode("utf-8", "ignore").decode()[:size]
 
 
 def _int(value) -> int:
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
+    """Número de 0 a `_MAX_INT`; o que não for número vira 0."""
+    if isinstance(value, bool):
         return 0
+    try:
+        return min(max(0, int(value)), _MAX_INT)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _status(value) -> int | None:
+    """Status inteiro dentro da faixa da coluna, ou None."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_INT:
+        return None
+    return value
 
 
 def record_calls(system_id: str, calls: list[dict]) -> int:
@@ -765,12 +781,13 @@ def record_calls(system_id: str, calls: list[dict]) -> int:
     for c in calls[:_MAX_BATCH]:
         if not isinstance(c, dict):
             continue
-        outcome = c.get("outcome") if c.get("outcome") in _OUTCOMES else "bad_request"
-        status = c.get("status")
+        outcome = c.get("outcome")
+        if not isinstance(outcome, str) or outcome not in _OUTCOMES:
+            outcome = "bad_request"
         rows.append(ExternalApiCall(
             system_id=_clip(system_id, 32), alias=_clip(c.get("alias"), 120),
-            secret_name=_clip(c.get("secret_name"), 120), method=_clip(c.get("method"), 10).upper(),
-            path=_clip(c.get("path"), 300).split("?", 1)[0], status=status if isinstance(status, int) else None,
+            secret_name=_clip(c.get("secret_name"), 120), method=_clip(str(c.get("method") or "").upper(), 10),
+            path=_clip(c.get("path"), 300).split("?", 1)[0], status=_status(c.get("status")),
             outcome=outcome, request_bytes=_int(c.get("request_bytes")),
             response_bytes=_int(c.get("response_bytes")), duration_ms=_int(c.get("duration_ms")),
         ))

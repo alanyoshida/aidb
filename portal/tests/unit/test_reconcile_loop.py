@@ -117,7 +117,8 @@ def test_provision_system_segura_a_trava_do_sistema(editor, monkeypatch):
     assert seen == [False]
 
 
-@pytest.mark.parametrize("operation", ["archive_system", "delete_system", "refresh_https_allowlist"])
+@pytest.mark.parametrize(
+    "operation", ["archive_system", "delete_system", "refresh_https_allowlist", "refresh_api_gateway"])
 def test_operacoes_sobre_a_unidade_esperam_a_trava(editor, monkeypatch, operation):
     system = create_system(editor, "Trava", f"trava-{operation.replace('_', '-')}")
     system.container_id = "unit"
@@ -129,11 +130,13 @@ def test_operacoes_sobre_a_unidade_esperam_a_trava(editor, monkeypatch, operatio
         def refresh_https_allowlist(self, s):
             started.set()
 
+        refresh_api_gateway = refresh_https_allowlist
+
     monkeypatch.setattr("appaiforge.drivers.get_driver", lambda: _D())
     if operation == "delete_system":
         monkeypatch.setattr("appaiforge.git_backend.get_backend", lambda: type("B", (), {"remove": lambda self, s: None})())
 
-    args = (system,) if operation == "refresh_https_allowlist" else (system, admin_user())
+    args = (system,) if operation.startswith("refresh_") else (system, admin_user())
     lock = provisioning.system_operation_lock(system.id)
     lock.acquire()
     t = threading.Thread(target=lambda: getattr(provisioning, operation)(*args))

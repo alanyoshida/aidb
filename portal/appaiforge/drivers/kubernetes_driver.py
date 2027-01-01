@@ -248,6 +248,9 @@ class KubernetesProvisioningDriver:
     def refresh_api_gateway(self, system: System) -> None:
         log.warning("gateway de saída não suportado no driver Kubernetes; nada a fazer para %s", system.slug)
 
+    def fetch_gateway_image(self) -> None:
+        """Nada a buscar: este driver não tem o gateway."""
+
     def refresh_https_allowlist(self, system: System) -> None:
         """**Limitação conhecida** (design.md, D5-adjacente — achado durante a implementação):
         no driver Docker, isto recria só o sidecar do proxy, sem afetar o container do agente. No

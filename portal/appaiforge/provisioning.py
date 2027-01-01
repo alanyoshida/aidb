@@ -10,6 +10,7 @@ por conexão (task 5.4).
 """
 
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -687,39 +688,64 @@ def apigateway_sidecar_name(slug: str) -> str:
     return f"{system_container_name(slug)}-apigw"
 
 
-def api_gateway_sidecar_env(system: System) -> dict[str, str] | None:
-    """Ambiente do sidecar do gateway de saída (change gateway-de-segredos-externos, D6): rotas com o
-    cabeçalho já montado (o único lugar onde o valor do segredo existe fora do portal), limite e o
-    estado do acesso à internet. None quando o sistema não tem nenhuma API externa ativa."""
-    from .services.external_secrets import API_GATEWAY_PORT, gateway_routes
+def api_gateway_sidecar_env(system: System, key: str) -> dict[str, str]:
+    """Ambiente do sidecar do gateway de saída (change gateway-credencial-sob-demanda): `key` é a
+    chave com que ele busca no portal as rotas, o estado da internet e as credenciais. Nada disso
+    vai no ambiente, e por isso mudar qualquer um deles não recria o sidecar."""
+    return {**api_gateway_sidecar_config(system.id), "APPAIFORGE_API_GATEWAY_KEY": key}
 
-    routes = gateway_routes(system.id)
-    if not routes:
-        return None
+
+def api_gateway_config_fingerprint(config: dict[str, str]) -> str:
+    """Resumo de `api_gateway_sidecar_config` e da imagem configurada, para o rótulo do sidecar."""
+    content = {**config, "image": get_settings().base_image}
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
+
+
+_unreadable_ca: set[str] = set()  # arquivos já avisados, para não repetir o aviso a cada conferência
+
+
+def _gateway_extra_ca(current: str | None) -> str:
+    path = get_settings().api_gateway_extra_ca_file
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = "não é UTF-8" if isinstance(exc, UnicodeDecodeError) else exc.strerror
+        if current is None:
+            log.warning("CA adicional do gateway ilegível em %s (%s); seguindo só com as CAs públicas", path, reason)
+        elif path not in _unreadable_ca:
+            log.warning("CA adicional do gateway ilegível em %s (%s); os gateways em execução seguem com a que têm",
+                        path, reason)
+        _unreadable_ca.add(path)
+        return current or ""
+    _unreadable_ca.discard(path)
+    return content
+
+
+def api_gateway_sidecar_config(system_id: str, current_ca: str | None = None) -> dict[str, str]:
+    """A parte do ambiente do sidecar que vem da configuração do portal, sem a chave. Se ela mudar,
+    a reconciliação troca o sidecar. `current_ca` é a CA adicional do sidecar que está sendo
+    conferido: vale no lugar do arquivo ilegível, para isso não parecer uma mudança."""
+    from .services.external_secrets import API_GATEWAY_PORT
+
     settings = get_settings()
-    extra_ca = ""
-    if settings.api_gateway_extra_ca_file:
-        try:
-            with open(settings.api_gateway_extra_ca_file) as f:
-                extra_ca = f.read()
-        except OSError:
-            log.warning("CA adicional do gateway não encontrada em %s; seguindo só com as CAs públicas",
-                        settings.api_gateway_extra_ca_file)
     return {
-        "SYSTEM_ID": system.id,
+        "SYSTEM_ID": system_id,
         "LISTEN_PORT": str(API_GATEWAY_PORT),
-        "GATEWAY_ROUTES": json.dumps(routes),
-        "INTERNET_ENABLED": "true" if system.internet_enabled else "false",
         "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true" if settings.api_gateway_allow_private_destinations else "false",
-        "GATEWAY_EXTRA_CA_PEM": extra_ca,
+        "GATEWAY_EXTRA_CA_PEM": _gateway_extra_ca(current_ca),
         "APPAIFORGE_PORTAL_INTERNAL_URL": settings.portal_internal_url,
-        "APPAIFORGE_API_GATEWAY_SERVICE_TOKEN": settings.api_gateway_service_token,
     }
 
 
+@_holding_system_lock
 def refresh_api_gateway(system: System) -> None:
-    """Recria só o sidecar do gateway (revogação, edição do segredo, limite, toggle de internet) —
-    sem tocar o container do sistema. Delega ao driver ativo."""
+    """Deixa o sidecar do gateway como o sistema precisa, sem tocar o container dele: cria o ausente,
+    troca o não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
+
+    Com a trava do sistema: duas trocas ao mesmo tempo girariam a chave uma da outra."""
     if not system.container_id:
         return
     from .drivers import get_driver
@@ -816,7 +842,11 @@ def reconcile() -> None:
     - unidade ausente — ou, no Kubernetes, Pod sem o container `git` ou com imagem/Secrets de pull
       divergentes da configuração — é recriada (`provision_system`) e a rota republicada; um
       sistema recriado com sucesso volta a ativo sem mensagem; falha ao recriar deixa em erro;
-    - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada;
+    - unidade presente: sidecars ausentes são recriados (driver Docker) e a rota é republicada. O
+      gateway de saída não vigente (chave, configuração do portal, imagem base ou rede do container
+      do sistema diferentes das atuais) é trocado, desde que a imagem esteja no host (a passada a
+      baixa antes, se faltar e algum sistema a usar), e o que sobrou num sistema sem API externa
+      ativa é removido;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o
@@ -832,8 +862,12 @@ def reconcile() -> None:
     inesperado num sistema (API do Docker ou do cluster fora do ar, por exemplo) vai para o log,
     não muda o estado dele e não interrompe a passada."""
     from .drivers import get_driver
+    from .services.external_secrets import any_system_uses_apis
 
     driver = get_driver()
+    if any_system_uses_apis():
+        # antes de qualquer trava: um download demorado não pode segurar uma revogação
+        driver.fetch_gateway_image()
     with session_scope() as s:
         system_ids = [sys.id for sys in s.execute(select(System)).scalars()]
     for system_id in system_ids:

@@ -209,6 +209,9 @@ class System(Base):
     # Versão do token opaco de inferência (etapa 3, ADR 0020). Revogar o acesso
     # de um sistema = incrementar esta versão; o token antigo deixa de validar.
     inference_token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Versão da chave do gateway de saída (change gateway-credencial-sob-demanda). Sobe a cada
+    # criação do sidecar; a chave anterior deixa de abrir pedidos.
+    api_gateway_key_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Controles do proxy HTTP(S) de saída (change agent-https-forward-proxy,
     # D6/D7): desligar internet_enabled esvazia a allow-list do proxy por
     # completo (o broker, quando habilitado, não passa por este proxy, então

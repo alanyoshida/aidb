@@ -1,7 +1,7 @@
 # external-secret-access Specification
 
 ## Purpose
-Define quem pode usar cada segredo do catálogo: a autorização por sistema dada pelo admin, com limite de chamadas, a ativação pelo dono do sistema com alias próprio, a revogação imediata e os avisos ao dono.
+Define quem pode usar cada segredo do catálogo: a autorização por sistema dada pelo admin, com limite de chamadas, a ativação pelo dono do sistema com alias próprio, a revogação em até 5 segundos e os avisos ao dono.
 
 ## Requirements
 
@@ -54,16 +54,20 @@ O portal SHALL mostrar ao dono do sistema, para cada segredo autorizado, o nome,
 - **WHEN** o dono abre as APIs externas do sistema
 - **THEN** vê cada segredo autorizado com nome, destino, limite e estado, sem nenhum trecho do valor
 
-### Requirement: Revogação e mudança de limite com efeito imediato
-O portal SHALL permitir que um admin revogue a autorização de um sistema ou altere seu limite de chamadas. A revogação SHALL fazer as chamadas daquele sistema por aquele segredo serem recusadas imediatamente, e o novo limite SHALL valer imediatamente, sem ação do dono.
+### Requirement: Revogação e mudança de limite em até 5 segundos
+O portal SHALL permitir que um admin revogue a autorização de um sistema ou altere seu limite de chamadas. Com o portal ao alcance do gateway, a revogação SHALL fazer as novas chamadas daquele sistema por aquele segredo serem recusadas em até 5 segundos, e o novo limite SHALL valer no mesmo prazo, sem ação do dono e sem recriar o sistema.
 
 #### Scenario: Revogação
 - **WHEN** um admin revoga a autorização do segredo "OpenAI" para o sistema X
-- **THEN** a próxima chamada do sistema X por aquele alias é recusada e o segredo deixa de aparecer como disponível no sistema
+- **THEN** uma chamada do sistema X por aquele alias, 5 segundos depois, é recusada, e o segredo deixa de aparecer como disponível no sistema
 
 #### Scenario: Redução do limite
 - **WHEN** um admin reduz o limite de 60 para 10 chamadas por minuto
-- **THEN** o gateway passa a aplicar o limite de 10 sem que o dono precise reativar
+- **THEN** o gateway passa a aplicar o limite de 10 em até 5 segundos, sem que o dono precise reativar
+
+#### Scenario: Revogação da última API
+- **WHEN** um admin revoga a única autorização ativa do sistema X
+- **THEN** o container da app não é recriado, e as chamadas pelo alias são recusadas
 
 ### Requirement: Aviso ao dono sobre mudanças feitas pelo admin
 O portal SHALL avisar o dono do sistema, na tela do sistema, quando um admin revogar uma autorização, reduzir seu limite ou excluir um segredo que o sistema usava, e SHALL permitir ao dono dispensar o aviso.

@@ -89,7 +89,13 @@ class ProvisioningDriver(Protocol):
     supports_api_gateway: bool
 
     def refresh_api_gateway(self, system: System) -> None:
-        """Recria só o sidecar do gateway de saída com as rotas vigentes (ou o remove sem nenhuma)."""
+        """Cria ou troca só o sidecar do gateway de saída ausente ou não vigente, e o remove sem
+        API ativa. O vigente não é tocado: ele busca as mudanças no portal."""
+        ...
+
+    def fetch_gateway_image(self) -> None:
+        """Deixa no host a imagem do gateway de saída, baixando-a se faltar. Chamado uma vez por
+        passada da reconciliação, sem nenhuma trava de sistema; não levanta."""
         ...
 
     def publish(self, system: System) -> None:

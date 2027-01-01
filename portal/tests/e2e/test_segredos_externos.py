@@ -2,7 +2,7 @@
 
 Admin cadastra e autoriza, o dono ativa pela tela do sistema, a app (simulada por `docker exec` no
 container do sistema) chama uma API de teste HTTPS pelo gateway, a chamada aparece na Auditoria, o
-admin revoga e a chamada seguinte é recusada. A API de teste roda na rede do stack E2E com uma CA
+admin revoga e, em segundos, as chamadas são recusadas, sem recriar o container da app. A API de teste roda na rede do stack E2E com uma CA
 gerada aqui e copiada para o portal (APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE no compose E2E)."""
 
 import datetime
@@ -124,6 +124,16 @@ except Exception as e:
     return json.loads(out)
 
 
+def _app_container(slug: str) -> str:
+    """Id e início: mudam se o container do sistema for recriado ou reiniciado."""
+    return _docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}}", f"appaiforge-sys-{slug}").stdout.strip()
+
+
+def _gateway_exists(slug: str) -> bool:
+    name = f"appaiforge-sys-{slug}-apigw"
+    return name in _docker("ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}").stdout.split()
+
+
 def _wait_app_call_ok(slug: str, alias_env: str, timeout_s: int = 90) -> dict:
     deadline = time.time() + timeout_s
     last = None
@@ -185,17 +195,25 @@ def test_segredo_do_cadastro_a_chamada_da_app_e_revogacao(page, api_echo):
         page.goto(f"{system_url}?tab=audit")
         page.locator('[data-testid="external-call:ok"]').first.wait_for(timeout=20_000)
 
-        # admin revoga: a próxima chamada é recusada e o dono vê o aviso
+        # admin revoga a última API ativa: em segundos a chamada é recusada e o container do gateway sai,
+        # sem recriar o da app, e o dono vê o aviso
+        app_antes = _app_container(slug)
+        assert _gateway_exists(slug)
         page.goto("/admin?tab=secrets")
         page.locator(f'[data-testid="secret-card:{secret_name}"]').locator('[data-testid=secret-revoke]').click()
         page.locator('[data-testid=confirm-action]').click()
-        deadline = time.time() + 60
+        deadline = time.time() + 15
         while time.time() < deadline:
             if _app_call(slug, "EXTERNAL_API_ECO")["status"] != 200:
                 break
             time.sleep(2)
         else:
             raise AssertionError("a chamada continuou sendo atendida depois da revogação")
+        deadline = time.time() + 30
+        while _gateway_exists(slug):
+            assert time.time() < deadline, "o gateway continuou no ar sem nenhuma API ativa"
+            time.sleep(1)
+        assert _app_container(slug) == app_antes
         page.goto(system_url)
         page.locator('[data-testid=external-api-notice]').wait_for(timeout=15_000)
     finally:

@@ -80,7 +80,7 @@ flowchart TB
   portal.
 - **Saída**: a internet do agente passa só pelo proxy de saída, com allow-list. Com o broker
   ligado, a inferência também passa pelo proxy, que a encaminha ao broker.
-- Decisões de arquitetura: [`docs/adr/`](docs/adr/README.md) (38 ADRs, formato MADR).
+- Decisões de arquitetura: [`docs/adr/`](docs/adr/README.md) (39 ADRs, formato MADR).
 - Observabilidade (traços, métricas e logs): diagrama em [Observabilidade](#observabilidade).
 - Especificações formais: `openspec/specs/` (42 capacidades); histórico de mudanças em `openspec/changes/archive/`.
 

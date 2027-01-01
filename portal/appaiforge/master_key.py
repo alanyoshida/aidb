@@ -27,7 +27,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PURPOSE_SECRETS = "secrets-encryption"
 PURPOSE_INFERENCE_TOKEN = "inference-token"
-PURPOSES = (PURPOSE_SECRETS, PURPOSE_INFERENCE_TOKEN)
+PURPOSE_API_GATEWAY = "api-gateway"
+PURPOSES = (PURPOSE_SECRETS, PURPOSE_INFERENCE_TOKEN, PURPOSE_API_GATEWAY)
 
 # O prefixo versiona o esquema: mudar a derivação no futuro é trocar "v1", sem colidir com este.
 _INFO_PREFIX = "appaiforge/v1/"
@@ -116,3 +117,14 @@ def _inference_token_keys(keyring: Keyring) -> tuple[bytes, ...]:
 def inference_token_keys(keyring: Keyring | None = None) -> tuple[bytes, ...]:
     """Chaves HMAC do token de inferência: a primeira assina, todas validam."""
     return _inference_token_keys(keyring or current_keyring())
+
+
+@lru_cache(maxsize=8)
+def _api_gateway_keys(keyring: Keyring) -> tuple[bytes, ...]:
+    return tuple(derive_key(m, PURPOSE_API_GATEWAY) for m in keyring.masters)
+
+
+def api_gateway_keys(keyring: Keyring | None = None) -> tuple[bytes, ...]:
+    """Chaves das quais sai a chave de cada gateway de saída, a atual primeiro. Sem o esquema
+    antigo: não existe gateway com chave tirada direto da chave mestra."""
+    return _api_gateway_keys(keyring or current_keyring())

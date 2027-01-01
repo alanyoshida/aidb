@@ -2,13 +2,15 @@
 provisionamento entrega e o registro de chamadas (change gateway-de-segredos-externos, tasks 1.1,
 2.1, 2.2, 3.1-3.4, 5.1, 5.2 e 5.4)."""
 
+import hashlib
 import json
+import threading
 from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
-from appaiforge import auth
+from appaiforge import api_gateway_key, auth
 from appaiforge.config import get_settings
 from appaiforge.db import session_scope
 from appaiforge.models import (
@@ -18,12 +20,15 @@ from appaiforge.models import (
     ExternalSecretGrant,
     ManagementAudit,
     System,
+    SystemStatus,
     UserType,
 )
 from appaiforge.services import external_secrets as es
+from appaiforge.services import gateway_delivery
 from appaiforge.services.systems import NotPermitted, create_system
 
 VALOR = "sk-teste-valor-super-secreto-123"
+REFRESH_GATEWAYS = es.refresh_gateways  # a função de verdade, que a fixture `refreshes` substitui
 
 
 @pytest.fixture()
@@ -57,9 +62,20 @@ def _secret(ctx, name="OpenAI", url="https://api.openai.com", **kw) -> str:
                             description="LLM", actor=ctx["admin"], **kw)["id"]
 
 
+def _resumo(env: dict) -> str:
+    """O que o rótulo `appaiforge.apigw-config` deve trazer: a imagem e o ambiente sem a chave."""
+    conteudo = {k: v for k, v in env.items() if k != "APPAIFORGE_API_GATEWAY_KEY"}
+    conteudo["image"] = get_settings().base_image
+    return hashlib.sha256(json.dumps(conteudo, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _grant(ctx, secret_id, system, rpm=60, alias=None) -> str:
     alias = es.suggest_alias_for(secret_id, system.id) if alias is None else alias
     return es.grant_secret(secret_id, system.id, rpm, alias, actor=ctx["admin"])["grant_id"]
+
+
+def _routes(system) -> list[dict]:
+    return gateway_delivery.config_for(system.id)["routes"]
 
 
 def _audit_details() -> list[tuple[str, dict]]:
@@ -131,15 +147,15 @@ def test_edicao_sem_valor_mantem_o_atual_e_troca_alcanca_os_sistemas(ctx):
     ctx["refreshes"]["gateways"].clear()
     es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
                      header_prefix="Bearer ", description="outra descrição", value="", actor=ctx["admin"])
-    assert es.gateway_routes(ctx["x"].id)[0]["header_value"] == "Bearer " + VALOR
+    assert gateway_delivery.credential_for(ctx["x"].id, "openai")["value"] == VALOR
     assert ctx["refreshes"]["gateways"] == []  # só a descrição mudou: nada a reaplicar
     es.update_secret(sid, name="OpenAI", base_url="https://api.openai.com", header_name="Authorization",
                      header_prefix="Bearer ", value="valor-trocado-789", actor=ctx["admin"])
-    assert es.gateway_routes(ctx["x"].id)[0]["header_value"] == "Bearer valor-trocado-789"
+    assert gateway_delivery.credential_for(ctx["x"].id, "openai")["value"] == "valor-trocado-789"
     assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
 
 
-def test_exclusao_encerra_uso_avisa_dono_e_recria_o_sistema(ctx):
+def test_excluir_segredo_nao_recria_o_sistema(ctx):
     sid = _secret(ctx)
     gid = _grant(ctx, sid, ctx["x"])
     _grant(ctx, sid, ctx["y"])
@@ -148,8 +164,9 @@ def test_exclusao_encerra_uso_avisa_dono_e_recria_o_sistema(ctx):
     ctx["refreshes"]["systems"].clear()
     es.delete_secret(sid, actor=ctx["admin"])
     assert es.list_secrets(ctx["admin"]) == []
-    assert es.gateway_routes(ctx["x"].id) == []
-    assert ctx["refreshes"]["systems"] == [[ctx["x"].id]]  # só quem tinha ativo
+    assert _routes(ctx["x"]) == []
+    assert ctx["refreshes"]["systems"] == []
+    assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]  # só quem tinha ativo
     notices = es.list_notices(ctx["x"].id)
     assert notices[0]["kind"] == "deleted" and notices[0]["alias"] == "openai"
     assert es.list_notices(ctx["y"].id) == []
@@ -371,7 +388,7 @@ def test_revogacao_reaplica_so_o_gateway_e_avisa(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"])
     es.activate(ctx["x"], gid, actor=ctx["owner"])
     es.revoke_grant(gid, actor=ctx["admin"])
-    assert es.gateway_routes(ctx["x"].id) == []
+    assert _routes(ctx["x"]) == []
     assert es.list_system_secrets(ctx["x"].id) == []
     assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
     notice = es.list_notices(ctx["x"].id)[0]
@@ -390,7 +407,7 @@ def test_reducao_de_limite_vale_na_hora_e_avisa(ctx):
     gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=60)
     es.activate(ctx["x"], gid, actor=ctx["owner"])
     es.set_limit(gid, 10, actor=ctx["admin"])
-    assert es.gateway_routes(ctx["x"].id)[0]["max_rpm"] == 10
+    assert _routes(ctx["x"])[0]["max_rpm"] == 10
     assert ctx["refreshes"]["gateways"] == [[ctx["x"].id]]
     assert es.list_notices(ctx["x"].id)[0]["kind"] == "limit_lowered"
     es.set_limit(gid, 30, actor=ctx["admin"])  # aumento: reaplica, sem novo aviso
@@ -408,13 +425,9 @@ def test_outro_dono_nao_dispensa_aviso(ctx):
 
 # --- o que o provisionamento lê (gateway e agente) -------------------------------------------------
 
-def test_rotas_do_gateway_trazem_cabecalho_montado_e_contexto_do_agente_nao(ctx):
-    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42, alias="OpenAI")
+def test_contexto_do_agente_nao_traz_o_valor(ctx):
+    gid = _grant(ctx, _secret(ctx), ctx["x"], alias="OpenAI")
     es.activate(ctx["x"], gid, actor=ctx["owner"])
-    assert es.gateway_routes(ctx["x"].id) == [{
-        "alias": "openai", "secret_name": "OpenAI", "base_url": "https://api.openai.com",
-        "header_name": "Authorization", "header_value": "Bearer " + VALOR, "max_rpm": 42,
-    }]
     context = es.agent_context(ctx["x"].id)
     assert context == [{"alias": "OpenAI", "env": "EXTERNAL_API_OPENAI", "base_url": "https://api.openai.com",
                         "description": "LLM"}]
@@ -494,10 +507,10 @@ def test_sem_api_ativa_nao_sobe_gateway_nem_variavel(ctx, tmp_path, monkeypatch)
     assert system_call["environment"]["NO_PROXY"] == ""  # sistemas sem API externa ficam como antes
 
 
-def test_com_api_ativa_sobe_gateway_com_o_segredo_e_o_sistema_sem_ele(ctx, tmp_path, monkeypatch):
+def test_ambiente_e_rotulo_do_sidecar_sem_o_valor(ctx, tmp_path, monkeypatch):
     from appaiforge.provisioning import apigateway_sidecar_name
 
-    gid = _grant(ctx, _secret(ctx), ctx["x"], rpm=42)
+    gid = _grant(ctx, _secret(ctx), ctx["x"])
     es.activate(ctx["x"], gid, actor=ctx["owner"])
     calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
 
@@ -511,10 +524,19 @@ def test_com_api_ativa_sobe_gateway_com_o_segredo_e_o_sistema_sem_ele(ctx, tmp_p
     assert gw["command"] == ["python", "/opt/apigateway/sidecar.py"]
     assert gw["network_mode"] == "container:fake-id"
     assert gw["labels"]["appaiforge.role"] == "apigateway-sidecar"
-    routes = json.loads(gw["environment"]["GATEWAY_ROUTES"])
-    assert routes[0]["header_value"] == "Bearer " + VALOR and routes[0]["max_rpm"] == 42
-    assert gw["environment"]["INTERNET_ENABLED"] == "true"
-    assert gw["environment"]["LISTEN_PORT"] == "15600"
+    # o ambiente inteiro: nada de valor, rotas, estado da internet ou token global
+    env = dict(gw["environment"])
+    chave = env.pop("APPAIFORGE_API_GATEWAY_KEY")
+    assert env == {
+        "SYSTEM_ID": ctx["x"].id, "LISTEN_PORT": "15600", "GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "false",
+        "GATEWAY_EXTRA_CA_PEM": "", "APPAIFORGE_PORTAL_INTERNAL_URL": get_settings().portal_internal_url,
+    }
+    # a chave entregue é a vigente; no rótulo, só a impressão digital
+    pedido = api_gateway_key.seal(chave, {"op": "config"})
+    assert api_gateway_key.open_request(ctx["x"].id, pedido) == ({"op": "config"}, chave)
+    assert gw["labels"]["appaiforge.apigw-key"] == api_gateway_key.fingerprint(chave)
+    assert gw["labels"]["appaiforge.apigw-config"] == _resumo(env)
+    assert chave not in json.dumps(gw["labels"]) and chave not in json.dumps(system_call, default=str)
 
     # a porta do gateway nunca entra nas portas liberadas ao agente (D3: "só a app")
     profile = json.load(open(tmp_path / "configs" / "seg-x" / "agent-profile.json"))
@@ -522,19 +544,6 @@ def test_com_api_ativa_sobe_gateway_com_o_segredo_e_o_sistema_sem_ele(ctx, tmp_p
     assert VALOR not in json.dumps(profile)
     for path in (tmp_path / "configs" / "seg-x").iterdir():
         assert VALOR not in path.read_text(errors="ignore"), path.name
-
-
-def test_internet_desligada_chega_ao_gateway(ctx, tmp_path, monkeypatch):
-    from appaiforge.provisioning import apigateway_sidecar_name
-
-    with session_scope() as s:
-        s.get(System, ctx["x"].id).internet_enabled = False
-    ctx["x"].internet_enabled = False
-    gid = _grant(ctx, _secret(ctx), ctx["x"])
-    es.activate(ctx["x"], gid, actor=ctx["owner"])
-    calls = _provision_with_fake_docker(ctx["x"], tmp_path, monkeypatch)
-    gw = next(c for c in calls if c.get("name") == apigateway_sidecar_name("seg-x"))
-    assert gw["environment"]["INTERNET_ENABLED"] == "false"
 
 
 def test_toggle_de_internet_reaplica_o_gateway(ctx, monkeypatch):
@@ -559,10 +568,640 @@ def test_ca_adicional_vai_para_o_gateway(ctx, tmp_path, monkeypatch):
     monkeypatch.setenv("APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE", str(ca))
     get_settings.cache_clear()
     try:
-        env = api_gateway_sidecar_env(ctx["x"])
+        env = api_gateway_sidecar_env(ctx["x"], "chave")
     finally:
         get_settings.cache_clear()
     assert "BEGIN CERTIFICATE" in env["GATEWAY_EXTRA_CA_PEM"]
+
+
+# --- troca do sidecar pela chave (Docker falso com estado) -------------------------------------
+
+SISTEMA, SIDECAR = "appaiforge-sys-seg-x", "appaiforge-sys-seg-x-apigw"
+
+
+class _Container:
+    def __init__(self, host, name, labels, environment=None, status="running", network_mode=None, **_):
+        self.host, self.name, self.labels, self.status = host, name, labels, status
+        self.environment = environment or {}
+        self.attrs = {"HostConfig": {"NetworkMode": network_mode},
+                      "Config": {"Env": [f"{k}={v}" for k, v in self.environment.items()]}}
+        self.id = f"id-{len(host.events)}-{name}"
+
+    def remove(self, force=False):
+        import docker
+
+        if self.host.fail == "remove":
+            raise docker.errors.APIError("remoção em andamento")
+        self.host.events.append(("remove", self.name))
+        del self.host.by_name[self.name]
+
+    def start(self):
+        self.host.events.append(("start", self.name))
+        self.status = "running"
+
+    def restart(self):
+        self.host.events.append(("restart", self.name))
+
+
+class _Images:
+    """`missing`: imagens que não estão no host; `offline`: nem podem ser baixadas."""
+
+    def __init__(self, host):
+        self.host, self.missing, self.offline, self.tries = host, set(), False, 0
+
+    def get(self, name):
+        import docker
+
+        if name in self.missing:
+            raise docker.errors.ImageNotFound(name)
+
+    def pull(self, name):
+        import docker
+
+        self.tries += 1
+        if self.offline:
+            raise docker.errors.APIError("registro fora do ar")
+        self.host.events.append(("pull", name))
+        self.missing.discard(name)
+
+
+class _DockerHost:
+    """Cliente falso: guarda os containers pelo nome e anota o que foi feito com eles."""
+
+    def __init__(self):
+        self.by_name, self.events, self.fail = {}, [], None
+        self.containers = self
+        self.images = _Images(self)
+
+    def put(self, name, system_id, **labels):
+        base = {"appaiforge.managed": "true", "appaiforge.system_id": system_id}
+        self.by_name[name] = _Container(self, name, {**base, **labels})
+        return self.by_name[name]
+
+    def get(self, name):
+        import docker
+
+        if name not in self.by_name:
+            raise docker.errors.NotFound(name)
+        return self.by_name[name]
+
+    def run(self, **kwargs):
+        import docker
+
+        name = kwargs["name"]
+        self.events.append(("run", name))
+        if self.fail == "create":
+            raise docker.errors.APIError("imagem ausente")
+        created = self.by_name[name] = _Container(self, **kwargs)
+        if self.fail == "start":  # o Docker criou o container, mas não conseguiu iniciá-lo
+            created.status = "created"
+            raise docker.errors.APIError("falha ao iniciar")
+        return created
+
+
+@pytest.fixture()
+def host(ctx, monkeypatch):
+    """Sistema X ativo com uma API ligada; container do sistema e proxy no ar, sem gateway."""
+    host = _DockerHost()
+    monkeypatch.setattr("appaiforge.drivers.docker_driver._failed_pulls", {}, raising=False)
+    monkeypatch.setattr("appaiforge.provisioning._docker", lambda: host)
+    host.grant_id = _grant(ctx, _secret(ctx), ctx["x"])
+    es.activate(ctx["x"], host.grant_id, actor=ctx["owner"])
+    host.put(SISTEMA, ctx["x"].id)
+    host.put(SISTEMA + "-httpsproxy", ctx["x"].id)
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).container_id = host.by_name[SISTEMA].id
+    return host
+
+
+def _reconcile(ctx):
+    from appaiforge.drivers.docker_driver import DockerProvisioningDriver
+
+    DockerProvisioningDriver().reconcile_one(ctx["x"].id, "seg-x")
+
+
+def _vigente(ctx, sidecar) -> bool:
+    """O portal aceita a chave que está no ambiente do sidecar, e o rótulo é o dela."""
+    chave = sidecar.environment["APPAIFORGE_API_GATEWAY_KEY"]
+    aberto = api_gateway_key.open_request(ctx["x"].id, api_gateway_key.seal(chave, {}))
+    return aberto is not None and sidecar.labels["appaiforge.apigw-key"] == api_gateway_key.fingerprint(chave)
+
+
+def _rede(sidecar) -> str:
+    return sidecar.attrs["HostConfig"]["NetworkMode"]
+
+
+def _versao(ctx) -> int:
+    with session_scope() as s:
+        return s.get(System, ctx["x"].id).api_gateway_key_version
+
+
+def _wait_refresh() -> None:
+    for t in threading.enumerate():
+        if t.name.startswith("refresh-apigw-"):
+            t.join(10)
+
+
+def test_reconciliacao_troca_o_sidecar_sem_rotulo(ctx, host):
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: rodando, sem o rótulo da chave
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]  # o container do sistema fica intocado
+    assert _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_reconciliacao_mantem_o_vigente(ctx, host):
+    _reconcile(ctx)  # ausente: cria
+    sidecar, versao = host.by_name[SIDECAR], _versao(ctx)
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar and _versao(ctx) == versao
+    sidecar.status = "exited"  # vigente e parado: religa o mesmo, sem girar a chave
+    _reconcile(ctx)
+    assert host.events == [("start", SIDECAR)] and _versao(ctx) == versao
+
+
+def test_reconciliacao_aceita_chave_mestra_anterior_do_chaveiro(ctx, host, keys):
+    atual = get_settings().secret_key
+    _reconcile(ctx)
+    host.events.clear()
+    keys("chave-mestra-nova", previous=atual)
+    _reconcile(ctx)
+    assert host.events == [] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_reconciliacao_troca_quando_a_chave_mestra_anterior_sai(ctx, host, keys):
+    _reconcile(ctx)
+    host.events.clear()
+    keys("chave-mestra-nova", accept_legacy=False)
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_reconciliacao_nao_toca_sidecar_de_outro_dono(ctx, host):
+    host.put(SIDECAR, "outro-sistema")
+    _reconcile(ctx)
+    assert host.events == [] and _versao(ctx) == 0
+
+
+def test_revogar_troca_o_sidecar_antigo_e_nao_toca_o_vigente(ctx, host, monkeypatch):
+    monkeypatch.setattr(es, "refresh_gateways", REFRESH_GATEWAYS)
+    grants = [_grant(ctx, _secret(ctx, n), ctx["x"]) for n in ("B", "C")]
+    for g in grants:
+        es.activate(ctx["x"], g, actor=ctx["owner"])
+    host.put(SIDECAR, ctx["x"].id)
+
+    es.revoke_grant(grants[0], actor=ctx["admin"])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    sidecar = host.by_name[SIDECAR]
+    assert _vigente(ctx, sidecar)
+
+    host.events.clear()
+    es.revoke_grant(grants[1], actor=ctx["admin"])
+    _wait_refresh()
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar and _vigente(ctx, sidecar)
+
+    es.revoke_grant(host.grant_id, actor=ctx["admin"])  # a última: o gateway sai
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR)] and SISTEMA in host.by_name
+
+
+@pytest.mark.parametrize("fail", ["create", "start"])
+def test_reconciliacao_conserta_criacao_que_falhou_depois_do_giro(ctx, host, caplog, fail):
+    import docker
+
+    host.put(SIDECAR, ctx["x"].id)
+    host.fail = fail
+    with pytest.raises(docker.errors.APIError) as erro:
+        _reconcile(ctx)
+    assert _versao(ctx) == 1  # a chave já girou
+    host.fail = None
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    assert sidecar.status == "running" and _vigente(ctx, sidecar)
+    chave = sidecar.environment["APPAIFORGE_API_GATEWAY_KEY"]
+    assert chave not in caplog.text and chave not in str(erro.value)
+
+
+@pytest.mark.parametrize("via", ["reconciliacao", "refresh"])
+def test_sidecar_preso_a_rede_de_um_container_que_saiu_e_trocado(ctx, host, via):
+    _reconcile(ctx)
+    novo = host.put(SISTEMA, ctx["x"].id)  # o container do sistema foi trocado por fora
+    host.events.clear()
+    if via == "refresh":
+        REFRESH_GATEWAYS([ctx["x"].id])
+        _wait_refresh()
+    else:
+        _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert _rede(sidecar) == f"container:{novo.id}" and _vigente(ctx, sidecar)
+
+
+def test_mudar_o_segredo_ou_a_internet_nao_muda_o_resumo_nem_troca_o_sidecar(ctx, host):
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    revisao = gateway_delivery.config_for(ctx["x"].id)["revision"]
+    host.events.clear()
+    with session_scope() as s:
+        sid = s.execute(select(ExternalSecret.id)).scalar_one()
+
+    def editar(**kw):
+        campos = {"name": "OpenAI", "base_url": "https://api.openai.com", "header_name": "Authorization",
+                  "header_prefix": "Bearer ", **kw}
+        es.update_secret(sid, **campos, actor=ctx["admin"])
+
+    def internet():
+        with session_scope() as s:
+            s.get(System, ctx["x"].id).internet_enabled = False
+
+    for mudar in (lambda: editar(value="valor-trocado-789"), lambda: es.set_limit(host.grant_id, 7, actor=ctx["admin"]),
+                  lambda: editar(base_url="https://api.outra.com"), internet):
+        mudar()
+        nova = gateway_delivery.config_for(ctx["x"].id)["revision"]
+        assert nova != revisao  # a mudança chega ao gateway pela configuração...
+        revisao = nova
+        _reconcile(ctx)
+        REFRESH_GATEWAYS([ctx["x"].id])
+        _wait_refresh()
+        assert host.events == [] and host.by_name[SIDECAR] is sidecar  # ...sem trocar o sidecar
+
+
+@pytest.mark.parametrize("variavel", ["PORTAL_INTERNAL_URL", "API_GATEWAY_EXTRA_CA_FILE",
+                                      "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS"])
+def test_mudar_a_configuracao_do_portal_troca_o_sidecar(ctx, host, monkeypatch, tmp_path, variavel):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado de teste")
+    valor = {"PORTAL_INTERNAL_URL": "http://portal-novo:8080", "API_GATEWAY_EXTRA_CA_FILE": str(ca),
+             "API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS": "true"}[variavel]
+    _reconcile(ctx)
+    antes = host.by_name[SIDECAR].labels["appaiforge.apigw-config"]
+    host.events.clear()
+    monkeypatch.setenv(f"APPAIFORGE_{variavel}", valor)
+    get_settings.cache_clear()
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, sidecar)
+    assert sidecar.labels["appaiforge.apigw-config"] == _resumo(sidecar.environment) != antes
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+def test_sidecar_sem_o_resumo_da_configuracao_e_trocado(ctx, host):
+    _reconcile(ctx)
+    del host.by_name[SIDECAR].labels["appaiforge.apigw-config"]
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+
+
+def test_refresh_ignora_sistema_arquivado(ctx, host, caplog):
+    del host.by_name[SISTEMA]
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).status = SystemStatus.archived
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [] and "não foi possível reaplicar" not in caplog.text
+
+
+def _passada(ctx, monkeypatch, status=SystemStatus.active) -> list[str]:
+    """Uma passada da reconciliação com o sistema X nesse estado; devolve as rotas republicadas."""
+    from appaiforge import provisioning
+    from appaiforge.drivers.docker_driver import DockerProvisioningDriver
+
+    publicadas: list[str] = []
+    monkeypatch.setattr(provisioning, "publish_app_by_slug", publicadas.append)
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).status = status
+    monkeypatch.setattr("appaiforge.drivers.get_driver", DockerProvisioningDriver)
+    monkeypatch.setattr(provisioning, "_check_connections_health", lambda: None)
+    provisioning.reconcile()
+    return publicadas
+
+
+def _configurar(monkeypatch, **variaveis) -> None:
+    for nome, valor in variaveis.items():
+        monkeypatch.setenv(f"APPAIFORGE_{nome}", str(valor))
+    get_settings.cache_clear()
+
+
+def _estragar(ca, como: str) -> None:
+    if como == "ausente":
+        ca.unlink()
+    else:
+        ca.write_bytes(b"certificado \xe7")  # latin-1, não UTF-8
+
+
+@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+def test_ca_ilegivel_nao_troca_o_sidecar_nem_aborta_a_passada(ctx, host, monkeypatch, tmp_path, caplog, como):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado\nde teste\n")
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _reconcile(ctx)
+    sidecar = host.by_name[SIDECAR]
+    host.events.clear()
+    _estragar(ca, como)
+    for _ in range(3):
+        assert _passada(ctx, monkeypatch) == ["seg-x"]
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar
+    assert caplog.text.count(str(ca)) == 1  # um aviso, não um por passada
+
+    ca.write_text("certificado\nde teste\n")  # voltou igual: nada a trocar
+    _passada(ctx, monkeypatch)
+    assert host.events == []
+    _estragar(ca, como)  # outro episódio: avisa de novo, e o resto da configuração segue conferido
+    _passada(ctx, monkeypatch)
+    assert caplog.text.count(str(ca)) == 2
+    _configurar(monkeypatch, PORTAL_INTERNAL_URL="http://portal-novo:8080")
+    _passada(ctx, monkeypatch)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+
+
+@pytest.mark.parametrize("como", ["ausente", "latin-1"])
+def test_sidecar_criado_sem_a_ca_ilegivel_e_trocado_quando_ela_volta(ctx, host, monkeypatch, tmp_path, caplog, como):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("certificado de teste")
+    _estragar(ca, como)
+    _configurar(monkeypatch, API_GATEWAY_EXTRA_CA_FILE=ca)
+    _reconcile(ctx)
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == "" and str(ca) in caplog.text
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+    ca.write_text("certificado de teste")
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)]
+    assert host.by_name[SIDECAR].environment["GATEWAY_EXTRA_CA_PEM"] == "certificado de teste"
+
+
+def test_imagem_nova_e_baixada_antes_de_trocar_o_sidecar(ctx, host, monkeypatch):
+    _reconcile(ctx)
+    host.events.clear()
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _passada(ctx, monkeypatch)
+    assert host.events == [("pull", "appaiforge/base:nova"), ("remove", SIDECAR), ("run", SIDECAR)]
+    assert _vigente(ctx, host.by_name[SIDECAR])
+    host.events.clear()
+    _passada(ctx, monkeypatch)
+    assert host.events == []
+
+
+def test_passada_baixa_a_imagem_sem_segurar_a_trava_do_sistema(ctx, host, monkeypatch):
+    from appaiforge.provisioning import system_operation_lock
+
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: uma revogação precisa removê-lo sem esperar o download
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    livre: list[bool] = []
+    baixar = host.images.pull
+
+    def tentar_a_trava():
+        trava = system_operation_lock(ctx["x"].id)
+        livre.append(trava.acquire(blocking=False))
+        if livre[-1]:
+            trava.release()
+
+    def pull(name):
+        outra = threading.Thread(target=tentar_a_trava)  # a trava é reentrante: só outra thread a disputa
+        outra.start()
+        outra.join(5)
+        baixar(name)
+
+    monkeypatch.setattr(host.images, "pull", pull)
+    _passada(ctx, monkeypatch)
+    assert livre == [True]
+    assert host.events == [("pull", "appaiforge/base:nova"), ("remove", SIDECAR), ("run", SIDECAR)]
+
+
+def test_passada_tenta_baixar_a_imagem_uma_vez_para_todos_os_sistemas(ctx, host, monkeypatch):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver, "_PULL_RETRY_SECONDS", 0)
+    es.activate(ctx["y"], _grant(ctx, _secret(ctx, "B"), ctx["y"]), actor=ctx["admin"])
+    host.put("appaiforge-sys-seg-y", ctx["y"].id)
+    host.put("appaiforge-sys-seg-y-httpsproxy", ctx["y"].id)
+    with session_scope() as s:
+        s.get(System, ctx["y"].id).status = SystemStatus.active
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    assert sorted(_passada(ctx, monkeypatch)) == ["seg-x", "seg-y"]
+    assert host.images.tries == 1 and host.events == []
+
+
+@pytest.mark.parametrize("caso", ["sem API ativa", "arquivado", "imagem no host"])
+def test_passada_nao_baixa_a_imagem_a_toa(ctx, host, monkeypatch, caso):
+    if caso == "sem API ativa":
+        _sem_api_ativa()
+    if caso != "imagem no host":
+        host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _passada(ctx, monkeypatch, SystemStatus.archived if caso == "arquivado" else SystemStatus.active)
+    assert host.images.tries == 0
+
+
+def test_falha_inesperada_ao_procurar_a_imagem_nao_interrompe_a_passada(ctx, host, monkeypatch):
+    def get(name):
+        raise ConnectionError("Docker fora do ar")
+
+    monkeypatch.setattr(host.images, "get", get)
+    assert _passada(ctx, monkeypatch) == ["seg-x"] and host.events == []
+
+
+@pytest.mark.parametrize(("modelo", "via"), [("antigo", "reconciliacao"), ("novo", "reconciliacao"),
+                                             ("novo", "refresh")])
+def test_sem_a_imagem_o_sidecar_em_execucao_fica_com_a_chave_valida(ctx, host, monkeypatch, caplog, via, modelo):
+    if modelo == "novo":
+        _reconcile(ctx)
+    else:
+        host.put(SIDECAR, ctx["x"].id)
+    sidecar, versao = host.by_name[SIDECAR], _versao(ctx)
+    host.events.clear()
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+
+    def conferir():
+        if via == "refresh":
+            REFRESH_GATEWAYS([ctx["x"].id])
+            _wait_refresh()
+        else:
+            assert _passada(ctx, monkeypatch) == ["seg-x"]
+
+    conferir()
+    assert host.events == [] and host.by_name[SIDECAR] is sidecar and _versao(ctx) == versao
+    assert "appaiforge/base:nova" in caplog.text and "registro fora do ar" in caplog.text
+    host.images.missing = set()  # a imagem apareceu no host
+    conferir()
+    assert host.events[-2:] == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_revogar_sem_a_imagem_remove_o_sidecar_antigo_e_a_reconciliacao_cria_o_novo(ctx, host, monkeypatch, caplog):
+    monkeypatch.setattr(es, "refresh_gateways", REFRESH_GATEWAYS)
+    outra = _grant(ctx, _secret(ctx, "B"), ctx["x"])
+    es.activate(ctx["x"], outra, actor=ctx["owner"])
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: atenderia a API revogada com o que tem no ambiente
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    es.revoke_grant(outra, actor=ctx["admin"])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR)] and _versao(ctx) == 0
+    assert any(r.levelname == "WARNING" and "seg-x" in r.getMessage() and "removido" in r.getMessage()
+               for r in caplog.records)
+    assert _passada(ctx, monkeypatch) == ["seg-x"] and SIDECAR not in host.by_name  # ainda sem a imagem
+    host.images.missing = set()
+    _passada(ctx, monkeypatch)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_mudanca_pedida_remove_o_sidecar_antigo_antes_de_baixar_a_imagem(ctx, host, monkeypatch):
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: durante um download demorado, atenderia a API revogada
+    host.images.missing = {"appaiforge/base:nova"}
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR), ("pull", "appaiforge/base:nova"), ("run", SIDECAR)]
+    assert _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_falha_ao_remover_o_sidecar_antigo_vai_para_o_log_e_a_troca_segue(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver.time, "sleep", lambda s: None)
+    antigo = host.put(SIDECAR, ctx["x"].id)
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    host.fail = "remove"
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [] and host.by_name[SIDECAR] is antigo and _versao(ctx) == 0
+    erros = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(erros) == 1 and "seg-x" in erros[0] and "não pôde ser removido" in erros[0]
+    assert host.images.tries == 1  # a imagem é procurada mesmo assim: com ela, a troca tenta remover de novo
+    assert "indisponível" in caplog.text and "não foi trocado" not in caplog.text
+
+    host.fail, host.images.missing = None, set()
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_refresh_sem_a_imagem_nao_toca_sidecar_antigo_de_outro_dono(ctx, host, monkeypatch):
+    host.put(SIDECAR, "outro-sistema")
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == []
+
+
+def test_falha_ao_baixar_a_imagem_nao_e_repetida_a_cada_sistema(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    agora = [1000.0]
+    monkeypatch.setattr(docker_driver.time, "monotonic", lambda: agora[0])
+    host.images.missing, host.images.offline = {"appaiforge/base:nova", "appaiforge/base:outra"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    for slug in ("seg-x", "seg-y", "seg-z"):
+        assert docker_driver._gateway_image_ready(host, slug, pull=True) is False
+        assert f"{slug} " in caplog.text  # cada sistema que ficou para trás aparece no log
+    assert host.images.tries == 1
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:outra")  # outra referência: tenta
+    assert docker_driver._gateway_image_ready(host, "seg-x", pull=True) is False and host.images.tries == 2
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    agora[0] += 300  # a passada seguinte
+    host.images.offline = False
+    assert docker_driver._gateway_image_ready(host, "seg-x", pull=True) is True and host.images.tries == 3
+
+
+def test_sem_a_imagem_o_sidecar_parado_e_religado_so_se_a_rede_dele_existe(ctx, host, monkeypatch):
+    _reconcile(ctx)
+    host.by_name[SIDECAR].status = "exited"
+    host.events.clear()
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    _reconcile(ctx)
+    assert host.events == [("start", SIDECAR)]
+    host.by_name[SIDECAR].status = "exited"
+    host.put(SISTEMA, ctx["x"].id)
+    host.events.clear()
+    _reconcile(ctx)
+    assert host.events == []
+
+
+def _sem_api_ativa() -> None:
+    with session_scope() as s:
+        s.execute(select(ExternalSecretGrant)).scalar_one().active = False
+
+
+@pytest.mark.parametrize("status", ["running", "exited"])
+def test_reconciliacao_remove_o_sidecar_de_sistema_sem_api_ativa(ctx, host, status):
+    host.put(SIDECAR, ctx["x"].id).status = status
+    _sem_api_ativa()
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR)] and _versao(ctx) == 0
+    host.events.clear()
+    _reconcile(ctx)  # já sem sidecar: nada a fazer
+    assert host.events == [] and SISTEMA in host.by_name
+
+
+def test_sem_api_ativa_sidecar_de_outro_dono_fica(ctx, host):
+    host.put(SIDECAR, "outro-sistema")
+    _sem_api_ativa()
+    _reconcile(ctx)
+    assert host.events == [] and SIDECAR in host.by_name
+
+
+def test_falha_ao_remover_o_sidecar_sem_api_ativa_so_avisa_e_e_repetida(ctx, host, caplog):
+    host.put(SIDECAR, ctx["x"].id)
+    _sem_api_ativa()
+    host.fail = "remove"
+    _reconcile(ctx)
+    avisos = [r for r in caplog.records if "seg-x" in r.getMessage() and "remoção em andamento" in r.getMessage()]
+    assert [r.levelname for r in avisos] == ["WARNING"] and SIDECAR in host.by_name
+    host.fail = None
+    _reconcile(ctx)
+    assert host.events == [("remove", SIDECAR)]
+
+
+def test_falha_ao_remover_o_sidecar_ao_revogar_a_ultima_api_vai_para_o_log(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    monkeypatch.setattr(docker_driver.time, "sleep", lambda s: None)
+    host.put(SIDECAR, ctx["x"].id)
+    _sem_api_ativa()
+    host.fail = "remove"
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    erros = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(erros) == 1 and "seg-x" in erros[0] and "não pôde ser removido" in erros[0]
+
+
+def test_refresh_cria_o_sidecar_ausente(ctx, host):
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == [("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_refresh_usa_o_container_do_sistema_que_existe_e_nao_o_id_gravado(ctx, host):
+    with session_scope() as s:
+        s.get(System, ctx["x"].id).container_id = "id-de-um-container-ja-removido"
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert _rede(host.by_name[SIDECAR]) == f"container:{host.by_name[SISTEMA].id}"
+
+
+def test_falha_ao_girar_a_chave_mantem_o_sidecar_em_execucao(ctx, host, monkeypatch):
+    host.put(SIDECAR, ctx["x"].id)
+
+    def sem_banco(system_id):
+        raise RuntimeError("banco fora do ar")
+
+    monkeypatch.setattr(api_gateway_key, "rotate", sem_banco)
+    with pytest.raises(RuntimeError):
+        _reconcile(ctx)
+    assert host.events == []
 
 
 # --- 5.4 registro das chamadas -------------------------------------------------------------------
@@ -579,6 +1218,47 @@ def test_registro_de_chamadas_saneia_e_corta(ctx):
     by_outcome = {c["outcome"]: c for c in calls}
     assert by_outcome["ok"]["path"] == "/v1/chat" and by_outcome["ok"]["method"] == "POST"
     assert by_outcome["bad_request"]["status"] is None and len(by_outcome["bad_request"]["path"]) == 300
+
+
+def test_registro_invalido_nao_derruba_os_demais(ctx):
+    def bom(path):
+        return {"alias": "openai", "secret_name": "OpenAI", "method": "GET", "path": path, "status": 200,
+                "outcome": "ok", "request_bytes": 10, "response_bytes": 20, "duration_ms": 30}
+
+    ruins = {
+        "/nul\x00a": {"alias": "o\x00pen", "secret_name": "Open\x00AI", "method": "GE\x00T"},
+        "/solto\ud800b": {"alias": "o\udfffpen", "secret_name": "Open\ud800AI", "method": "GE\udc00T"},
+        "/infinito": {"status": float("inf"), "request_bytes": float("inf"), "response_bytes": float("-inf"),
+                      "duration_ms": float("nan")},
+        "/enorme": {"status": 10**30, "request_bytes": 10**30, "response_bytes": 2**31, "duration_ms": -(10**30)},
+        "/negativo": {"status": -1, "request_bytes": -1},
+        "/booleano": {"status": True, "request_bytes": True, "response_bytes": True, "duration_ms": True},
+        "/lista": {"outcome": ["ok"]},
+        "/objeto": {"outcome": {"ok": 1}},
+        "/cresce": {"method": "\u00df" * 10},  # maiúsculas de "ß" ocupam o dobro
+    }
+    lote = [bom("/antes")]
+    for path, campos in ruins.items():
+        lote += [{**bom(path), **campos}, "lixo", bom(path + "/vizinho")]
+    assert es.record_calls(ctx["x"].id, lote) == 1 + 2 * len(ruins)
+
+    calls = {c["path"]: c for c in es.list_calls(ctx["x"].id)}
+    assert len(calls) == 1 + 2 * len(ruins)
+    for path in ["/antes", *(p.replace("\x00", "").replace("\ud800", "") + "/vizinho" for p in ruins)]:
+        vizinho = {k: v for k, v in calls[path].items() if k not in ("path", "created_at")}
+        assert vizinho == {k: v for k, v in bom(path).items() if k != "path"}, path
+
+    for path in ("/nula", "/soltob"):
+        assert (calls[path]["alias"], calls[path]["secret_name"], calls[path]["method"]) == (
+            "open", "OpenAI", "GET")
+    numeros = ("status", "request_bytes", "response_bytes", "duration_ms")
+    top = 2**31 - 1
+    assert [calls["/infinito"][k] for k in numeros] == [None, 0, 0, 0]
+    assert [calls["/enorme"][k] for k in numeros] == [None, top, top, 0]
+    assert [calls["/negativo"][k] for k in numeros] == [None, 0, 20, 30]
+    assert [calls["/booleano"][k] for k in numeros] == [None, 0, 0, 0]
+    assert calls["/lista"]["outcome"] == calls["/objeto"]["outcome"] == "bad_request"
+    assert calls["/cresce"]["method"] == "S" * 10
 
 
 def test_retencao_apaga_o_que_passou_do_prazo(ctx):
@@ -611,30 +1291,11 @@ def test_rota_interna_exige_token(client, ctx):
     body = {"system_id": ctx["x"].id, "calls": [{"alias": "a", "method": "GET", "path": "/", "outcome": "ok"}]}
     assert client.post(url, json=body).status_code == 401
     assert client.post(url, json=body, headers={"x-aidb-apigw-token": "errado"}).status_code == 401
+    # fora do ASCII também é recusa, não erro 500
+    assert client.post(url, json=body, headers={"x-aidb-apigw-token": "é".encode()}).status_code == 401
     r = client.post(url, json=body, headers={"x-aidb-apigw-token": "token-de-teste"})
     assert r.status_code == 200 and r.json() == {"recorded": 1}
     assert client.post(url, content=b"nao-json", headers={"x-aidb-apigw-token": "token-de-teste"}).status_code == 400
-
-
-@pytest.mark.parametrize(("driver", "token", "avisa"), [
-    ("docker", "", True),
-    ("kubernetes", "", False),  # sem gateway neste driver: nenhuma chamada ficaria sem registro
-    ("docker", "token-de-teste", False),
-    ("inexistente", "", True),  # driver inválido não pode derrubar a subida por causa de um aviso
-])
-def test_aviso_de_token_ausente_so_onde_ha_gateway(monkeypatch, caplog, driver, token, avisa):
-    from appaiforge.api_gateway_routes import warn_missing_service_token
-
-    monkeypatch.setenv("APPAIFORGE_PROVISIONING_DRIVER", driver)
-    monkeypatch.setenv("APPAIFORGE_API_GATEWAY_SERVICE_TOKEN", token)
-    get_settings.cache_clear()
-    try:
-        with caplog.at_level("WARNING"):
-            warn_missing_service_token()
-    finally:
-        monkeypatch.undo()
-        get_settings.cache_clear()
-    assert ("APPAIFORGE_API_GATEWAY_SERVICE_TOKEN" in caplog.text) is avisa
 
 
 # --- 5.3 reconciliação ---------------------------------------------------------------------------
@@ -643,18 +1304,23 @@ def _reconcile_apigw(ctx, monkeypatch, *, active: bool, present: bool):
     import docker
 
     from appaiforge.drivers import docker_driver
-    from appaiforge.provisioning import apigateway_sidecar_name
+    from appaiforge.provisioning import api_gateway_sidecar_env, apigateway_sidecar_name
 
     created, revived = [], []
+    labels = {"appaiforge.managed": "true", "appaiforge.system_id": ctx["x"].id,
+              "appaiforge.apigw-key": api_gateway_key.fingerprint(api_gateway_key.rotate(ctx["x"].id)),
+              "appaiforge.apigw-config": _resumo(api_gateway_sidecar_env(ctx["x"], "chave"))}
+    attrs = {"HostConfig": {"NetworkMode": "container:cid-1"}}
 
     class FakeContainers:
         def get(self, name):
             if present and name == apigateway_sidecar_name("seg-x"):
-                return type("C", (), {"name": name, "labels": {}, "status": "running"})()
+                return type("C", (), {"name": name, "labels": labels, "attrs": attrs, "status": "running"})()
             raise docker.errors.NotFound(name)
 
     class FakeClient:
         containers = FakeContainers()
+        images = _Images(None)
 
     monkeypatch.setattr(docker_driver, "_docker", lambda: FakeClient())
     monkeypatch.setattr(docker_driver, "_revive_sidecar", lambda *a: revived.append(a[0].name))

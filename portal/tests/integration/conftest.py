@@ -1,6 +1,10 @@
 """Fixtures compartilhadas dos testes de integração (Docker real)."""
 
 import os
+import socket
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,6 +66,51 @@ def system(docker_env, clean_db):
     sys = create_system(editor, "Sistema Prov", f"prov-{os.urandom(3).hex()}")
     yield sys
     remove_system_containers(sys.slug)
+
+
+@pytest.fixture()
+def serve_portal(docker_env, monkeypatch):
+    """Devolve `serve(app)`: sobe as rotas internas do portal que o teste precisa num HTTP real e
+    aponta os sidecars para ele (`APPAIFORGE_PORTAL_INTERNAL_URL`), pelo IP do gateway da rede
+    Docker: um container não alcança o `localhost` do processo do pytest. `serve` devolve
+    `gateway` (esse IP, por onde também se chega ao Postgres de teste) e `stop()`, que derruba o servidor."""
+    import docker as docker_sdk
+    import uvicorn
+
+    from appaiforge.config import get_settings
+    from appaiforge.provisioning import ensure_network
+
+    running = []
+
+    def serve(app) -> SimpleNamespace:
+        ensure_network()
+        network = docker_sdk.from_env().networks.get(get_settings().docker_network)
+        gateway = network.attrs["IPAM"]["Config"][0]["Gateway"]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("", 0))
+            port = s.getsockname()[1]
+        monkeypatch.setenv("APPAIFORGE_PORTAL_INTERNAL_URL", f"http://{gateway}:{port}")
+        get_settings.cache_clear()
+
+        server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True)
+
+        def stop() -> None:
+            server.should_exit = True
+            thread.join(timeout=10)
+            assert not thread.is_alive(), "o portal de teste não parou em 10s"
+
+        thread.start()
+        running.append(stop)
+        deadline = time.time() + 10
+        while not server.started:
+            assert thread.is_alive() and time.time() < deadline, "o portal de teste não subiu em 10s"
+            time.sleep(0.05)
+        return SimpleNamespace(gateway=gateway, stop=stop)
+
+    yield serve
+    for stop in running:
+        stop()
 
 
 @pytest.fixture()

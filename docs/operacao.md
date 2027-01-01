@@ -28,7 +28,7 @@ O portal de produção só serve sistemas só implantação: roda as versões ap
 
 1. Construa a imagem base dos sistemas no host: `docker build -t appaiforge/base:1.20.3 -f base-image/Dockerfile base-image`.
 2. Copie `deploy/production.env.example` para `deploy/production.env` e preencha:
-   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN`, `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
+   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
    - **Admin de emergência:** `APPAIFORGE_BREAKGLASS_EMAIL` e `APPAIFORGE_BREAKGLASS_PASSWORD_HASH`. Ponha o hash entre aspas simples, porque ele tem `$`.
    - **Endereços:** `APPAIFORGE_PUBLIC_BASE_URL`, que precisa começar com `https://`, e, se o GitLab vê o portal por outro endereço, `APPAIFORGE_WEBHOOK_BASE_URL`.
 
@@ -108,6 +108,10 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    - **Compose:** só o serviço `docker-filter` monta o `docker.sock`. Se você tem uma cópia própria do compose, leve o serviço para ela. Se as imagens dos sistemas vêm de um registry seu, ponha o endereço em `APPAIFORGE_DOCKER_IMAGE_PREFIXES`; sem isso, a criação de sistemas é recusada.
    - **Helm:** a `Role` do portal ganha `create`, `update` e `delete` em `secrets`, no namespace dos sistemas. Quem mantém RBAC próprio precisa incluí-las, ou o provisionamento falha.
    - **Sistemas:** precisam ser recriados com a imagem nova; os Pods antigos mantêm as credenciais no spec até lá.
+
+   Ao passar para a versão com o [ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md), no driver Docker, faça antes do passo 2:
+   - **Imagem base fixada.** Se você define `APPAIFORGE_BASE_IMAGE`, aponte-a para a imagem da versão nova. O gateway de saída é trocado para a imagem configurada e, com uma antiga, responde 404 a todas as APIs. Para corrigir depois, ajuste a variável e recrie o portal.
+   - **Token antigo.** Mantenha `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` com o valor em uso: até serem trocados, os gateways antigos registram as chamadas com ele. Sem ele as chamadas seguem, mas o registro é recusado (ver o passo 6).
 2. Aplique as migrações antes de reiniciar:
    - **Compose:** rode o script de atualização na raiz do checkout. Ele faz todos os passos desta seção na ordem segura (veja [Atualizar o compose pelo script](#atualizar-o-compose-pelo-script)):
 
@@ -129,9 +133,9 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    docker build -t appaiforge/claude-code:<versão> -f base-image/Dockerfile.claude-code base-image
    ```
    No Kubernetes, publique as duas no registro do cluster (ou carregue-as no kind) antes do `helm upgrade`.
-   - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
+   - **Docker:** os containers que já existem continuam na imagem anterior até serem recriados, menos o gateway de saída (`appaiforge-sys-<slug>-apigw`), que a reconciliação troca quando a imagem nova está disponível. Um container recriado ou um sistema novo pede a imagem nova. Se ela faltar, o sistema fica em erro com o motivo, e volta quando a imagem existir.
    - **Kubernetes:** a reconciliação recria os Pods de sistema que ainda usam a imagem anterior.
-   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado.
+   - **Imagens fixadas:** quem as fixa por configuração (`APPAIFORGE_BASE_IMAGE`, `APPAIFORGE_CLAUDE_CODE_IMAGE`, ou `portal.baseImage` e `portal.claudeCodeImage` no chart) não é afetado, salvo o gateway de saída, que precisa da imagem base da versão do portal (passo 1).
 4. **Catálogo de conexões** (a partir da versão com o [ADR 0036](adr/0036-catalogo-de-conexoes-autorizacao-e-ativacao.md)).
    A migração converte cada conexão existente em item do catálogo, já autorizado e ativo no sistema
    de origem com o mesmo nome como alias: nenhuma app perde acesso. Os donos deixam de cadastrar
@@ -144,6 +148,24 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    - ou mantenha o Traefik antigo com `traefik.enabled=false`. No modo `ingressroute` (padrão) não é preciso mais nada. No modo `gateway`, ligue antes o provider `kubernetesGateway` nesse Traefik, instale os CRDs da Gateway API, crie um `Gateway` nele e informe-o em `gateway.existing.name` e `gateway.existing.namespace`.
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
+6. **Gateway de saída, no driver Docker** (a partir da versão com o [ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)). A reconciliação logo depois da subida troca cada gateway antigo, que guarda os valores no ambiente, por um que os busca no portal. Os sistemas não são recriados; as chamadas a APIs externas em andamento naquele instante caem.
+   - **Sem a imagem nova.** Se ela não está no host nem pode ser baixada, o gateway antigo segue atendendo com o que tem, o log do portal avisa e a reconciliação tenta de novo (depois de um download que falha, só passados 60 segundos). Se nesse intervalo alguém revogar ou excluir uma API, trocar um valor ou um limite ou mexer no acesso à internet do sistema, o gateway antigo é removido na hora, antes de procurar a imagem, e **todas** as APIs daquele sistema param até o novo ser criado: durante o download ou, se ele falhar, até a imagem aparecer.
+   - **Conferir a troca.** Com o compose de produção, na raiz do checkout, descubra o identificador desta instalação (um host pode ter mais de uma) e liste os gateways dela:
+
+     ```bash
+     ID=$(docker compose -f deploy/docker-compose.production.yml --env-file deploy/production.env exec -T postgres psql -U appaiforge -d appaiforge -tAc 'select installation_id from portal_instance')
+     docker ps -a --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar --format '{{.Names}} {{.Label "appaiforge.apigw-key"}}'
+     ```
+
+     Se aparecer `ID: vazio`, a consulta ao banco falhou: corrija-a antes de seguir, porque uma lista vazia sem o identificador não quer dizer que tudo foi trocado. Uma linha só com o nome é um gateway ainda não trocado; procure no log do portal por "gateway de saída". Quando toda linha tiver um valor `v1-...`, apague `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` de `deploy/production.env` e recrie o portal.
+   - **Voltar à versão anterior**, nesta ordem:
+     1. Defina `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`, porque o compose antigo o exige. Uma instalação que nunca o teve precisa gerar um (`openssl rand -hex 32`). Se você fixa `APPAIFORGE_BASE_IMAGE`, volte-a também.
+     2. Suba o portal antigo.
+     3. Só então remova os gateways novos, que a reconciliação antiga não reconhece; ela os recria no modelo dela na passada seguinte (reinicie o portal para não esperar). Com o `ID` obtido acima:
+
+        ```bash
+        docker ps -aq --filter label=appaiforge.installation=${ID:?vazio} --filter label=appaiforge.role=apigateway-sidecar | xargs -r docker rm -f
+        ```
 
 #### O que muda para editores com o ADR 0038
 
@@ -290,9 +312,20 @@ spec:
 - **CRDs.** O Argo CD renderiza o chart com `helm template` e aplica o resultado, incluindo os CRDs de `crds/` (os do Traefik e os da Gateway API), salvo com `helm.skipCrds: true`. Ao contrário do `helm upgrade`, ele aplica os CRDs novos quando uma versão do portal traz outro Traefik. Os passos manuais de "CRDs ao atualizar o Traefik" ([seção 7](#7-roteamento-no-kubernetes)) não são necessários. Esses CRDs são grandes demais para o apply do lado do cliente, por isso o `ServerSideApply=true` no exemplo.
 - **Migrações.** Rodam no initContainer do portal (`portal.migrateOnStart`), como no `helm upgrade`.
 
+## Gateway de saída para APIs externas
+
+Só o driver Docker tem esse gateway: nada desta seção vale para o Kubernetes. Cada sistema com API externa ativa tem um container `appaiforge-sys-<slug>-apigw`, que busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
+
+- **O que exige trocar o gateway.** A reconciliação o troca, sem recriar o sistema, quando muda `APPAIFORGE_PORTAL_INTERNAL_URL`, `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, o conteúdo da CA extra ou a imagem base, quando a chave mestra usada pelo gateway sai do chaveiro e quando o container do sistema é outro. Revogar, trocar o valor, mudar o limite ou o acesso à internet não troca nada: o gateway vê a mudança em até 5 segundos.
+- **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). A imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa. A exceção é o gateway de uma versão anterior ao ADR 0039: uma mudança pedida, como revogar, o remove antes de procurar a imagem.
+- **CA extra.** Com o arquivo ilegível ou fora de UTF-8, o gateway em execução segue com a CA que tem, e o log do portal avisa; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo voltar.
+- **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs appaiforge-sys-<slug>-apigw`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
+- **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.
+- **Depois de uma falha.** Quando a busca de uma credencial falha, as chamadas podem ser recusadas por até 5 segundos depois de o portal voltar.
+
 ## Trocar a chave mestra
 
-`APPAIFORGE_SECRET_KEY` é a chave mestra: dela saem a chave que cifra os segredos do banco (senhas de conexão, chaves de provedor de LLM, segredos externos, chave e token do repositório, segredo do webhook, tokens do IdP) e a que assina o token de inferência dos sistemas. Cada uso tem chave própria, derivada da mestra.
+`APPAIFORGE_SECRET_KEY` é a chave mestra: dela saem a chave que cifra os segredos do banco (senhas de conexão, chaves de provedor de LLM, segredos externos, chave e token do repositório, segredo do webhook, tokens do IdP), a que assina o token de inferência dos sistemas e as chaves dos gateways de saída. Cada uso tem chave própria, derivada da mestra.
 
 O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIOUS`). A atual cifra e assina; as anteriores só leem. Por isso a troca não perde dados nem derruba agentes, desde que siga esta ordem:
 
@@ -319,9 +352,11 @@ O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIO
 4. **Recrie os containers dos sistemas com agente.** O token de inferência é entregue ao container na criação, então os que já rodavam continuam com o token da chave anterior, que vale enquanto ela estiver no chaveiro. Para cada sistema, use Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência" (emite o token novo e recria o container, interrompendo uma execução em andamento), ou remova o container ou o Pod e espere a reconciliação recriá-lo. Um portal de produção não tem agente: pule este passo.
 5. **Remova a chave anterior.** Esvazie `APPAIFORGE_SECRET_KEY_PREVIOUS` e reinicie o portal (e o broker). Confira no log que nenhuma conexão ficou degradada com "credencial não decifra com a chave atual".
 
+   Os gateways de saída (driver Docker) não pedem passo próprio: com a chave anterior no chaveiro eles seguem atendidos, e ao removê-la a reconciliação os troca, sem recriar os sistemas. Entre o reinício do portal e a troca, as chamadas a APIs externas desses gateways respondem 503.
+
 **Voltar atrás** em qualquer ponto: ponha a chave de antes em `APPAIFORGE_SECRET_KEY` e a nova em `APPAIFORGE_SECRET_KEY_PREVIOUS`. Nenhum passo apaga dado.
 
-**Se a chave vazou**, os passos são os mesmos, sem intervalo entre eles: enquanto a chave vazada estiver nas anteriores, um token de inferência forjado com ela ainda é aceito. Troque também, na origem, os segredos que ela protegia (senhas dos bancos, chaves dos provedores de LLM, tokens do GitLab, segredos externos): recifrar não desfaz uma cópia que já foi lida.
+**Se a chave vazou**, os passos são os mesmos, sem intervalo entre eles: enquanto a chave vazada estiver nas anteriores, um token de inferência forjado com ela ainda é aceito, assim como uma chave de gateway derivada dela. Troque também, na origem, os segredos que ela protegia (senhas dos bancos, chaves dos provedores de LLM, tokens do GitLab, segredos externos): recifrar não desfaz uma cópia que já foi lida.
 
 **Se a chave foi trocada sem este procedimento** e segredos ficaram ilegíveis, nada foi perdido: ponha a chave de antes em `APPAIFORGE_SECRET_KEY_PREVIOUS`, reinicie e siga do passo 3.
 

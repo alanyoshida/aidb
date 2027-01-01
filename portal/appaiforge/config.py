@@ -189,8 +189,8 @@ class Settings(BaseSettings):
     # db-proxy-gate-data-plane). Segredo compartilhado entre o portal e o
     # sidecar do proxy (mesmo padrão do broker).
     db_gate_proxy_service_token: str = ""
-    # Gateway de saída para segredos externos (change gateway-de-segredos-externos): segredo
-    # compartilhado entre o portal e o sidecar `<slug>-apigw` para o registro das chamadas.
+    # Gateway de saída: token dos sidecars anteriores à chave por sistema (change
+    # gateway-credencial-sob-demanda), só para eles registrarem as chamadas até serem trocados.
     api_gateway_service_token: str = ""
     # Teto do limite de chamadas por minuto que o admin pode dar a uma autorização (D7).
     api_gateway_max_rpm: int = 600
@@ -200,7 +200,7 @@ class Settings(BaseSettings):
     # domínio. Desligado, o cadastro e o gateway recusam esses destinos (proteção contra SSRF).
     api_gateway_allow_private_destinations: bool = False
     # Arquivo PEM com autoridade certificadora adicional confiada pelo gateway (APIs com certificado
-    # de CA corporativa). Lido a cada provisionamento do sidecar; vazio = só as CAs públicas.
+    # de CA corporativa). O portal o lê na reconciliação e no provisionamento; vazio = só as CAs públicas.
     api_gateway_extra_ca_file: str = ""
     # "enforce" (default desde a task 7.3, por pedido do operador): o proxy
     # aplica a decisão de verdade — bloqueada e confirmável são recusadas na

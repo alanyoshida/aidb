@@ -84,15 +84,16 @@ RUN pip install --no-cache-dir \
 
 # Proxy de gate de banco no data plane (etapa 4 do confinamento, change
 # db-proxy-gate-data-plane): sqlglot/asyncpg/aiomysql já vêm da linha acima;
-# httpx é só para o pedido de aprovação ao portal (task 2.3/4.1).
+# httpx é só para o pedido de aprovação ao portal (task 2.3/4.1). cryptography é do gateway de saída
+# (conversa selada com o portal); já vinha como dependência indireta, e aqui fica com a versão fixa.
 COPY dbproxy /opt/dbproxy
-RUN pip install --no-cache-dir httpx==0.28.1
+RUN pip install --no-cache-dir httpx==0.28.1 cryptography==51.0.1
 
 # Proxy HTTP(S) de saída (change agent-https-forward-proxy, etapa 5): só
 # stdlib (asyncio), nenhuma dependência nova.
 COPY httpproxy /opt/httpproxy
 # Gateway de saída para segredos externos (change gateway-de-segredos-externos): roda no sidecar
-# `<slug>-apigw`, com o httpx já instalado acima; nunca no container do sistema.
+# `<slug>-apigw`, com o httpx e a cryptography já instalados acima; nunca no container do sistema.
 COPY apigateway /opt/apigateway
 
 # supervisor como PID 1
