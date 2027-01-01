@@ -15,7 +15,7 @@ from appaiforge.config import get_settings
 from appaiforge.db import session_scope
 from appaiforge.drivers import ComputeUnitNotFound
 from appaiforge.drivers import kubernetes_driver as kd
-from appaiforge.models import AllowedDomain, ExecutionMode, System, UserType
+from appaiforge.models import AllowedDomain, ExecutionMode, System, SystemStatus, UserType
 from appaiforge.services import external_secrets as es
 from appaiforge.services.systems import create_system, get_system
 
@@ -31,6 +31,16 @@ class Cluster:
 
     def __init__(self):
         self.pods, self.secrets, self.policies, self.calls = {}, {}, {}, []
+        self.fail_once = ""  # a próxima escrita com este nome em `calls` falha
+
+    def _write(self, call) -> None:
+        self.calls.append(call)
+        if call == self.fail_once:
+            self.fail_once = ""
+            raise ApiException(status=500)
+
+    def read_namespace(self, name):
+        pass
 
     def delete_namespaced_pod(self, name, namespace, **kwargs):
         self.calls.append("pod:delete")
@@ -38,7 +48,7 @@ class Cluster:
             raise ApiException(status=404)
 
     def create_namespaced_pod(self, namespace, pod):
-        self.calls.append("pod:create")
+        self._write("pod:create")
         pod.metadata.uid = f"uid-{len(self.calls)}"
         self.pods[pod.metadata.name] = pod
         return pod
@@ -58,7 +68,7 @@ class Cluster:
         pass
 
     def replace_namespaced_secret(self, name, namespace, body):
-        self.calls.append("secret")
+        self._write("secret")
         self.secrets[name] = body.string_data
 
     def read_namespaced_secret(self, *args, **kwargs):
@@ -302,6 +312,31 @@ def test_ca_ilegivel_nao_recria(ctx, cluster, config, tmp_path):
     assert "configuração do gateway" in _drift(ctx, cluster)
 
 
+@pytest.mark.parametrize("etapa", ["secret", "pod:create"])
+def test_falha_no_meio_e_consertada_na_passada_seguinte(ctx, cluster, monkeypatch, etapa):
+    monkeypatch.setattr(provisioning, "publish_app_by_slug", lambda slug: None)
+    monkeypatch.setattr(provisioning, "_provider_env", lambda provider: {})
+    _ligar(ctx)
+    _provisionar(ctx)
+    with session_scope() as s:
+        s.get(System, ctx.id).status = SystemStatus.active
+    api_gateway_key.rotate(ctx.id)  # o Pod diverge: a passada o recria
+    driver = kd.KubernetesProvisioningDriver()
+
+    cluster.fail_once = etapa
+    provisioning._reconcile_system(driver, ctx.id)
+    assert cluster.fail_once == "" and cluster.pods == {}
+    assert get_system(ctx.id).status == SystemStatus.error
+
+    provisioning._reconcile_system(driver, ctx.id)
+    chave = cluster.secrets[f"{POD}-env"][f"apigateway.{KEY_ENV}"]
+    digital = cluster.pods[POD].metadata.annotations["appaiforge.apigw-key"]
+    assert digital == api_gateway_key.fingerprint(chave)
+    assert digital in api_gateway_key.accepted_fingerprints(ctx.id)
+    assert _drift(ctx, cluster) == ""
+    assert get_system(ctx.id).status == SystemStatus.active
+
+
 # --- política de rede -----------------------------------------------------------------------------
 
 def test_refresh_reaplica_a_politica_e_nao_recria(ctx, cluster):
@@ -374,6 +409,27 @@ def test_destino_interno_sem_pods_nem_faixas_usa_a_regra_geral(ctx, cluster, con
     [geral] = cluster.outside()
     assert geral["to"] == [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["169.254.0.0/16", "10.0.0.0/8"]}}]
     assert 80 in cluster.general_ports() and 4000 not in cluster.general_ports()
+
+
+def test_destino_http_fora_da_lista_nao_abre_porta(ctx, cluster, config):
+    """O gateway recusa `http` não declarado: a porta aberta só serviria a quem o contornasse."""
+    config(API_GATEWAY_INTERNAL_DESTINATIONS=json.dumps([{**DESTINO, **PODS, "port": 4000}]))
+    _ligar(ctx, "http://litellm.ia.svc:4000", "litellm")
+    _provisionar(ctx)
+    assert {"to": [PAR_PODS], "ports": [{"protocol": "TCP", "port": 4000}]} in cluster.outside()
+    config(API_GATEWAY_INTERNAL_DESTINATIONS="")
+    provisioning.refresh_api_gateway(get_system(ctx.id))
+    assert 4000 not in [p["port"] for r in cluster.outside() for p in r["ports"]]
+
+
+def test_provisionar_com_sistema_velho_nao_reabre_portas(ctx, cluster, monkeypatch):
+    monkeypatch.setattr(provisioning, "_provider_env", lambda provider: {})
+    _ligar(ctx, "https://api.exemplo.com:8443")
+    antigo = get_system(ctx.id)
+    with session_scope() as s:
+        s.get(System, ctx.id).internet_enabled = False
+    provisioning.provision_system(antigo)
+    assert cluster.outside() == []
 
 
 def test_porta_padrao_https_mesmo_no_modo_restrito_sem_dominios(ctx, cluster):

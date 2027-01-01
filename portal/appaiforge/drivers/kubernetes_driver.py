@@ -2,17 +2,17 @@
 confinamento; capability `container-driver-kubernetes`). Validado primeiro num cluster `kind`
 local — ver `openspec/changes/add-kubernetes-driver/README.md`.
 
-Um Pod por sistema, com o agente e os containers auxiliares (`dbgate`, `httpsproxy`, `git` e, com API
-externa ativa, `apigateway`) compartilhando o network namespace do Pod por construção — sem a
-dependência de ordem que o driver Docker tem hoje (`network_mode: container:<id>` exige o container principal existir primeiro). Workspace via
-PVC (persiste entre recriações do Pod); arquivos de config via ConfigMap — não PVC: um PVC do
-`local-path-provisioner` fica no filesystem do NÓ do cluster, inacessível ao portal (que roda fora
-do cluster) para escrita direta, ao contrário do bind mount do driver Docker (design.md, D3,
-achado durante esta implementação). D3 resolveu isso para config (ConfigMap via API) mas deixou a
-escrita no workspace sem resolução — fechado pela change `fix-k8s-workspace-materialize-delete`:
-`write_workspace_files()` escreve no workspace via exec dentro do container do agente (mesmo
-mecanismo que `checkpoints._git_via_exec` já usava só para git), e `delete_workspace_pvc()` remove
-a PVC na exclusão definitiva do sistema."""
+Um Pod por sistema, com o agente e os containers auxiliares (`dbgate`, `httpsproxy`, `git` e, com
+API externa ativa, `apigateway`) compartilhando o network namespace do Pod por construção — sem a
+dependência de ordem que o driver Docker tem hoje (`network_mode: container:<id>` exige o container
+principal existir primeiro). Workspace via PVC (persiste entre recriações do Pod); arquivos de
+config via ConfigMap — não PVC: um PVC do `local-path-provisioner` fica no filesystem do NÓ do
+cluster, inacessível ao portal (que roda fora do cluster) para escrita direta, ao contrário do bind
+mount do driver Docker (design.md, D3, achado durante esta implementação). D3 resolveu isso para
+config (ConfigMap via API) mas deixou a escrita no workspace sem resolução — fechado pela change
+`fix-k8s-workspace-materialize-delete`: `write_workspace_files()` escreve no workspace via exec
+dentro do container do agente (mesmo mecanismo que `checkpoints._git_via_exec` já usava só para
+git), e `delete_workspace_pvc()` remove a PVC na exclusão definitiva do sistema."""
 
 import io
 import json
@@ -571,14 +571,16 @@ def _api_egress(system: System) -> tuple[list[int], list[tuple[list[dict], int]]
             rule = (_peers(dest.namespace, dest.pod_labels, list(dest.cidrs)), dest.pod_port)
             if rule not in internal_peers:
                 internal_peers.append(rule)
-            continue
-        try:
-            parts = urlsplit(api.base_url)
-            port = parts.port or DEFAULT_PORTS.get(parts.scheme)
-        except ValueError:  # destino ininteligível: o gateway recusa só essa API
-            continue
-        if port:
-            ports.append(port)
+        elif dest is not None:
+            ports.append(dest.port)
+        else:
+            try:
+                parts = urlsplit(api.base_url)
+                port = parts.port or DEFAULT_PORTS["https"]
+            except ValueError:  # destino ininteligível: o gateway recusa só essa API
+                continue
+            if parts.scheme == "https":  # `http` fora da lista o gateway sempre recusa
+                ports.append(port)
     return ports, internal_peers
 
 

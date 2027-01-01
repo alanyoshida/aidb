@@ -566,12 +566,19 @@ def provision_system(system: System) -> str:
     Config e manifesto de conexões são agnósticos de driver: o portal escreve os arquivos no seu
     próprio diretório de config (settings.configs_dir/<slug>); como esse diretório chega até a
     unidade de execução (bind mount, PVC etc.) é responsabilidade do driver.
+
+    Vale o sistema gravado no banco, relido com a trava: quem esperou a vez pode trazer um objeto de
+    antes de, por exemplo, a internet ser desligada. Mudança só no objeto recebido não tem efeito.
     """
     from . import harness_auth
     from .agent_profiles import UnknownProfile, get_profile
     from .drivers import get_driver
-    from .services.systems import KIND_AGENT, KIND_DEPLOY_ONLY, AgentNotAllowedHere, is_production
+    from .services.systems import KIND_AGENT, KIND_DEPLOY_ONLY, AgentNotAllowedHere, get_system, is_production
 
+    current = get_system(system.id)
+    if current is None:
+        raise ValueError(f"sistema {system.id} não encontrado")
+    system = current
     # Portal de produção nunca sobe agente (change add-deploy-only-system, D1)
     if system.kind == KIND_AGENT and is_production():
         raise AgentNotAllowedHere("este portal é de produção: sistemas com agente não são provisionados")
@@ -847,7 +854,8 @@ def reconcile() -> None:
       gateway de saída não vigente (chave, configuração do portal, imagem base ou rede do container
       do sistema diferentes das atuais) é trocado, desde que a imagem esteja no host (a passada a
       baixa antes, se faltar e algum sistema a usar), e o que sobrou num sistema sem API externa
-      ativa é removido;
+      ativa é removido. No Kubernetes o gateway é um container do Pod: ausente ou não vigente, o Pod é
+      recriado; o que sobrou sem API ativa fica até a próxima recriação do Pod;
     - unidade presente mas parada (driver Docker; `docker stop` ou morta pelo daemon — com
       `unless-stopped` o Docker não a religa): o mesmo container é religado, sem recriar nem trocar
       a imagem, e os sidecars presentes são reiniciados depois dele, porque usam a rede dele; com o

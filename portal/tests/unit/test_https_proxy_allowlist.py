@@ -354,3 +354,28 @@ def test_com_conexao_de_banco_o_loopback_fica_fora_do_proxy_de_saida(editor, tmp
     calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
     main_call = next(c for c in calls if "volumes" in c)
     assert main_call["environment"]["NO_PROXY"] == "127.0.0.1,localhost"
+
+
+def test_provision_system_usa_o_estado_atual_do_sistema(clean_db, tmp_path, monkeypatch):
+    """Internet desligada entre a leitura do sistema e o provisionamento: o proxy sobe sem destinos."""
+    from appaiforge.db import session_scope
+    from appaiforge.models import System
+    from appaiforge.provisioning import httpsproxy_sidecar_name
+
+    system = create_system(admin_user(), "Sys", "prov-velho", provider="openrouter")
+    with session_scope() as s:
+        s.get(System, system.id).internet_enabled = False
+    assert system.internet_enabled is True
+    calls = _provision_with_fake_docker(system, tmp_path, monkeypatch)
+    sidecar = next(c for c in calls if c.get("name") == httpsproxy_sidecar_name(system.slug))
+    assert json.loads(sidecar["environment"]["ALLOWED_HOSTS"]) == []
+
+
+def test_provision_system_de_sistema_excluido_falha(clean_db):
+    """Excluído enquanto o provisionamento esperava a trava: nada é criado para ele."""
+    from types import SimpleNamespace
+
+    from appaiforge.provisioning import provision_system
+
+    with pytest.raises(ValueError, match="não encontrado"):
+        provision_system(SimpleNamespace(id="excluido"))
