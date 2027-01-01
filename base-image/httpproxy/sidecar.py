@@ -52,6 +52,7 @@ class AllowListFile:
             with open(self.path, encoding="utf-8") as f:
                 text = f.read()
             if text == self._seen:
+                self._problem = ""
                 return
             new = parse_allow_list(text)
         except (OSError, ValueError, TypeError, AttributeError) as exc:

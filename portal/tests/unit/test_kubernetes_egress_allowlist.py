@@ -115,3 +115,14 @@ def test_pod_ausente_nao_e_criado_pela_troca_e_remover_apaga_a_lista(no_ar, clus
     cluster.delete_namespaced_network_policy = lambda *args: None
     kd.KubernetesProvisioningDriver().remove(get_system(no_ar.id))
     assert LISTA not in cluster.config_maps
+
+
+def test_sem_poder_gravar_a_lista_o_pod_no_ar_continua(no_ar, cluster, monkeypatch):  # noqa: F811
+    """Role sem `update` em configmaps: recriar falha antes de apagar o Pod que funciona."""
+    def negado(*args):
+        raise ApiException(status=403)
+
+    monkeypatch.setattr(kd, "_upsert_allowlist", negado)
+    with pytest.raises(ApiException):
+        _provisionar(no_ar)
+    assert POD in cluster.pods

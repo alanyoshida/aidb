@@ -135,14 +135,15 @@ class KubernetesProvisioningDriver:
         name = _p.system_container_name(system.slug)
         api = _api()
 
+        # Antes de apagar o Pod: sem permissão para gravar a lista, o sistema que está no ar continua.
+        allowlist = _upsert_allowlist(api, namespace, system)
         _delete_pod_if_exists(api, namespace, name)
-        # Antes do Pod: ele nunca roda sem a política de rede dele (change
+        # Antes do Pod novo: ele nunca roda sem a política de rede dele (change
         # isolate-system-pod-network, D1).
         _apply_network_policy(system, settings)
         _ensure_workspace_pvc(api, namespace, system.slug, settings.container_disk_gb)
         _ensure_gitdir_pvc(api, namespace, system.slug)
         _upsert_config_map(api, namespace, system.slug, settings.configs_dir)
-        allowlist = _upsert_allowlist(api, namespace, system)
 
         containers = [_agent_container(system, profile, env, settings)]
         if manifest:
