@@ -743,7 +743,8 @@ def api_gateway_sidecar_config(system_id: str, current_ca: str | None = None) ->
 @_holding_system_lock
 def refresh_api_gateway(system: System) -> None:
     """Deixa o sidecar do gateway como o sistema precisa, sem tocar o container dele: cria o ausente,
-    troca o não vigente e remove o que ficou sem API ativa. Delega ao driver ativo.
+    troca o não vigente e remove o que ficou sem API ativa. No Kubernetes, só a política de rede é
+    reaplicada. Delega ao driver ativo.
 
     Com a trava do sistema: duas trocas ao mesmo tempo girariam a chave uma da outra."""
     if not system.container_id:

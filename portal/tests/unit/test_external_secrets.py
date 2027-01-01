@@ -375,12 +375,12 @@ def test_driver_sem_suporte_recusa(ctx, monkeypatch):
         es.activate(ctx["x"], gid, actor=ctx["owner"])
 
 
-def test_driver_kubernetes_declara_sem_suporte():
+def test_os_dois_drivers_oferecem_o_gateway():
     from appaiforge.drivers.docker_driver import DockerProvisioningDriver
     from appaiforge.drivers.kubernetes_driver import KubernetesProvisioningDriver
 
     assert DockerProvisioningDriver.supports_api_gateway is True
-    assert KubernetesProvisioningDriver.supports_api_gateway is False
+    assert KubernetesProvisioningDriver.supports_api_gateway is True
 
 
 # --- 3.3 revogação, limite e avisos --------------------------------------------------------------

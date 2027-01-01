@@ -1,7 +1,7 @@
 """Interface comum aos drivers de provisionamento (capability `container-driver-kubernetes`).
 
 Cada driver materializa, do jeito próprio ao seu orquestrador, a mesma unidade de execução por
-sistema (container do agente + sidecars `dbgate`/`httpsproxy`, compartilhando rede) e expõe o
+sistema (container do agente + sidecars `dbgate`/`httpsproxy`/gateway de saída, compartilhando rede) e expõe o
 mesmo contrato observável das capabilities `container-lifecycle` e `app-serving` — ver requirement
 "Paridade observável entre drivers de provisionamento"."""
 
@@ -89,13 +89,15 @@ class ProvisioningDriver(Protocol):
     supports_api_gateway: bool
 
     def refresh_api_gateway(self, system: System) -> None:
-        """Cria ou troca só o sidecar do gateway de saída ausente ou não vigente, e o remove sem
-        API ativa. O vigente não é tocado: ele busca as mudanças no portal."""
+        """Aplica ao gateway de saída o que ele não busca sozinho no portal, sem recriar a unidade de
+        execução; chamado também quando não resta API ativa. Docker: cria ou troca só o sidecar
+        ausente ou não vigente, e o remove sem API ativa. Kubernetes: reaplica a política de rede."""
         ...
 
     def fetch_gateway_image(self) -> None:
-        """Deixa no host a imagem do gateway de saída, baixando-a se faltar. Chamado uma vez por
-        passada da reconciliação, sem nenhuma trava de sistema; não levanta."""
+        """Deixa no host a imagem do gateway de saída, baixando-a se faltar (no Kubernetes, nada a
+        fazer: o kubelet a baixa). Chamado uma vez por passada da reconciliação, sem nenhuma trava de
+        sistema; não levanta."""
         ...
 
     def publish(self, system: System) -> None:

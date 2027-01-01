@@ -133,10 +133,12 @@ def _system(**over):
 
 def _wire_ports(monkeypatch, allow, connections):
     from appaiforge.services import connections as conn_service
+    from appaiforge.services import external_secrets as es
     from appaiforge.services import network_policy as np_service
 
     monkeypatch.setattr(np_service, "final_https_allowlist", lambda system: allow)
     monkeypatch.setattr(conn_service, "active_connections", lambda system_id: connections)
+    monkeypatch.setattr(es, "_active_apis", lambda system_id: [])
 
 
 def test_portas_de_saida_do_proxy_e_dos_bancos(monkeypatch, settings):
@@ -267,7 +269,9 @@ def test_provision_aplica_a_politica_antes_de_criar_o_pod(monkeypatch, settings)
     monkeypatch.setattr(kd.k8s, "V1PodSpec", lambda **kwargs: None)
 
     from appaiforge.models import ExecutionMode
+    from appaiforge.services import external_secrets as es
 
+    monkeypatch.setattr(es, "has_active_apis", lambda system_id: False)
     system = _system(execution_mode=ExecutionMode.sandboxed)
     assert kd.KubernetesProvisioningDriver().provision(system, env={}, manifest=[]) == "uid-1"
     assert log.index("policy:apply") < log.index("pod:create")
