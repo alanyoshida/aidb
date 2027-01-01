@@ -607,7 +607,7 @@ class _Images:
     """`missing`: imagens que não estão no host; `offline`: nem podem ser baixadas."""
 
     def __init__(self, host):
-        self.host, self.missing, self.offline = host, set(), False
+        self.host, self.missing, self.offline, self.tries = host, set(), False, 0
 
     def get(self, name):
         import docker
@@ -618,6 +618,7 @@ class _Images:
     def pull(self, name):
         import docker
 
+        self.tries += 1
         if self.offline:
             raise docker.errors.APIError("registro fora do ar")
         self.host.events.append(("pull", name))
@@ -662,6 +663,7 @@ class _DockerHost:
 def host(ctx, monkeypatch):
     """Sistema X ativo com uma API ligada; container do sistema e proxy no ar, sem gateway."""
     host = _DockerHost()
+    monkeypatch.setattr("appaiforge.drivers.docker_driver._failed_pulls", {}, raising=False)
     monkeypatch.setattr("appaiforge.provisioning._docker", lambda: host)
     host.grant_id = _grant(ctx, _secret(ctx), ctx["x"])
     es.activate(ctx["x"], host.grant_id, actor=ctx["owner"])
@@ -945,8 +947,8 @@ def test_imagem_nova_e_baixada_antes_de_trocar_o_sidecar(ctx, host, monkeypatch)
     assert host.events == []
 
 
-@pytest.mark.parametrize("via", ["reconciliacao", "refresh"])
-@pytest.mark.parametrize("modelo", ["antigo", "novo"])
+@pytest.mark.parametrize(("modelo", "via"), [("antigo", "reconciliacao"), ("novo", "reconciliacao"),
+                                             ("novo", "refresh")])
 def test_sem_a_imagem_o_sidecar_em_execucao_fica_com_a_chave_valida(ctx, host, monkeypatch, caplog, via, modelo):
     if modelo == "novo":
         _reconcile(ctx)
@@ -967,9 +969,55 @@ def test_sem_a_imagem_o_sidecar_em_execucao_fica_com_a_chave_valida(ctx, host, m
     conferir()
     assert host.events == [] and host.by_name[SIDECAR] is sidecar and _versao(ctx) == versao
     assert "appaiforge/base:nova" in caplog.text and "registro fora do ar" in caplog.text
-    host.images.offline = False
+    host.images.missing = set()  # a imagem apareceu no host
     conferir()
     assert host.events[-2:] == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_revogar_sem_a_imagem_remove_o_sidecar_antigo_e_a_reconciliacao_cria_o_novo(ctx, host, monkeypatch, caplog):
+    monkeypatch.setattr(es, "refresh_gateways", REFRESH_GATEWAYS)
+    outra = _grant(ctx, _secret(ctx, "B"), ctx["x"])
+    es.activate(ctx["x"], outra, actor=ctx["owner"])
+    host.put(SIDECAR, ctx["x"].id)  # modelo antigo: atenderia a API revogada com o que tem no ambiente
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    es.revoke_grant(outra, actor=ctx["admin"])
+    _wait_refresh()
+    assert host.events == [("remove", SIDECAR)] and _versao(ctx) == 0
+    assert any(r.levelname == "WARNING" and "seg-x" in r.getMessage() and "removido" in r.getMessage()
+               for r in caplog.records)
+    assert _passada(ctx, monkeypatch) == ["seg-x"] and SIDECAR not in host.by_name  # ainda sem a imagem
+    host.images.missing = set()
+    _passada(ctx, monkeypatch)
+    assert host.events == [("remove", SIDECAR), ("run", SIDECAR)] and _vigente(ctx, host.by_name[SIDECAR])
+
+
+def test_refresh_sem_a_imagem_nao_toca_sidecar_antigo_de_outro_dono(ctx, host, monkeypatch):
+    host.put(SIDECAR, "outro-sistema")
+    host.images.missing, host.images.offline = {"appaiforge/base:nova"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    REFRESH_GATEWAYS([ctx["x"].id])
+    _wait_refresh()
+    assert host.events == []
+
+
+def test_falha_ao_baixar_a_imagem_nao_e_repetida_a_cada_sistema(ctx, host, monkeypatch, caplog):
+    from appaiforge.drivers import docker_driver
+
+    agora = [1000.0]
+    monkeypatch.setattr(docker_driver.time, "monotonic", lambda: agora[0])
+    host.images.missing, host.images.offline = {"appaiforge/base:nova", "appaiforge/base:outra"}, True
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    for slug in ("seg-x", "seg-y", "seg-z"):
+        assert docker_driver._gateway_image_ready(host, slug) is False
+        assert f"{slug} " in caplog.text  # cada sistema que ficou para trás aparece no log
+    assert host.images.tries == 1
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:outra")  # outra referência: tenta
+    assert docker_driver._gateway_image_ready(host, "seg-x") is False and host.images.tries == 2
+    _configurar(monkeypatch, BASE_IMAGE="appaiforge/base:nova")
+    agora[0] += 300  # a passada seguinte
+    host.images.offline = False
+    assert docker_driver._gateway_image_ready(host, "seg-x") is True and host.images.tries == 3
 
 
 def test_sem_a_imagem_o_sidecar_parado_e_religado_so_se_a_rede_dele_existe(ctx, host, monkeypatch):

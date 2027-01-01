@@ -185,14 +185,25 @@ class DockerProvisioningDriver:
             client = _docker()
             # o id gravado pode ser de um container já trocado: o sidecar criado nele nunca iniciaria
             system_container_id = _own_container(client, _p.system_container_name(system.slug), system.id).id
+            name = _p.apigateway_sidecar_name(system.slug)
+            sidecar = None
             try:
-                sidecar = _own_container(client, _p.apigateway_sidecar_name(system.slug), system.id)
+                sidecar = _own_container(client, name, system.id)
             except docker.errors.NotFound:
                 pass
             else:
                 if _apigateway_is_current(sidecar, system.id, system_container_id):
                     return
             if not _gateway_image_ready(client, system.slug):
+                # Alguém pediu uma mudança (revogar, por exemplo), e o do modelo antigo não consulta o
+                # portal: seguiria atendendo com o que tem no ambiente. Sem ele as chamadas param, e a
+                # reconciliação cria o novo quando a imagem aparecer.
+                if sidecar is not None and _APIGW_KEY_LABEL not in sidecar.labels:
+                    if _remove_container_if_exists(client, name):
+                        log.warning("gateway de saída antigo de %s removido: não recebe a mudança pedida", system.slug)
+                    else:
+                        log.error("gateway de saída antigo de %s não pôde ser removido e segue sem a mudança pedida",
+                                  system.slug)
                 return
         self._provision_apigateway_sidecar(system, system_container_id)
 
@@ -470,9 +481,16 @@ def _shares_network(sidecar, system_container_id: str) -> bool:
     return sidecar.attrs["HostConfig"]["NetworkMode"] == f"container:{system_container_id}"
 
 
+# Referência -> (quando, erro) da última falha ao baixar: uma passada da reconciliação não repete a
+# tentativa a cada sistema.
+_failed_pulls: dict[str, tuple[float, str]] = {}
+_PULL_RETRY_SECONDS = 60
+
+
 def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
     """A imagem do gateway está no host ou pôde ser baixada. Conferida antes de girar a chave e
-    remover o gateway em execução: sem ela, ele fica como está e a próxima passada tenta de novo."""
+    remover o gateway em execução. Depois de uma falha ao baixar, espera `_PULL_RETRY_SECONDS` para
+    tentar de novo; no host, procura sempre."""
     from .. import provisioning as _p
 
     image = _p.get_settings().base_image
@@ -480,7 +498,15 @@ def _gateway_image_ready(client: docker.DockerClient, slug: str) -> bool:
         try:
             client.images.get(image)
         except docker.errors.ImageNotFound:
-            client.images.pull(image)
+            failed_at, error = _failed_pulls.get(image, (None, ""))
+            if failed_at is not None and time.monotonic() - failed_at < _PULL_RETRY_SECONDS:
+                raise RuntimeError(error) from None
+            try:
+                client.images.pull(image)
+            except Exception as exc:
+                _failed_pulls[image] = (time.monotonic(), str(exc))
+                raise
+            _failed_pulls.pop(image, None)
     except Exception as exc:  # noqa: BLE001 - não pode impedir o resto da reconciliação do sistema
         log.warning("gateway de saída de %s não foi trocado: imagem %s indisponível: %s", slug, image, exc)
         return False
@@ -550,17 +576,18 @@ def _ensure_ours(client: docker.DockerClient, name: str, system_id: str) -> None
         pass
 
 
-def _remove_container_if_exists(client: docker.DockerClient, name: str) -> None:
+def _remove_container_if_exists(client: docker.DockerClient, name: str) -> bool:
     """Remoção retry-ável (corridas entre provisionamento, refresh de conexões e reconciliação —
-    mesmo padrão do container do sistema)."""
+    mesmo padrão do container do sistema). Devolve False se o container continua lá."""
     for _ in range(5):
         try:
             client.containers.get(name).remove(force=True)
-            break
+            return True
         except docker.errors.NotFound:
-            break
+            return True
         except docker.errors.APIError:
             time.sleep(1)
+    return False
 
 
 def _execution_identity(mode: ExecutionMode) -> dict:
