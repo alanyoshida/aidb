@@ -39,9 +39,9 @@ def render_external_secrets_panel(user) -> None:
     with ui.dialog() as edit_dialog, ui.card().classes("w-[32rem]"):
         edit_title = ui.label("").classes("font-semibold text-lg")
         f_name = ui.input("Nome").classes("w-full").props("data-testid=secret-name")
-        f_url = ui.input("Destino (https://...)", placeholder="https://api.openai.com").classes("w-full").props(
-            "data-testid=secret-base-url"
-        )
+        f_url = ui.input(
+            "Destino (https; http só se interno declarado)", placeholder="https://api.openai.com",
+        ).classes("w-full").props("data-testid=secret-base-url")
         with ui.row().classes("w-full gap-2 no-wrap"):
             f_header = ui.input("Cabeçalho", value="Authorization").classes("grow").props("data-testid=secret-header")
             f_prefix = ui.input("Prefixo do valor", value="Bearer ").classes("w-40").props("data-testid=secret-prefix")

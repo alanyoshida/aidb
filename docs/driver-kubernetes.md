@@ -88,8 +88,9 @@ O spec de um Pod é imutável. Por isso algumas mudanças recriam o Pod, o que r
 | retirar do chaveiro a chave mestra anterior ([troca da chave mestra](operacao.md#trocar-a-chave-mestra)) | sim, na reconciliação, os Pods com API ligada cujo gateway ainda usa a chave retirada |
 
 - **Depois de revogar a última API**, o gateway fica no Pod, recusando tudo, até a próxima recriação.
-- **Se o container do gateway cair**, o Pod sai do Service, e a app deixa de responder até o kubelet religá-lo.
-  Já é assim com os outros containers auxiliares.
+- **Se o container do gateway cair**, o Pod sai do Service, e a app deixa de responder até o kubelet religá-lo:
+  no `kind`, cerca de 1,4 segundo na primeira queda e cerca de 16 segundos numa segunda logo em seguida. A espera
+  cresce a cada queda repetida. Já é assim com os outros containers auxiliares.
 - **Política de rede:** a porta do destino de cada API ligada é liberada, e fechada quando a API é revogada ou a
   internet do sistema é desligada.
 - **Serviços do cluster como destino:** precisam ser declarados. Campos, exemplo com LiteLLM e riscos em

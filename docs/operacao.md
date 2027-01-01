@@ -320,9 +320,10 @@ Cada sistema com API externa ativa tem um gateway: no Docker, o container `appai
 - **Ligar ou desligar uma API** recria o container ou o Pod do sistema e reinicia o agente, nos dois drivers.
 - **O que exige trocar o gateway.** No Docker, a reconciliação o troca sem recriar o sistema; no Kubernetes, ela recria o Pod, o que reinicia a app e o agente. Acontece quando muda `APPAIFORGE_PORTAL_INTERNAL_URL`, `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS`, o conteúdo da CA extra ou a imagem base, quando a chave mestra usada pelo gateway sai do chaveiro e, no Docker, quando o container do sistema é outro. Revogar, excluir, trocar o valor ou o destino e mudar o limite não trocam nada: o gateway vê a mudança em até 5 segundos. O acesso à internet também chega a ele assim, mas no Kubernetes ligá-lo ou desligá-lo já recria o Pod, por causa do proxy de saída.
 - **Última API revogada.** No Docker, o gateway é removido. No Kubernetes, ele fica no Pod, recusando tudo, até a próxima recriação.
-- **Gateway caído, no Kubernetes.** O Pod sai do Service, e a app deixa de responder até o kubelet religar o container. Já é assim com os outros containers auxiliares.
+- **Gateway caído, no Kubernetes.** O Pod sai do Service, e a app deixa de responder até o kubelet religar o container. Já é assim com os outros containers auxiliares. Medido num cluster `kind`: cerca de 1,4 segundo fora na primeira queda e cerca de 16 segundos numa segunda logo em seguida. A espera do kubelet cresce a cada queda repetida, até 5 minutos: um gateway que cai sem parar (`CrashLoopBackOff`) deixa a app fora por minutos.
 - **Imagem base.** Vale a referência em `APPAIFORGE_BASE_IMAGE`, cujo padrão muda ao atualizar o portal; reconstruir a imagem com a mesma tag não troca o gateway (para isso, recrie o sistema). No Docker, a imagem é obtida antes da troca: sem ela, o gateway em execução continua e o log do portal avisa. A exceção é o gateway de uma versão anterior ao ADR 0039: uma mudança pedida, como revogar, o remove antes de procurar a imagem.
-- **CA extra.** Com o arquivo ilegível ou fora de UTF-8, o gateway em execução segue com a CA que tem, e o log do portal avisa; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo voltar.
+- **CA extra.** O arquivo é PEM, em UTF-8, com um ou mais blocos `-----BEGIN CERTIFICATE-----`. Só esses blocos vão para o gateway: comentários e outros conteúdos são ignorados. Juntos, eles podem ter até 120.000 bytes. Não aponte para um pacote completo de CAs: as públicas já vêm no gateway.
+- **CA extra que não serve.** Vale para arquivo ilegível, fora de UTF-8, sem certificado, com um certificado inválido ou cortado, ou acima do limite. O gateway em execução segue com a CA que tem, e o log do portal avisa com o motivo; um gateway criado nesse intervalo confia só nas CAs públicas e é trocado quando o arquivo for corrigido. Se a CA do gateway em execução também for inválida, ele é trocado por um sem ela. Um arquivo vazio vale como não ter CA extra.
 - **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs appaiforge-sys-<slug>-apigw` ou `kubectl -n <namespace dos sistemas> logs appaiforge-sys-<slug> -c apigateway`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
 - **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.
 - **Depois de uma falha.** Quando a busca de uma credencial falha, as chamadas podem ser recusadas por até 5 segundos depois de o portal voltar.
@@ -352,17 +353,18 @@ Depois do `helm upgrade`, um admin cadastra o segredo em **Administração → S
 
 | Campo | O quê |
 |---|---|
-| `host` | nome ou IP, sem esquema, porta nem caminho (obrigatório) |
+| `host` | nome sem acentos ou IP completo, sem esquema, porta nem caminho (obrigatório). Formas abreviadas de IP, como `127.1`, são recusadas |
 | `port` | porta do endereço cadastrado; num serviço do cluster, a do Service (obrigatório) |
 | `scheme` | `https` (padrão) ou `http` |
-| `namespace` e `podLabels` | os Pods que a política de rede libera. Só valem juntos |
+| `namespace` e `podLabels` | os Pods que a política de rede libera. Só valem juntos, e no formato do Kubernetes: `namespace` com até 63 letras minúsculas, números e `-`; rótulos com nome e valor de até 63 letras, números, `-`, `_` e `.`, e prefixo opcional no nome (`app.kubernetes.io/name`) |
 | `podPort` | porta do Pod, quando difere da do Service. A política de rede vê a do Pod, e é esta que ela libera. Sem ela, vale `port` |
 | `cidrs` | faixas de IP que a política de rede libera, para um destino fora do cluster |
 
 - **O endereço casa por esquema, host e porta exatos.** O caminho é livre: `http://litellm.ia.svc.cluster.local/v1` também é aceito. Outra porta do mesmo host, não.
 - **No Docker**, `namespace`, `podLabels`, `podPort` e `cidrs` são conferidos, mas não têm efeito.
-- **Lista inválida impede o portal de subir.** O log diz o item e o campo, por exemplo `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS[0].port: informe um número de 1 a 65535`. Os itens contam a partir do zero.
-- **`cidrs` recusa qualquer faixa que toque loopback, link-local ou metadados de nuvem.** Por isso `100.64.0.0/10` e `fd00::/8` inteiras são recusadas: declare só as subfaixas que usa.
+- **Lista inválida impede o portal de subir.** O log diz o item e o campo, por exemplo `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS[0].port: informe um número de 1 a 65535`. Os itens contam a partir do zero. Um campo repetido no mesmo item também é erro.
+- **Loopback, link-local e metadados de nuvem são recusados sempre**, no cadastro, no `host` e pelo gateway. Vale também para o IPv4 embutido num IPv6 (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16` e `::/96`): `https://[64:ff9b::a9fe:a9fe]` é `169.254.169.254`. O NAT64 local, `64:ff9b:1::/48`, é recusado inteiro, porque nele não dá para saber qual é o IPv4.
+- **`cidrs` recusa qualquer faixa que toque esses endereços**, embutidos em IPv6 ou não. Por isso `100.64.0.0/10`, `fd00::/8`, `64:ff9b::/96` e `2002::/16` inteiras são recusadas: declare só as subfaixas que usa.
 - **Sem Pods nem faixas, vale a regra geral de saída** do Kubernetes: `podPort` (ou `port`, sem ela) é liberada para qualquer endereço IPv4 fora de `networkPolicy.egressExceptCidrs`. Declare os Pods ou `cidrs` se o destino está numa dessas faixas negadas ou para não abrir a porta a outros endereços.
 - **O sistema precisa estar com o acesso à internet ligado**, mesmo para um destino interno: desligado, o gateway recusa todas as chamadas.
 - **Em `http`, a credencial atravessa a rede em claro.** Prefira `https` quando o serviço oferecer; para um certificado de CA própria, use `apiGateway.extraCa` (`APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE`).

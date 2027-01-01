@@ -209,7 +209,7 @@ kubectl -n aidb-prod create configmap ca-corporativa --from-file=ca.crt=ca-corpo
 --set apiGateway.extraCa.configMapName=ca-corporativa
 ```
 
-O ConfigMap precisa existir com a chave indicada: sem isso, o Pod do portal não sobe. Trocar o conteúdo dele não pede `helm upgrade`, mas recria os Pods de sistema com API ligada, na reconciliação seguinte à chegada do arquivo novo ao portal.
+O ConfigMap precisa existir com a chave indicada: sem isso, o Pod do portal não sobe. Trocar o conteúdo dele não pede `helm upgrade`, mas recria os Pods de sistema com API ligada, na reconciliação seguinte à chegada do arquivo novo ao portal. Só os certificados em PEM são usados, até 120.000 bytes: não aponte para um pacote completo de CAs, porque as públicas já vêm no gateway. Com um arquivo inválido, os gateways seguem com a CA que têm, e o log do portal avisa.
 
 **Quando o Pod do sistema é recriado** (o que reinicia o agente) e como voltar para uma versão anterior: [Driver Kubernetes](../../../docs/driver-kubernetes.md#apis-externas).
 

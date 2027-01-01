@@ -205,6 +205,7 @@ class Settings(BaseSettings):
     api_gateway_internal_destinations: str = ""
     # Arquivo PEM com autoridade certificadora adicional confiada pelo gateway (APIs com certificado
     # de CA corporativa). O portal o lê na reconciliação e no provisionamento; vazio = só as CAs públicas.
+    # Até 120.000 bytes de certificados; um arquivo inválido não troca a CA dos gateways em execução.
     api_gateway_extra_ca_file: str = ""
     # "enforce" (default desde a task 7.3, por pedido do operador): o proxy
     # aplica a decisão de verdade — bloqueada e confirmável são recusadas na
