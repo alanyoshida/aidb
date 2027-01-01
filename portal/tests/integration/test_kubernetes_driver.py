@@ -77,37 +77,9 @@ def _wait_pod_running(pod_name: str, timeout_s: int = 30) -> None:
 
 
 def _cleanup(slug: str) -> None:
-    """Remove Pod/ConfigMap/PVC/Service e os objetos de rota do sistema de teste, se
-    existirem — mesmo racional do `remove_system_containers` dos testes Docker, pra não
-    acumular objetos órfãos no cluster."""
-    from kubernetes import client as k8s
-    from kubernetes.client.rest import ApiException
+    from tests.integration.conftest import remove_k8s_system
 
-    from appaiforge.drivers.kubernetes_driver import _config_map_name, _gitdir_pvc_name, _workspace_pvc_name
-    from appaiforge.edge import system_container_name
-
-    api = _k8s_api()
-    namespace = "appaiforge-test"
-    name = system_container_name(slug)
-    for delete, resource_name in (
-        (lambda n: api.delete_namespaced_pod(n, namespace, grace_period_seconds=0), name),
-        (lambda n: api.delete_namespaced_config_map(n, namespace), _config_map_name(slug)),
-        (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _workspace_pvc_name(slug)),
-        (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _gitdir_pvc_name(slug)),
-        (lambda n: api.delete_namespaced_service(n, namespace), name),
-    ):
-        try:
-            delete(resource_name)
-        except ApiException as exc:
-            if exc.status != 404:
-                raise
-
-    # objetos de rota dos dois modos de roteamento (change gateway-api-traefik-subchart)
-    from appaiforge.drivers.kubernetes_driver import _all_route_objects, _delete_custom
-
-    custom = k8s.CustomObjectsApi()
-    for group, version, plural, object_name in _all_route_objects(name):
-        _delete_custom(custom, namespace, group, version, plural, object_name)
+    remove_k8s_system(slug, "appaiforge-test")
 
 
 @pytest.fixture()

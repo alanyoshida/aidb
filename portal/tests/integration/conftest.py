@@ -51,6 +51,36 @@ def remove_system_containers(slug: str) -> None:
             pass
 
 
+def remove_k8s_system(slug: str, namespace: str) -> None:
+    """Remove do cluster tudo o que o driver Kubernetes cria para um sistema de teste: Pod, ConfigMap,
+    Secret, política de rede, Service, os dois PVCs e as rotas dos dois modos. Só por nome exato."""
+    from kubernetes import client as k8s
+    from kubernetes.client.rest import ApiException
+
+    from appaiforge.drivers.kubernetes_driver import (
+        _all_route_objects, _config_map_name, _delete_custom, _gitdir_pvc_name, _secret_name, _workspace_pvc_name,
+    )
+    from appaiforge.edge import system_container_name
+
+    api, name = k8s.CoreV1Api(), system_container_name(slug)
+    for delete, resource_name in (
+        (lambda n: api.delete_namespaced_pod(n, namespace, grace_period_seconds=0), name),
+        (lambda n: api.delete_namespaced_config_map(n, namespace), _config_map_name(slug)),
+        (lambda n: api.delete_namespaced_secret(n, namespace), _secret_name(slug)),
+        (lambda n: k8s.NetworkingV1Api().delete_namespaced_network_policy(n, namespace), name),
+        (lambda n: api.delete_namespaced_service(n, namespace), name),
+        (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _workspace_pvc_name(slug)),
+        (lambda n: api.delete_namespaced_persistent_volume_claim(n, namespace), _gitdir_pvc_name(slug)),
+    ):
+        try:
+            delete(resource_name)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+    for group, version, plural, object_name in _all_route_objects(name):
+        _delete_custom(k8s.CustomObjectsApi(), namespace, group, version, plural, object_name)
+
+
 @pytest.fixture()
 def system(docker_env, clean_db):
     from appaiforge import auth
@@ -68,6 +98,29 @@ def system(docker_env, clean_db):
     remove_system_containers(sys.slug)
 
 
+def start_http_server(app):
+    """Sobe `app` num HTTP real, em todas as interfaces do host; devolve (porta, `stop`)."""
+    import uvicorn
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+
+    def stop() -> None:
+        server.should_exit = True
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "o portal de teste não parou em 10s"
+
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started:
+        assert thread.is_alive() and time.time() < deadline, "o portal de teste não subiu em 10s"
+        time.sleep(0.05)
+    return port, stop
+
+
 @pytest.fixture()
 def serve_portal(docker_env, monkeypatch):
     """Devolve `serve(app)`: sobe as rotas internas do portal que o teste precisa num HTTP real e
@@ -75,7 +128,6 @@ def serve_portal(docker_env, monkeypatch):
     Docker: um container não alcança o `localhost` do processo do pytest. `serve` devolve
     `gateway` (esse IP, por onde também se chega ao Postgres de teste) e `stop()`, que derruba o servidor."""
     import docker as docker_sdk
-    import uvicorn
 
     from appaiforge.config import get_settings
     from appaiforge.provisioning import ensure_network
@@ -86,26 +138,10 @@ def serve_portal(docker_env, monkeypatch):
         ensure_network()
         network = docker_sdk.from_env().networks.get(get_settings().docker_network)
         gateway = network.attrs["IPAM"]["Config"][0]["Gateway"]
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("", 0))
-            port = s.getsockname()[1]
+        port, stop = start_http_server(app)
+        running.append(stop)
         monkeypatch.setenv("APPAIFORGE_PORTAL_INTERNAL_URL", f"http://{gateway}:{port}")
         get_settings.cache_clear()
-
-        server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
-        thread = threading.Thread(target=server.run, daemon=True)
-
-        def stop() -> None:
-            server.should_exit = True
-            thread.join(timeout=10)
-            assert not thread.is_alive(), "o portal de teste não parou em 10s"
-
-        thread.start()
-        running.append(stop)
-        deadline = time.time() + 10
-        while not server.started:
-            assert thread.is_alive() and time.time() < deadline, "o portal de teste não subiu em 10s"
-            time.sleep(0.05)
         return SimpleNamespace(gateway=gateway, stop=stop)
 
     yield serve

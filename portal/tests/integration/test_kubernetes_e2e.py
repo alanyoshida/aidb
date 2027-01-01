@@ -149,32 +149,9 @@ def k8s_e2e_system(k8s_env, clean_db, fake_anthropic_stub_k8s, monkeypatch):
         agent_profile="claude-code", provider="anthropic",
     )
     yield sys, editor
-    from kubernetes.client.rest import ApiException
+    from tests.integration.conftest import remove_k8s_system
 
-    from appaiforge.drivers.kubernetes_driver import _config_map_name, _gitdir_pvc_name, _workspace_pvc_name
-    from appaiforge.edge import system_container_name
-
-    api = _k8s_api()
-    name = system_container_name(sys.slug)
-    for delete, resource in (
-        (lambda n: api.delete_namespaced_pod(n, NAMESPACE, grace_period_seconds=0), name),
-        (lambda n: api.delete_namespaced_config_map(n, NAMESPACE), _config_map_name(sys.slug)),
-        (lambda n: api.delete_namespaced_persistent_volume_claim(n, NAMESPACE), _workspace_pvc_name(sys.slug)),
-        (lambda n: api.delete_namespaced_persistent_volume_claim(n, NAMESPACE), _gitdir_pvc_name(sys.slug)),
-        (lambda n: api.delete_namespaced_service(n, NAMESPACE), name),
-    ):
-        try:
-            delete(resource)
-        except ApiException as exc:
-            if exc.status != 404:
-                raise
-    from kubernetes import client as k8s
-
-    from appaiforge.drivers.kubernetes_driver import _all_route_objects, _delete_custom
-
-    custom = k8s.CustomObjectsApi()
-    for group, version, plural, obj_name in _all_route_objects(name):  # os dois modos de roteamento
-        _delete_custom(custom, NAMESPACE, group, version, plural, obj_name)
+    remove_k8s_system(sys.slug, NAMESPACE)
     get_settings.cache_clear()
 
 
@@ -412,7 +389,7 @@ def _portal_real_disponivel():
     README do change — esta suíte nunca sobe isso por si (ao contrário do cluster `kind` em si,
     que `_KIND_AVAILABLE` já cobre)."""
     try:
-        pod = _k8s_api().list_namespaced_pod(PORTAL_NAMESPACE, label_selector="app=appaiforge-portal").items
+        pod = _k8s_api().list_namespaced_pod(PORTAL_NAMESPACE, label_selector="app.kubernetes.io/component=portal").items
     except Exception:
         pod = []
     if not pod or pod[0].status.phase != "Running":
@@ -512,23 +489,6 @@ def test_sistema_k8s_ponta_a_ponta_com_portal_dentro_do_cluster(_portal_real_dis
                 if exc.status != 404:
                     raise
         if slug:
-            sys_name = f"appaiforge-sys-{slug}"
-            from appaiforge.drivers.kubernetes_driver import _config_map_name, _gitdir_pvc_name, _workspace_pvc_name
+            from tests.integration.conftest import remove_k8s_system
 
-            for delete, resource in (
-                (lambda n: api.delete_namespaced_pod(n, PORTAL_NAMESPACE, grace_period_seconds=0), sys_name),
-                (lambda n: api.delete_namespaced_config_map(n, PORTAL_NAMESPACE), _config_map_name(slug)),
-                (lambda n: api.delete_namespaced_persistent_volume_claim(n, PORTAL_NAMESPACE), _workspace_pvc_name(slug)),
-                (lambda n: api.delete_namespaced_persistent_volume_claim(n, PORTAL_NAMESPACE), _gitdir_pvc_name(slug)),
-                (lambda n: api.delete_namespaced_service(n, PORTAL_NAMESPACE), sys_name),
-            ):
-                try:
-                    delete(resource)
-                except ApiException as exc:
-                    if exc.status != 404:
-                        raise
-            from appaiforge.drivers.kubernetes_driver import _all_route_objects, _delete_custom
-
-            custom = k8s.CustomObjectsApi()
-            for group, version, plural, obj_name in _all_route_objects(sys_name):  # os dois modos
-                _delete_custom(custom, PORTAL_NAMESPACE, group, version, plural, obj_name)
+            remove_k8s_system(slug, PORTAL_NAMESPACE)
