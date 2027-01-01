@@ -3,6 +3,7 @@ Pod do sistema, a chave dele, o que conta como divergência e a política de red
 e a API do cluster simulada em memória."""
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -18,12 +19,14 @@ from appaiforge.drivers import ComputeUnitNotFound
 from appaiforge.drivers import kubernetes_driver as kd
 from appaiforge.models import AllowedDomain, ExecutionMode, System, SystemStatus, UserType
 from appaiforge.services import external_secrets as es
+from appaiforge.services.secret_rekey import reencrypt_all
 from appaiforge.services.systems import create_system, get_system
 
 VALOR = "sk-valor-super-secreto-123"
 NS = "sis"
 POD = "appaiforge-sys-gw-x"
 KEY_ENV = "APPAIFORGE_API_GATEWAY_KEY"
+RECRIAR_SISTEMAS = es._refresh_systems  # a função de verdade, que a fixture `ctx` substitui
 ANOTACOES = {"appaiforge.apigw-key", "appaiforge.apigw-config"}
 
 
@@ -330,23 +333,92 @@ def test_gateway_em_laco_com_ca_ruim_recria_o_pod_uma_vez(ctx, cluster, config, 
     assert _drift(ctx, cluster) == ""
 
 
-@pytest.mark.parametrize("etapa", ["secret", "pod:create"])
-def test_falha_no_meio_e_consertada_na_passada_seguinte(ctx, cluster, monkeypatch, etapa):
+@pytest.fixture()
+def no_ar(ctx, monkeypatch):
+    """Sistema ativo, pronto para a reconciliação e para o provisionamento de verdade."""
     monkeypatch.setattr(provisioning, "publish_app_by_slug", lambda slug: None)
+    monkeypatch.setattr(provisioning, "publish_app", lambda system: None)
     monkeypatch.setattr(provisioning, "_provider_env", lambda provider: {})
-    _ligar(ctx)
-    _provisionar(ctx)
     with session_scope() as s:
         s.get(System, ctx.id).status = SystemStatus.active
+
+
+def _passada(ctx) -> None:
+    provisioning._reconcile_system(kd.KubernetesProvisioningDriver(), ctx.id)
+
+
+def test_trocar_a_chave_mestra_so_recria_quando_a_anterior_sai_do_chaveiro(ctx, cluster, config, no_ar):
+    _ligar(ctx)
+    provisioning.provision_system(get_system(ctx.id))
+    pod, antiga = cluster.pods[POD], get_settings().secret_key
+
+    config(SECRET_KEY="chave-mestra-nova", SECRET_KEY_PREVIOUS=antiga)
+    _passada(ctx)
+    assert cluster.pods[POD] is pod
+
+    reencrypt_all()  # o passo que a troca manda fazer antes de remover a chave anterior
+    config(SECRET_KEY_PREVIOUS="")
+    _passada(ctx)
+    novo = cluster.pods[POD]
+    assert novo is not pod, get_system(ctx.id).status_message
+    assert _drift(ctx, cluster) == ""
+    chave = cluster.secrets[f"{POD}-env"][f"apigateway.{KEY_ENV}"]
+    assert novo.metadata.annotations["appaiforge.apigw-key"] == api_gateway_key.fingerprint(chave)
+    _passada(ctx)
+    assert cluster.pods[POD] is novo
+
+
+def test_trocar_a_chave_mestra_nao_recria_pod_sem_api(ctx, cluster, config, no_ar):
+    provisioning.provision_system(get_system(ctx.id))
+    pod, antiga = cluster.pods[POD], get_settings().secret_key
+    config(SECRET_KEY="chave-mestra-nova", SECRET_KEY_PREVIOUS=antiga)
+    reencrypt_all()
+    config(SECRET_KEY_PREVIOUS="")
+    _passada(ctx)
+    assert cluster.pods[POD] is pod and _drift(ctx, cluster) == ""
+
+
+def test_ativar_e_desativar_recriam_o_pod(ctx, cluster, no_ar, monkeypatch):
+    """Pelo caminho de produção: a thread de `_refresh_systems`, `refresh_connections` e o driver."""
+    monkeypatch.setattr(es, "_refresh_systems", RECRIAR_SISTEMAS)
+
+    def esperar() -> None:
+        for thread in threading.enumerate():
+            if thread.name.startswith("refresh-conn-"):
+                thread.join(30)
+                assert not thread.is_alive()
+
+    def ambiente() -> set[str]:
+        return {e.name for e in cluster.containers()["agent"].env}
+
+    provisioning.provision_system(get_system(ctx.id))
+    sem_api = cluster.pods[POD]
+    assert "EXTERNAL_API_OPENAI" not in ambiente()
+
+    _sid, gid = _ligar(ctx)
+    esperar()
+    com_api = cluster.pods[POD]
+    assert com_api is not sem_api
+    assert "apigateway" in cluster.containers() and "EXTERNAL_API_OPENAI" in ambiente()
+
+    es.deactivate(get_system(ctx.id), gid, actor=ctx.owner)
+    esperar()
+    assert cluster.pods[POD] is not com_api
+    assert "apigateway" not in cluster.containers() and "EXTERNAL_API_OPENAI" not in ambiente()
+
+
+@pytest.mark.parametrize("etapa", ["secret", "pod:create"])
+def test_falha_no_meio_e_consertada_na_passada_seguinte(ctx, cluster, no_ar, etapa):
+    _ligar(ctx)
+    _provisionar(ctx)
     api_gateway_key.rotate(ctx.id)  # o Pod diverge: a passada o recria
-    driver = kd.KubernetesProvisioningDriver()
 
     cluster.fail_once = etapa
-    provisioning._reconcile_system(driver, ctx.id)
+    _passada(ctx)
     assert cluster.fail_once == "" and cluster.pods == {}
     assert get_system(ctx.id).status == SystemStatus.error
 
-    provisioning._reconcile_system(driver, ctx.id)
+    _passada(ctx)
     chave = cluster.secrets[f"{POD}-env"][f"apigateway.{KEY_ENV}"]
     digital = cluster.pods[POD].metadata.annotations["appaiforge.apigw-key"]
     assert digital == api_gateway_key.fingerprint(chave)
@@ -419,14 +491,17 @@ def test_politica_do_destino_interno(ctx, cluster, config, extra, pares):
     assert not {80, 4000} & set(cluster.general_ports())
 
 
-def test_destino_interno_sem_pods_nem_faixas_usa_a_regra_geral(ctx, cluster, config):
-    config(API_GATEWAY_INTERNAL_DESTINATIONS=json.dumps([DESTINO]),
+@pytest.mark.parametrize("pod_port, liberada, fechada", [(4000, 4000, 80), (None, 80, 4000)])
+def test_destino_interno_sem_pods_nem_faixas_usa_a_regra_geral(ctx, cluster, config, pod_port, liberada, fechada):
+    """Com a porta do Pod, que é a que a política vê; sem `podPort`, é a do endereço."""
+    destino = {k: v for k, v in {**DESTINO, "podPort": pod_port}.items() if v is not None}
+    config(API_GATEWAY_INTERNAL_DESTINATIONS=json.dumps([destino]),
            K8S_EGRESS_EXCEPT_CIDRS="169.254.0.0/16,10.0.0.0/8")
     _ligar(ctx, "http://litellm.ia.svc")
     _provisionar(ctx)
     [geral] = cluster.outside()
     assert geral["to"] == [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["169.254.0.0/16", "10.0.0.0/8"]}}]
-    assert 80 in cluster.general_ports() and 4000 not in cluster.general_ports()
+    assert liberada in cluster.general_ports() and fechada not in cluster.general_ports()
 
 
 def test_destino_http_fora_da_lista_nao_abre_porta(ctx, cluster, config):

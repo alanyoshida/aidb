@@ -572,7 +572,7 @@ def _api_egress(system: System) -> tuple[list[int], list[tuple[list[dict], int]]
             if rule not in internal_peers:
                 internal_peers.append(rule)
         elif dest is not None:
-            ports.append(dest.port)
+            ports.append(dest.pod_port)  # a política vê a porta do Pod, não a do Service
         else:
             try:
                 parts = urlsplit(api.base_url)

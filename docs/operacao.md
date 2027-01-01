@@ -356,14 +356,14 @@ Depois do `helm upgrade`, um admin cadastra o segredo em **Administração → S
 | `port` | porta do endereço cadastrado; num serviço do cluster, a do Service (obrigatório) |
 | `scheme` | `https` (padrão) ou `http` |
 | `namespace` e `podLabels` | os Pods que a política de rede libera. Só valem juntos |
-| `podPort` | porta do Pod, quando difere da do Service. A política de rede vê a do Pod. Sem ela, vale `port`. Só tem efeito com Pods ou `cidrs` |
+| `podPort` | porta do Pod, quando difere da do Service. A política de rede vê a do Pod, e é esta que ela libera. Sem ela, vale `port` |
 | `cidrs` | faixas de IP que a política de rede libera, para um destino fora do cluster |
 
 - **O endereço casa por esquema, host e porta exatos.** O caminho é livre: `http://litellm.ia.svc.cluster.local/v1` também é aceito. Outra porta do mesmo host, não.
 - **No Docker**, `namespace`, `podLabels`, `podPort` e `cidrs` são conferidos, mas não têm efeito.
 - **Lista inválida impede o portal de subir.** O log diz o item e o campo, por exemplo `APPAIFORGE_API_GATEWAY_INTERNAL_DESTINATIONS[0].port: informe um número de 1 a 65535`. Os itens contam a partir do zero.
 - **`cidrs` recusa qualquer faixa que toque loopback, link-local ou metadados de nuvem.** Por isso `100.64.0.0/10` e `fd00::/8` inteiras são recusadas: declare só as subfaixas que usa.
-- **Sem Pods nem faixas, vale a regra geral de saída** do Kubernetes: `port` é liberada para qualquer endereço IPv4 fora de `networkPolicy.egressExceptCidrs`. Declare os Pods ou `cidrs` se o destino está numa dessas faixas negadas ou se a porta do Pod difere da do Service.
+- **Sem Pods nem faixas, vale a regra geral de saída** do Kubernetes: `podPort` (ou `port`, sem ela) é liberada para qualquer endereço IPv4 fora de `networkPolicy.egressExceptCidrs`. Declare os Pods ou `cidrs` se o destino está numa dessas faixas negadas ou para não abrir a porta a outros endereços.
 - **O sistema precisa estar com o acesso à internet ligado**, mesmo para um destino interno: desligado, o gateway recusa todas as chamadas.
 - **Em `http`, a credencial atravessa a rede em claro.** Prefira `https` quando o serviço oferecer; para um certificado de CA própria, use `apiGateway.extraCa` (`APPAIFORGE_API_GATEWAY_EXTRA_CA_FILE`).
 - **A app alcança o destino direto, sem a credencial.** A política de rede vale para o Pod inteiro. Um serviço que responda sem autenticação fica aberto às apps que o usam.

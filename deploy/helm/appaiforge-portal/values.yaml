@@ -312,7 +312,7 @@ apiGateway:
   #   podPort    porta do Pod, quando difere da do Service
   #   cidrs      faixas de IP liberadas, para um destino fora do cluster. Não podem incluir loopback,
   #              link-local nem metadados de nuvem (100.64.0.0/10 e fd00::/8 inteiras são recusadas)
-  # Sem Pods nem faixas, vale a regra geral de saída, com networkPolicy.egressExceptCidrs.
+  # Sem Pods nem faixas, vale a regra geral de saída, na porta do Pod, com networkPolicy.egressExceptCidrs.
   # Tirar um destino daqui não corta uma API ativa: em https ele pode seguir recebendo a credencial.
   # Para cortar, desative, revogue ou exclua a API.
   internalDestinations: []
