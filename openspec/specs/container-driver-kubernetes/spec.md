@@ -287,7 +287,7 @@ O driver Kubernetes SHALL criar, para cada sistema, uma política de rede que ne
 - **THEN** a conexão não é estabelecida
 
 ### Requirement: Saída do Pod de sistema limitada às portas do sistema
-A política de rede de cada sistema SHALL liberar a saída TCP só para os destinos do proxy de saída do sistema, de cada conexão de banco ativa, de cada API externa ativa e do broker de inferência quando ligado (este, só nos Pods dele), e SHALL negar as faixas de endereço configuradas na instalação, salvo para o broker e para um destino interno declarado com Pods ou faixas. Um sistema com o acesso à internet desligado e sem conexão de banco SHALL NOT ter saída além do DNS do cluster, do portal e, com agente, do broker quando ligado.
+A política de rede de cada sistema SHALL liberar a saída TCP só para os destinos do proxy de saída, de cada banco e de cada API externa ativos e, com agente, para os Pods do broker de inferência quando ligado. SHALL negar as faixas configuradas na instalação, salvo para o broker e para um destino interno declarado com Pods ou faixas. Sem internet e sem banco, um sistema SHALL NOT ter saída além do DNS do cluster, do portal e do broker.
 
 #### Scenario: Banco ativo alcançável na porta dele
 - **WHEN** um sistema tem uma conexão de banco ativa
