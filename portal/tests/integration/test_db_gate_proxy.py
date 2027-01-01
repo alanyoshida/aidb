@@ -7,8 +7,6 @@ NiceGUI/sync do LiteLLM só pra isso seria peso morto.
 Requer a imagem base (appaiforge/base:<versão do portal>) com o dbproxy embarcado.
 """
 
-import socket
-import threading
 import time
 
 import pytest
@@ -22,17 +20,6 @@ def _client():
     import docker
 
     return docker.from_env()
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
-        return s.getsockname()[1]
-
-
-def _gateway_ip(network_name: str) -> str:
-    net = _client().networks.get(network_name)
-    return net.attrs["IPAM"]["Config"][0]["Gateway"]
 
 
 def _build_fake_portal_app():
@@ -72,50 +59,18 @@ def _build_fake_portal_app():
 
 
 @pytest.fixture()
-def dbgate_portal(docker_env, monkeypatch):
-    """Sobe o HTTP mínimo acima e aponta o sidecar pra ele pelo gateway da
-    rede Docker — o sidecar é um container real e precisa alcançar isso
-    pela rede, não em processo (diferente do resto do portal em teste).
+def dbgate_portal(serve_portal, monkeypatch):
+    """Sobe o HTTP mínimo acima e aponta o sidecar pra ele.
 
-    Devolve o IP do gateway: o Postgres de teste (testcontainers) também só
+    Devolve o IP do gateway da rede Docker: o Postgres de teste (testcontainers) também só
     é alcançável pelos containers por esse mesmo IP — `live_pg["host"]`
     ("localhost") é relativo ao processo do pytest, não ao netns do
     sistema/sidecar."""
-    import httpx
-    import uvicorn
-
     from appaiforge.config import get_settings
-    from appaiforge.provisioning import ensure_network
 
     monkeypatch.setenv("APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN", DBGATE_TOKEN)
     get_settings.cache_clear()
-    ensure_network()
-    gateway = _gateway_ip(get_settings().docker_network)
-    port = _free_port()
-    monkeypatch.setenv("APPAIFORGE_PORTAL_INTERNAL_URL", f"http://{gateway}:{port}")
-    get_settings.cache_clear()
-
-    config = uvicorn.Config(_build_fake_portal_app(), host="0.0.0.0", port=port, log_level="warning")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-
-    deadline = time.time() + 10
-    up = False
-    while time.time() < deadline:
-        try:
-            httpx.post(f"http://127.0.0.1:{port}/internal/db-gate/audit", json={}, timeout=1)
-            up = True
-            break
-        except httpx.HTTPError:
-            time.sleep(0.2)
-    if not up:
-        raise AssertionError("portal fake (rota de auditoria do gate) não subiu em 10s")
-
-    yield gateway
-    server.should_exit = True
-    thread.join(timeout=5)
-    get_settings.cache_clear()
+    return serve_portal(_build_fake_portal_app()).gateway
 
 
 def _wait_sidecar_running(slug: str) -> None:
