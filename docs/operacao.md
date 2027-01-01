@@ -28,7 +28,7 @@ O portal de produção só serve sistemas só implantação: roda as versões ap
 
 1. Construa a imagem base dos sistemas no host: `docker build -t appaiforge/base:1.20.3 -f base-image/Dockerfile base-image`.
 2. Copie `deploy/production.env.example` para `deploy/production.env` e preencha:
-   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN`, `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
+   - **Obrigatórias:** `APPAIFORGE_SECRET_KEY`, `APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN` e `APPAIFORGE_POSTGRES_PASSWORD`. O compose recusa subir sem elas.
    - **Admin de emergência:** `APPAIFORGE_BREAKGLASS_EMAIL` e `APPAIFORGE_BREAKGLASS_PASSWORD_HASH`. Ponha o hash entre aspas simples, porque ele tem `$`.
    - **Endereços:** `APPAIFORGE_PUBLIC_BASE_URL`, que precisa começar com `https://`, e, se o GitLab vê o portal por outro endereço, `APPAIFORGE_WEBHOOK_BASE_URL`.
 
@@ -144,6 +144,17 @@ Com o modo automático e webhook, cadastre no projeto do GitLab o endereço e o 
    - ou mantenha o Traefik antigo com `traefik.enabled=false`. No modo `ingressroute` (padrão) não é preciso mais nada. No modo `gateway`, ligue antes o provider `kubernetesGateway` nesse Traefik, instale os CRDs da Gateway API, crie um `Gateway` nele e informe-o em `gateway.existing.name` e `gateway.existing.namespace`.
 
    O `helm upgrade` não muda o roteamento: o modo padrão continua sendo o de antes.
+6. **Gateway de saída, no driver Docker** (a partir da versão com o [ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)). A reconciliação logo depois da subida troca cada gateway antigo, que guarda os valores no ambiente, por um que os busca no portal. Os sistemas não são recriados; as chamadas a APIs externas em andamento naquele instante caem.
+   - **Imagem base.** O gateway novo precisa da imagem base da versão nova (passo 3). Quem fixa `APPAIFORGE_BASE_IMAGE` deve atualizá-la antes: com a imagem antiga, o gateway trocado responde 404 a todas as APIs e a reconciliação o considera em dia. Se isso acontecer, corrija a variável e remova os containers `*-apigw` deste portal, que ela recria.
+   - **Token antigo.** Até serem trocados, os gateways antigos registram as chamadas com `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`. Mantenha o valor que já estava em uso durante a atualização. Sem ele as chamadas seguem, mas o registro delas é recusado.
+   - **Quando remover o token.** Liste os gateways:
+
+     ```bash
+     docker ps -a --filter label=appaiforge.role=apigateway-sidecar --format '{{.Names}} {{.Label "appaiforge.apigw-key"}}'
+     ```
+
+     Quando toda linha tiver um valor `v1-...` depois do nome, não resta gateway antigo: apague a variável de `deploy/production.env` e recrie o portal. Uma linha só com o nome é um gateway ainda não trocado; procure no log do portal por "reconciliação".
+   - **Voltar à versão anterior.** A reconciliação antiga não reconhece o gateway novo: remova os containers `*-apigw` deste portal, que ela recria, e devolva o token ao ambiente, porque o compose antigo o exige.
 
 #### O que muda para editores com o ADR 0038
 
@@ -290,9 +301,19 @@ spec:
 - **CRDs.** O Argo CD renderiza o chart com `helm template` e aplica o resultado, incluindo os CRDs de `crds/` (os do Traefik e os da Gateway API), salvo com `helm.skipCrds: true`. Ao contrário do `helm upgrade`, ele aplica os CRDs novos quando uma versão do portal traz outro Traefik. Os passos manuais de "CRDs ao atualizar o Traefik" ([seção 7](#7-roteamento-no-kubernetes)) não são necessários. Esses CRDs são grandes demais para o apply do lado do cliente, por isso o `ServerSideApply=true` no exemplo.
 - **Migrações.** Rodam no initContainer do portal (`portal.migrateOnStart`), como no `helm upgrade`.
 
+## Gateway de saída para APIs externas
+
+Só o driver Docker tem esse gateway: nada desta seção vale para o Kubernetes. Cada sistema com API externa ativa tem um container `<slug>-apigw`, que busca no portal, quando a app chama, as rotas e as credenciais (ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos)). Por isso o portal está no caminho dessas chamadas.
+
+- **O que troca o gateway.** Revogar, trocar o valor, mudar o limite ou o acesso à internet chega a ele em até 5 segundos, sem recriar nada. Já uma mudança em `APPAIFORGE_PORTAL_INTERNAL_URL`, na CA extra ou em `APPAIFORGE_API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` troca o gateway na reconciliação seguinte, sem recriar o sistema.
+- **Imagem base.** Uma versão nova da imagem base não alcança o gateway em execução: recrie o sistema para aplicá-la.
+- **Relógios.** Se o relógio do host dos gateways divergir do relógio do portal em mais de 60 segundos, o portal recusa os pedidos e as chamadas param na hora, com 503 para a app. O log do container (`docker logs <container>-apigw`) mostra "o portal recusou este gateway". Mantenha os dois sincronizados por NTP.
+- **Portal fora do ar.** O gateway segue com o que tem em memória por até 15 minutos desde a última conferência; depois responde 503. Um gateway que reinicie nesse intervalo, ou um alias ainda sem credencial buscada, responde 503 de imediato.
+- **Depois de uma falha.** Quando a busca de uma credencial falha, as chamadas podem ser recusadas por até 5 segundos depois de o portal voltar.
+
 ## Trocar a chave mestra
 
-`APPAIFORGE_SECRET_KEY` é a chave mestra: dela saem a chave que cifra os segredos do banco (senhas de conexão, chaves de provedor de LLM, segredos externos, chave e token do repositório, segredo do webhook, tokens do IdP) e a que assina o token de inferência dos sistemas. Cada uso tem chave própria, derivada da mestra.
+`APPAIFORGE_SECRET_KEY` é a chave mestra: dela saem a chave que cifra os segredos do banco (senhas de conexão, chaves de provedor de LLM, segredos externos, chave e token do repositório, segredo do webhook, tokens do IdP), a que assina o token de inferência dos sistemas e as chaves dos gateways de saída. Cada uso tem chave própria, derivada da mestra.
 
 O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIOUS`). A atual cifra e assina; as anteriores só leem. Por isso a troca não perde dados nem derruba agentes, desde que siga esta ordem:
 
@@ -319,9 +340,11 @@ O portal aceita a chave atual e chaves anteriores (`APPAIFORGE_SECRET_KEY_PREVIO
 4. **Recrie os containers dos sistemas com agente.** O token de inferência é entregue ao container na criação, então os que já rodavam continuam com o token da chave anterior, que vale enquanto ela estiver no chaveiro. Para cada sistema, use Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência" (emite o token novo e recria o container, interrompendo uma execução em andamento), ou remova o container ou o Pod e espere a reconciliação recriá-lo. Um portal de produção não tem agente: pule este passo.
 5. **Remova a chave anterior.** Esvazie `APPAIFORGE_SECRET_KEY_PREVIOUS` e reinicie o portal (e o broker). Confira no log que nenhuma conexão ficou degradada com "credencial não decifra com a chave atual".
 
+   Os gateways de saída (driver Docker) não pedem passo próprio: com a chave anterior no chaveiro eles seguem atendidos, e ao removê-la a reconciliação os troca, sem recriar os sistemas. Entre o reinício do portal e a troca, as chamadas a APIs externas desses gateways respondem 503.
+
 **Voltar atrás** em qualquer ponto: ponha a chave de antes em `APPAIFORGE_SECRET_KEY` e a nova em `APPAIFORGE_SECRET_KEY_PREVIOUS`. Nenhum passo apaga dado.
 
-**Se a chave vazou**, os passos são os mesmos, sem intervalo entre eles: enquanto a chave vazada estiver nas anteriores, um token de inferência forjado com ela ainda é aceito. Troque também, na origem, os segredos que ela protegia (senhas dos bancos, chaves dos provedores de LLM, tokens do GitLab, segredos externos): recifrar não desfaz uma cópia que já foi lida.
+**Se a chave vazou**, os passos são os mesmos, sem intervalo entre eles: enquanto a chave vazada estiver nas anteriores, um token de inferência forjado com ela ainda é aceito, assim como uma chave de gateway derivada dela. Troque também, na origem, os segredos que ela protegia (senhas dos bancos, chaves dos provedores de LLM, tokens do GitLab, segredos externos): recifrar não desfaz uma cópia que já foi lida.
 
 **Se a chave foi trocada sem este procedimento** e segredos ficaram ilegíveis, nada foi perdido: ponha a chave de antes em `APPAIFORGE_SECRET_KEY_PREVIOUS`, reinicie e siga do passo 3.
 

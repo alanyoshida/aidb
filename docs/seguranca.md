@@ -323,7 +323,14 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
 
 - **O valor nunca entra no container do sistema.** A app recebe `EXTERNAL_API_<ALIAS>` com um endereço
   de loopback; o sidecar `<slug>-apigw` (mesmo netns do sistema, container próprio) acrescenta o
-  cabeçalho e repassa ao destino. O valor só existe no ambiente desse sidecar.
+  cabeçalho e repassa ao destino. Fora do portal, o valor só existe na memória desse sidecar, que o
+  busca quando a app chama ([ADR 0039](adr/0039-gateway-busca-a-credencial-no-portal.md)).
+- **Uma chave por sistema.** O portal deriva da chave mestra uma chave para cada gateway e a entrega no
+  ambiente do container `<slug>-apigw`, ao criá-lo; ela não vai para o container do sistema. A chave
+  não trafega: pedido e resposta são selados com ela (Fernet), porque o caminho até o portal é HTTP e
+  o gateway divide a rede com a app. Com ela o portal só entrega o que é daquele sistema. Cada criação
+  do gateway troca a chave e invalida a anterior. Um pedido selado vale 60 segundos; com relógios
+  divergindo mais que isso, o portal recusa o gateway e as chamadas param.
 - **Só a app alcança o gateway.** A porta dele não está entre as liberadas ao agente pelo Landlock;
   por isso a ativação exige `sandboxed` (ou sistema só implantação). No driver Kubernetes a ativação
   é recusada até o gateway existir lá.
@@ -334,13 +341,27 @@ sistema com um alias e um limite de chamadas por minuto; o dono liga e desliga.
   cabeçalho some ou a resposta é interrompida.
 - **Registro sem conteúdo.** Cada chamada (método, caminho sem query, status, tamanhos, duração,
   desfecho) aparece na Auditoria do sistema; corpo, cabeçalhos e o valor nunca são registrados.
-- **Efeito imediato.** Revogar, trocar o valor, mudar o limite ou desligar o acesso à internet do
-  sistema recria só o sidecar; a chamada seguinte já segue a regra nova.
+- **Revogação em até 5 segundos.** Antes de atender uma chamada, se a última conferência tem mais de
+  5 segundos, o gateway confere de novo no portal. Revogar, trocar o valor, mudar o limite ou desligar
+  o acesso à internet vale para as chamadas seguintes em até esse prazo, sem recriar nada; as que já
+  estavam em andamento terminam. Quando sai a última API ativa do sistema, o gateway é removido na
+  hora, e as chamadas em andamento caem.
+- **Portal fora do ar, até 15 minutos.** Sem conseguir falar com o portal (rede, tempo limite de 3
+  segundos ou erro), o gateway segue com a configuração e as credenciais que tem por até 15 minutos
+  desde a última conferência, e depois responde 503. Nesse intervalo, uma revogação feita no portal
+  não chega a um gateway que não o alcança. Já a recusa da chave do gateway não tem tolerância: ele
+  descarta o que tem na memória.
+- **Valor recusado pelo destino.** Depois de um 401 do destino, o gateway busca a credencial de novo,
+  no máximo uma vez por minuto por alias.
 
 **Limite aceito**: a app, cujo código o agente escreve, usa a chave à vontade e pode repassar as
 respostas para qualquer lugar, porque a rede da app não é confinada. O gateway impede que o valor
 seja lido ou mandado a outro destino; o uso indevido é contido pelo limite por minuto, pelo registro
-e pela revogação.
+e pela revogação. Quem controla o Docker do host lê a chave do gateway no ambiente do container e,
+alcançando o portal pela rede interna, obtém as credenciais daquele sistema. Um pedido de registro
+capturado pode ser repetido por 60 segundos, duplicando linhas da Auditoria.
+
+Nada disso vale para o driver Kubernetes, que ainda não tem o gateway.
 
 ## Destinos que o portal não alcança em nome do usuário
 
@@ -353,7 +374,7 @@ O teste de conexão de banco e as chamadas à API do GitLab conectam a um endere
 ## Borda do portal
 
 - `/auth/logout` só aceita POST. Por GET responde 405 e a sessão continua: um link ou uma imagem em outra página não desloga ninguém.
-- `/internal/*` são os endpoints que sidecars, broker e proxies chamam direto no portal. Ao que chega pelo proxy de borda (pedido com `X-Forwarded-For`) eles respondem 404. A exceção é `/internal/edge/`, o forwardAuth que o próprio Traefik chama. Os tokens de serviço continuam sendo a autenticação desses endpoints.
+- `/internal/*` são os endpoints que sidecars, broker e proxies chamam direto no portal. Ao que chega pelo proxy de borda (pedido com `X-Forwarded-For`) eles respondem 404. A exceção é `/internal/edge/`, o forwardAuth que o próprio Traefik chama. A autenticação desses endpoints continua sendo a de cada um: token de serviço ou, no gateway de saída, o pedido selado com a chave do sistema.
 - O callback de uso do broker (`/internal/inference/usage`) lê o token só do cabeçalho `x-aidb-broker-token`. Na query string ele iria para logs de acesso.
 - A rota de `/apps/<slug>` casa o caminho por segmento: `/apps/pets` não atende `/apps/pets-prod`.
 - Aprovar um pedido do gate, interromper uma execução e administrar usuários e grupos conferem a permissão no banco na hora da ação. Quem foi desativado ou rebaixado com a tela aberta deixa de conseguir agir.

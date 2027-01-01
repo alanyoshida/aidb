@@ -189,8 +189,8 @@ class Settings(BaseSettings):
     # db-proxy-gate-data-plane). Segredo compartilhado entre o portal e o
     # sidecar do proxy (mesmo padrão do broker).
     db_gate_proxy_service_token: str = ""
-    # Gateway de saída para segredos externos (change gateway-de-segredos-externos): segredo
-    # compartilhado entre o portal e o sidecar `<slug>-apigw` para o registro das chamadas.
+    # Gateway de saída: token dos sidecars anteriores à chave por sistema (change
+    # gateway-credencial-sob-demanda), só para eles registrarem as chamadas até serem trocados.
     api_gateway_service_token: str = ""
     # Teto do limite de chamadas por minuto que o admin pode dar a uma autorização (D7).
     api_gateway_max_rpm: int = 600

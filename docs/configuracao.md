@@ -5,7 +5,7 @@
 | Variável | Padrão | O quê |
 |---|---|---|
 | `DATABASE_URL` | postgres do compose | metadados do portal |
-| `SECRET_KEY` | — | **obrigatória em produção**. Chave mestra: dela saem, por derivação, a chave que cifra os segredos do banco e a que assina o token de inferência. Gere com `openssl rand -hex 32`; a força dela é a única proteção dos segredos contra quem tiver uma cópia do banco |
+| `SECRET_KEY` | — | **obrigatória em produção**. Chave mestra: dela saem, por derivação, a chave que cifra os segredos do banco, a que assina o token de inferência e as chaves dos [gateways de saída](seguranca.md#gateway-de-saída-para-segredos-externos). Gere com `openssl rand -hex 32`; a força dela é a única proteção dos segredos contra quem tiver uma cópia do banco |
 | `SECRET_KEY_PREVIOUS` | — | chaves mestras anteriores, separadas por vírgula, a mais recente primeiro. Só leem segredos e validam tokens feitos com elas; nada novo é gravado com elas. Use durante a [troca da chave mestra](operacao.md#trocar-a-chave-mestra) e esvazie ao terminar. Uma chave com vírgula não pode entrar na lista |
 | `SECRET_KEY_ACCEPT_LEGACY` | `true` | aceita ler segredos e tokens de inferência feitos pelas versões até a 1.18, que usavam a chave mestra sem derivação por uso. `false` encerra esse esquema; só desligue depois de [recifrar e recriar os containers](operacao.md#encerrar-o-esquema-antigo-de-chave) |
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
@@ -36,7 +36,7 @@
 | `DEPLOY_HEALTH_INTERVAL` | 2 | intervalo, em segundos, entre essas checagens |
 | `DEPLOY_POLL_INTERVAL` | 60 | intervalo, em segundos, da consulta periódica de tags novas dos sistemas só implantação em modo automático |
 | `WEBHOOK_BASE_URL` | — | endereço do portal visto pelo GitLab, mostrado ao admin nos ajustes técnicos da app para o webhook; vazio = `PUBLIC_BASE_URL` |
-| `PORTAL_INTERNAL_URL` | `http://portal:8080` | endereço do portal na rede dos containers: rota raiz do Traefik, forwardAuth das apps e chamadas dos sidecars; mude quando o serviço do portal tiver outro nome. O chart Helm passa o nome completo do Service (`<nome>.<namespace>.svc.cluster.local`), porque o Traefik chama o forwardAuth de outro namespace |
+| `PORTAL_INTERNAL_URL` | `http://portal:8080` | endereço do portal na rede dos containers: rota raiz do Traefik, forwardAuth das apps e chamadas dos sidecars; mude quando o serviço do portal tiver outro nome. O chart Helm passa o nome completo do Service (`<nome>.<namespace>.svc.cluster.local`), porque o Traefik chama o forwardAuth de outro namespace. No driver Docker, mudar este valor troca os [gateways de saída](operacao.md#gateway-de-saída-para-apis-externas) na reconciliação seguinte |
 | `HEALTH_INTERVAL` | 15 | sonda de saúde das apps (segundos) |
 | `RECONCILE_INTERVAL` | 300 | intervalo, em segundos, da reconciliação periódica dos containers ou Pods de sistema com o estado registrado: recria a unidade ausente ou divergente, republica a rota, checa a saúde das conexões e, num portal de produção, remove sistemas com agente. Uma passada sempre roda logo depois da subida, em segundo plano; `0` desliga só a periódica. No chart, via `portal.extraEnv` |
 | `WORKSPACES_DIR` / `HOST_WORKSPACES_DIR` | /workspaces | raiz dos workspaces (bind compartilhado) |
@@ -52,11 +52,11 @@
 | `LITELLM_BASE_URL` / `INFERENCE_BROKER_ALLOWED_HOSTS` | `http://litellm:4000` / `litellm,localhost,127.0.0.1` | endereço do LiteLLM visto pelo broker, e os destinos que o broker aceita |
 | `DB_GATE_MODE` | `enforce` | `enforce` o sidecar recusa bloqueada/confirmável na hora, sem aprovação (ADR 0021/0023); `shadow` audita sem bloquear — ver [Segurança](seguranca.md) |
 | `DB_GATE_PROXY_SERVICE_TOKEN` | — | segredo compartilhado entre o sidecar e o portal (mesmo padrão do broker) |
-| `API_GATEWAY_SERVICE_TOKEN` | — | segredo compartilhado entre o portal e o sidecar do gateway de saída, para o registro das chamadas a APIs externas; sem ele o registro é recusado (as chamadas seguem). Só no driver Docker: o Kubernetes ainda não tem esse gateway — ver [Segurança](seguranca.md#gateway-de-saída-para-segredos-externos) |
+| `API_GATEWAY_SERVICE_TOKEN` | — | opcional, só durante a [atualização](operacao.md#5-atualizar-o-portal) de uma versão em que o gateway de saída recebia a credencial no ambiente: os gateways antigos o usam para registrar as chamadas até a reconciliação trocá-los. Sem ele esse registro é recusado (as chamadas seguem). Os gateways atuais usam uma chave própria por sistema, derivada da chave mestra, que não se configura |
 | `API_GATEWAY_MAX_RPM` | 600 | teto do limite de chamadas por minuto que o admin pode dar a uma autorização de segredo externo |
 | `API_GATEWAY_CALL_RETENTION_DAYS` | 30 | dias que o registro de chamadas a APIs externas fica guardado |
-| `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` | `false` | aceita destinos em rede privada e hosts sem domínio nos segredos externos (testes e APIs internas); loopback e metadados de nuvem nunca |
-| `API_GATEWAY_EXTRA_CA_FILE` | — | PEM com CA adicional confiada pelo gateway (APIs com certificado de CA corporativa), lido a cada provisionamento |
+| `API_GATEWAY_ALLOW_PRIVATE_DESTINATIONS` | `false` | aceita destinos em rede privada e hosts sem domínio nos segredos externos (testes e APIs internas); loopback e metadados de nuvem nunca. Mudar troca os gateways na reconciliação seguinte, sem recriar os sistemas |
+| `API_GATEWAY_EXTRA_CA_FILE` | — | PEM com CA adicional confiada pelo gateway (APIs com certificado de CA corporativa), lido a cada conferência do gateway: mudar o conteúdo troca os gateways na reconciliação seguinte, sem recriar os sistemas |
 | `SEED_DEMO_ADMIN` | — | `1` semeia o admin de dev quando não há usuários além do break-glass (nunca em produção) |
 | `DEMO_ADMIN_PASSWORD` | — | senha do admin de dev semeado. Vazio: senha aleatória, que sai uma única vez no log do portal |
 | `DESTINATION_ALLOW_LOOPBACK` | `false` | o teste de conexão de banco e a API do GitLab aceitam `localhost`/`127.0.0.1` como destino. Só para desenvolvimento; link-local e metadados de nuvem são sempre recusados |

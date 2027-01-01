@@ -72,8 +72,6 @@ verbo `delete` em `persistentvolumeclaims`).
 
 O gateway de saída para [segredos externos](seguranca.md#gateway-de-saída-para-segredos-externos) ainda
 não existe neste driver. O admin pode cadastrar e autorizar um segredo, mas o portal recusa a ativação.
-Por isso o chart não tem o token `APPAIFORGE_API_GATEWAY_SERVICE_TOKEN`, que só serve para registrar
-essas chamadas.
 
 ## Rede
 
