@@ -11,8 +11,8 @@
 | `PROVISIONING_DRIVER` | `docker` | `kubernetes` materializa cada sistema como Pod — ver [driver Kubernetes](driver-kubernetes.md) |
 | `HARNESS_MODE` | `opencode` (no compose: `fake`) | `fake` = agente determinístico sem LLM (dev/E2E) |
 | `FAKE_DELAY` | `0.15` | ritmo do harness fake em segundos |
-| `BASE_IMAGE` | `appaiforge/base:1.21.0` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`). No driver Docker, mudar este valor troca os [gateways de saída](operacao.md#gateway-de-saída-para-apis-externas) na reconciliação seguinte, se a imagem estiver disponível; os demais containers ficam na anterior até serem recriados |
-| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.21.0` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
+| `BASE_IMAGE` | `appaiforge/base:1.22.0` | imagem dos containers de sistema e dos sidecars (no chart, `portal.baseImage`). No driver Docker, mudar este valor troca os [gateways de saída](operacao.md#gateway-de-saída-para-apis-externas) na reconciliação seguinte, se a imagem estiver disponível; os demais containers ficam na anterior até serem recriados |
+| `CLAUDE_CODE_IMAGE` | `appaiforge/claude-code:1.22.0` | imagem dos sistemas com o perfil de agente `claude-code` (no chart, `portal.claudeCodeImage`) |
 | `K8S_IMAGE_PULL_SECRETS` | — | driver Kubernetes: Secrets de pull dos Pods de sistema, separados por vírgula (no chart, `portal.systemImagePullSecrets`). Trocar este valor, `BASE_IMAGE` ou `CLAUDE_CODE_IMAGE` faz a reconciliação recriar os Pods que ainda usam o valor anterior, o que interrompe uma execução do agente em andamento |
 | `K8S_NAMESPACE` | `appaiforge` | driver Kubernetes: namespace dos Pods, PVCs e Services dos sistemas (no chart, `portal.systemsNamespace`; vazio = o da release) |
 | `K8S_KUBECONFIG_CONTEXT` | `kind-appaiforge-dev` | driver Kubernetes com o portal **fora** do cluster: contexto do kubeconfig. Dentro do cluster não é usado |
