@@ -51,6 +51,8 @@ class _Entry:
         self.expires_at: float | None = None
         self.renew_at: float | None = None
         self.asked_at = 0.0  # início da última busca
+        self.asked_revision = ""  # revisão que a rota citava nessa busca
+        self.failed = False  # essa busca não trouxe valor que sirva
         self.rejected = False  # o destino respondeu 401 a este valor
         self.rejected_fetch_at: float | None = None  # última busca feita por causa de um 401
         self.fetching: asyncio.Task | None = None
@@ -148,7 +150,8 @@ class PortalState:
         if entry is None:
             raise CredentialUnavailable("API externa não disponível neste sistema")
         if not self._usable(alias, entry) or entry.rejected:
-            await asyncio.wait({self._fetch_task(alias, entry)})
+            if fetching := self._fetch_task(alias, entry):
+                await asyncio.wait({fetching})
         elif self._renewal_due(entry):
             self._fetch_task(alias, entry)
         if not self._usable(alias, entry):
@@ -172,14 +175,21 @@ class PortalState:
 
     def _renewal_due(self, entry: _Entry) -> bool:
         now = self._clock()
-        # o segundo limite evita um pedido por chamada enquanto a renovação falha
+        # o segundo limite evita um pedido por chamada se o portal devolver validades muito curtas
         return entry.renew_at is not None and now >= entry.renew_at and now - entry.asked_at > CHECK_INTERVAL
 
-    def _fetch_task(self, alias: str, entry: _Entry) -> asyncio.Task:
-        """Busca em curso do alias, ou uma nova."""
+    def _fetch_task(self, alias: str, entry: _Entry) -> asyncio.Task | None:
+        """Busca em curso do alias, ou uma nova; None se a última falhou há pouco."""
         if not _running(entry.fetching):
+            if self._must_wait(alias, entry):
+                return None
             entry.fetching = self._spawn(self._fetch(alias, entry))
         return entry.fetching
+
+    def _must_wait(self, alias: str, entry: _Entry) -> bool:
+        """Depois de uma falha, outra busca só passado o intervalo, ou já se a rota mudou de revisão."""
+        return (entry.failed and self._clock() - entry.asked_at <= CHECK_INTERVAL
+                and self.routes[alias].credential_revision == entry.asked_revision)
 
     async def _fetch(self, alias: str, entry: _Entry) -> None:
         if entry.rejected:
@@ -201,14 +211,20 @@ class PortalState:
     async def _fetch_once(self, alias: str, entry: _Entry) -> bool:
         """Busca e guarda. False se o que o portal tem não é o que a rota em memória cita; nesse caso
         o valor anterior também é descartado, pois pode ter sido trocado por vazamento."""
+        route = self.routes.get(alias)
+        if route is None:
+            return False  # a rota sumiu enquanto a busca começava ou relia a configuração
         # a validade conta do pedido, e não da resposta: erra para o lado de vencer antes
         entry.asked_at = started = self._clock()
+        entry.asked_revision = route.credential_revision
+        entry.failed = True  # até chegar um valor que sirva
         reply = await self._portal.call("credential", {"alias": alias})
         route = self.routes.get(alias)
         if route is None or reply.get("unavailable") or reply["revision"] != route.credential_revision:
             entry.credential = None
             return False
         expires_in = reply["expires_in"]
+        entry.failed = False
         entry.credential = Credential(reply["value"], reply["revision"])
         entry.expires_at = None if expires_in is None else started + expires_in
         entry.renew_at = None if expires_in is None else started + expires_in * (1 - RENEW_FRACTION)

@@ -227,6 +227,7 @@ def test_valor_trocado_com_portal_fora_nao_usa_o_anterior():
         with pytest.raises(CredentialUnavailable):
             await state.credential("crm")
         portal.failing = {}
+        clock.now = 12
         assert await state.credential("crm") == Credential("valor-novo", "r2")
     run(scenario())
 
@@ -276,6 +277,116 @@ def test_renovacao_que_falha_nao_e_repetida_a_cada_chamada():
         portal.down("credential")
         for now, expected in ((81, 2), (82, 2), (85, 2), (87, 3)):
             clock.now = now
+            assert await use(state) == SECRET
+            await settle()
+            assert portal.count["credential"] == expected
+    run(scenario())
+
+
+def test_validade_muito_curta_nao_vira_um_pedido_por_chamada():
+    async def scenario():
+        portal, clock, state = make(crm=("r1", SECRET, 5))
+        await use(state)
+        clock.now = 4.5  # já nos 20% finais
+        assert await use(state) == SECRET
+        await settle()
+        assert portal.count["credential"] == 1
+    run(scenario())
+
+
+def test_cem_chamadas_sem_credencial_fazem_uma_busca_e_recusam_juntas():
+    async def scenario():
+        portal, _, state = make()
+        await state.refresh()
+        portal.down()
+        portal.gate = asyncio.Event()
+        calls = [asyncio.create_task(state.credential("crm")) for _ in range(100)]
+        await settle()
+        assert not any(c.done() for c in calls)
+        portal.gate.set()
+        results = await asyncio.gather(*calls, return_exceptions=True)
+        assert {type(r) for r in results} == {CredentialUnavailable}
+        assert portal.count["credential"] == 1
+    run(scenario())
+
+
+@pytest.mark.parametrize("failure", [PortalUnavailable("fora do ar"), RuntimeError("inesperado"), None])
+def test_busca_que_falhou_so_e_repetida_depois_de_5_segundos(failure):
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        if failure:
+            portal.failing = {"credential": failure}
+        else:
+            # a rota continua na configuração, mas a resposta vem sem valor
+            config = portal.config()
+            portal.config = lambda: config
+            kept = portal.secrets.pop("crm")
+        with pytest.raises(CredentialUnavailable):
+            await state.credential("crm")
+        asked = portal.count["credential"]
+        for now in (0, 1, 4.9):
+            clock.now = now
+            with pytest.raises(CredentialUnavailable):
+                await state.credential("crm")
+        assert portal.count["credential"] == asked
+        portal.failing = {}
+        if not failure:
+            portal.secrets["crm"] = kept
+        clock.now = 5.1
+        assert (await state.credential("crm")).value == SECRET
+        assert portal.count["credential"] == asked + 1
+    run(scenario())
+
+
+def test_revisao_nova_da_rota_dispensa_a_espera_da_busca_que_falhou():
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        portal.down("credential")
+        clock.now = 3
+        with pytest.raises(CredentialUnavailable):
+            await state.credential("crm")
+        portal.failing = {}
+        portal.secrets["crm"] = ("r2", "valor-novo", None)
+        clock.now = 5.1  # 2,1 s depois da falha
+        assert await use(state) == "valor-novo"
+        assert portal.count["credential"] == 2
+    run(scenario())
+
+
+def test_revisao_que_muda_durante_a_busca_que_falha_tambem_dispensa_a_espera():
+    async def scenario():
+        portal, clock, state = make()
+        await state.refresh()
+        clock.now = 5.1
+        portal.down("credential")
+        portal.gate = gate = asyncio.Event()
+        asking = asyncio.create_task(state.credential("crm"))
+        await settle()
+        portal.gate = None
+        portal.secrets["crm"] = ("r2", "valor-novo", None)
+        await state.refresh()
+        gate.set()
+        with pytest.raises(CredentialUnavailable):
+            await asking
+        portal.failing = {}
+        assert (await state.credential("crm")).value == "valor-novo"
+    run(scenario())
+
+
+def test_401_logo_depois_de_renovacao_que_falhou_espera_5_segundos():
+    async def scenario():
+        portal, clock, state = make(crm=("r1", SECRET, 100))
+        await use(state)
+        portal.down("credential")
+        clock.now = 81
+        await use(state)
+        await settle()
+        assert portal.count["credential"] == 2
+        for now, expected in ((82, 2), (85.9, 2), (86.1, 3), (88, 3)):
+            clock.now = now
+            state.rejected("crm")
             assert await use(state) == SECRET
             await settle()
             assert portal.count["credential"] == expected
