@@ -25,6 +25,12 @@ _NUMERIC_HOST_RE = re.compile(r"(.*\.)?([0-9]+|0x[0-9a-f]*)\.?")
 _BLOCKED_HOSTNAMES = {"localhost", "metadata", "metadata.google.internal", "instance-data"}
 # Metadados de nuvem em faixas privadas comuns: AWS por IPv6 e Alibaba Cloud
 _METADATA_IPS = {ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")}
+# Faixas que `cidrs` não pode tocar: a política de rede vale para o Pod inteiro, agente incluído
+_FORBIDDEN_RANGES = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "169.254.0.0/16", "100.100.100.200/32", "::1/128", "fe80::/10", "fd00:ec2::254/128",
+    # as três primeiras, mapeadas em IPv6
+    "::ffff:127.0.0.0/104", "::ffff:169.254.0.0/112", "::ffff:100.100.100.200/128",
+))
 
 
 class InvalidInternalDestinations(ValueError):
@@ -93,9 +99,14 @@ def _cidrs(value: object, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
         raise InvalidInternalDestinations(f"{where}: precisa ser uma lista de faixas, como 10.0.0.0/16")
     try:
-        return tuple(str(ipaddress.ip_network(c)) for c in value)
+        networks = [ipaddress.ip_network(c) for c in value]
     except ValueError:
         raise InvalidInternalDestinations(f"{where}: faixa de IP inválida (exemplo: 10.0.0.0/16)") from None
+    for network in networks:
+        if any(network.version == f.version and network.overlaps(f) for f in _FORBIDDEN_RANGES):
+            raise InvalidInternalDestinations(
+                f"{where}: a faixa {network} inclui loopback, link-local ou metadados de nuvem")
+    return tuple(str(n) for n in networks)
 
 
 def _destination(item: object, where: str) -> InternalDestination:
@@ -119,6 +130,9 @@ def _destination(item: object, where: str) -> InternalDestination:
     if namespace and not labels:
         raise InvalidInternalDestinations(
             f"{where}.podLabels: obrigatório com namespace, para não liberar todos os Pods dele")
+    if labels and not namespace:
+        raise InvalidInternalDestinations(
+            f"{where}.namespace: obrigatório com podLabels, para dizer de que namespace são os Pods")
     return InternalDestination(
         scheme=scheme, host=host, port=port, namespace=namespace, pod_labels=labels,
         pod_port=_port(item.get("podPort", port), f"{where}.podPort"),

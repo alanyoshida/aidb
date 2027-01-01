@@ -100,12 +100,31 @@ def test_json_que_nao_e_lista_e_recusado(raw):
     ({**BASE, "namespace": "ia"}, ".podLabels"),
     ({**BASE, "namespace": "ia", "podLabels": {}}, ".podLabels"),
     ({**BASE, "namespace": 1}, ".namespace"),
+    ({**BASE, "podLabels": {"app": "litellm"}}, ".namespace"),
+    ({**BASE, "podLabels": {"app": "litellm"}, "namespace": ""}, ".namespace"),
     ({"host": "PRIMEIRO.interna", "port": 443, "scheme": "https"}, ""),
 ])
 def test_item_invalido_diz_o_indice_e_o_campo(item, campo):
     with pytest.raises(InvalidInternalDestinations) as erro:
         load(json.dumps([{"host": "primeiro.interna", "port": 443}, item]))
     assert str(erro.value).startswith(f"{ENV}[1]{campo}: ")
+
+
+@pytest.mark.parametrize("cidr", [
+    "0.0.0.0/0", "::/0", "127.0.0.0/8", "127.0.0.1", "126.0.0.0/7", "::1", "169.254.0.0/16",
+    "169.254.169.254/32", "169.254.10.0/24", "168.0.0.0/6", "fe80::/10", "fe80::1/128", "fd00:ec2::254",
+    "fd00::/8", "100.100.100.200/32", "100.64.0.0/10", "::ffff:0:0/96", "::ffff:169.254.169.254/128",
+])
+def test_faixa_que_toca_loopback_ou_metadados_e_recusada(cidr):
+    with pytest.raises(InvalidInternalDestinations) as erro:
+        load(json.dumps([{**BASE, "cidrs": ["10.0.0.0/8", cidr]}]))
+    assert str(erro.value).startswith(f"{ENV}[0].cidrs: ") and "metadados" in str(erro.value)
+
+
+def test_faixas_privadas_comuns_sao_aceitas():
+    faixas = ["10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24", "100.100.100.0/25", "fd00:1::/32"]
+    [destino] = load(json.dumps([{**BASE, "cidrs": faixas}]))
+    assert destino.cidrs == tuple(faixas)
 
 
 def test_mensagem_nao_repete_credencial_do_host():
