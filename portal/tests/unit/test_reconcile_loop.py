@@ -363,7 +363,7 @@ def test_create_app_inicia_o_laco_sem_reconciliar_de_forma_sincrona(clean_db, mo
     monkeypatch.setattr("appaiforge.deploy.recover_interrupted", lambda: None)
     monkeypatch.setattr("appaiforge.telemetry.start_span_cleanup_timer", lambda: None)
     monkeypatch.setattr("appaiforge.installation.check_docker_host", lambda: None)
-    monkeypatch.setattr("appaiforge.services.litellm_sync.sync_all", lambda: None)
+    monkeypatch.setattr("appaiforge.services.litellm_sync.sync_in_background", lambda: None)
     monkeypatch.setattr("appaiforge.edge.write_portal_router", lambda: None)
     monkeypatch.setattr("appaiforge.ui.register_pages", lambda: None)
     monkeypatch.setattr("nicegui.ui.run_with", lambda *a, **kw: None)

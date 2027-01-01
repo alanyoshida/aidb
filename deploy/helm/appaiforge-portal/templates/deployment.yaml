@@ -155,10 +155,21 @@ spec:
               value: {{ .Values.portal.configsDir | quote }}
             - name: APPAIFORGE_GIT_RELAYS_DIR
               value: /git-relays
-            # Broker de inferência (ADR 0020) não é implantado por este chart —
-            # mesmo default "false" dos manifests originais.
+            # Broker de inferência (ADR 0020, change broker-no-chart): templates/inference-broker.yaml
+            {{- include "appaiforge-portal.validateBroker" . }}
             - name: APPAIFORGE_INFERENCE_BROKER_ENABLED
-              value: "false"
+              value: {{ .Values.inferenceBroker.enabled | quote }}
+            {{- if .Values.inferenceBroker.enabled }}
+            - name: APPAIFORGE_INFERENCE_BROKER_URL
+              value: http://{{ include "appaiforge-portal.brokerName" . }}.{{ .Release.Namespace }}.svc.cluster.local:4001
+            {{- include "appaiforge-portal.brokerCredentialEnv" . | nindent 12 }}
+            {{- if .Values.networkPolicy.enabled }}
+            - name: APPAIFORGE_K8S_BROKER_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: APPAIFORGE_K8S_BROKER_POD_LABELS
+              value: {{ include "appaiforge-portal.labelList" (include "appaiforge-portal.brokerPodLabels" . | fromYaml) | quote }}
+            {{- end }}
+            {{- end }}
             - name: APPAIFORGE_DB_GATE_MODE
               value: {{ .Values.portal.dbGate.mode | quote }}
             - name: APPAIFORGE_DB_GATE_PROXY_SERVICE_TOKEN

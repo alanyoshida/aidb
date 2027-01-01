@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     k8s_dns_namespace: str = "kube-system"
     k8s_dns_pod_labels: str = "k8s-app=kube-dns"
     k8s_dns_cidrs: str = ""
+    # Pods do broker de inferência (namespace e rótulos `chave=valor,...`), quando ele roda no cluster:
+    # cada sistema com agente ganha uma regra só para eles. Rótulos vazios = a porta do broker entra
+    # na regra geral de saída.
+    k8s_broker_namespace: str = ""
+    k8s_broker_pod_labels: str = ""
     # Faixas negadas na saída TCP dos sistemas (CIDRs, separados por vírgula). O padrão nega o
     # link-local, onde fica o serviço de metadados das nuvens; acrescente as faixas de Pods e de
     # Services do cluster se nenhum destino dos sistemas (banco, proxy de pacotes) fica nelas.

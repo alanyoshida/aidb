@@ -45,7 +45,8 @@ def set_key(provider: str, key: str, actor: User | None = None) -> None:
     )
     from . import litellm_sync
 
-    litellm_sync.sync_provider(provider)
+    if not litellm_sync.sync_provider(provider):
+        litellm_sync.sync_in_background()
 
 
 def remove_key(provider: str, actor: User | None = None) -> None:

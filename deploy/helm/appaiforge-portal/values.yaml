@@ -65,6 +65,13 @@ secrets:
   secretKeyPrevious: ""
   dbGateProxyServiceToken: ""
   postgresPassword: ""
+  # Só com inferenceBroker.enabled=true (vazio = gerado). Com existingSecret, inclua no Secret externo
+  # `inferenceBrokerServiceToken` e `litellmMasterKey` (esta começa com sk-; com um LiteLLM que já
+  # existe, é a chave mestra dele) e, com o LiteLLM do chart, `litellmDbPassword` (só letras e
+  # números: entra numa URL).
+  inferenceBrokerServiceToken: ""
+  litellmMasterKey: ""
+  litellmDbPassword: ""
   # Change add-oidc-sso — chaves opcionais (vazio = não usado). Com existingSecret,
   # inclua `oidcClientSecret` e/ou `breakglassPasswordHash` no Secret externo.
   oidcClientSecret: ""
@@ -159,10 +166,6 @@ portal:
 
   dbGate:
     mode: enforce
-
-  # Broker de inferência (ADR 0020) não é implantado por este chart (os manifests
-  # originais também não o incluíam) — a chave APPAIFORGE_INFERENCE_BROKER_ENABLED fica fixa
-  # em "false" no template. Telemetria: ver `observability`, no fim deste arquivo.
 
   maxSystems: 50
   fakeDelay: 1.5
@@ -335,6 +338,31 @@ apiGateway:
   extraCa:
     configMapName: ""
     key: ca.crt
+
+# Broker de inferência (ADR 0020, change broker-no-chart): a chave do provedor de LLM sai dos Pods de
+# sistema, que passam a ter só um token que não serve fora do broker. Ligar ou desligar recria os Pods
+# dos sistemas com agente. Ver "Broker de inferência" no README do chart.
+inferenceBroker:
+  enabled: false
+  # o broker usa a imagem do portal (`image`)
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  litellm:
+    # true: o chart sobe o LiteLLM, com usuário e banco próprios no Postgres do portal.
+    # false: usa um LiteLLM que já existe, em `baseUrl`.
+    create: true
+    # Base do LiteLLM existente (só com create=false), ex.: http://litellm.ia.svc.cluster.local:4000.
+    # Ele precisa aceitar a criação de modelos pela API e ter o callback de uso (ver o README).
+    baseUrl: ""
+    image:
+      repository: ghcr.io/berriai/litellm
+      # o mesmo conteúdo do docker-compose; com digest vazio, vale a tag
+      tag: main-latest
+      digest: sha256:030121401c60d732a2cdf8fd485c91432d40388b046bfa3e0b2d3370f26378c9
+    resources:
+      requests: { cpu: 100m, memory: 768Mi }
+      limits: { memory: 2Gi }
 
 postgres:
   image:
