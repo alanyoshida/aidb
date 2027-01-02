@@ -58,6 +58,11 @@ def _pid_file(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    """`start()` muda a permissão de `~/.config/opencode`: nunca a pasta de quem roda os testes."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
 class FakeRunner:
     def __init__(self):
         self.spawned: list[tuple[list, str | None]] = []
@@ -376,6 +381,46 @@ def test_openspec_nao_sobrescreve_diretorio_global_real(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     Supervisor(runner=FakeRunner(), workspace=str(ws), agent_profile=FAKE_PROFILE).ensure_openspec()
     assert not real.is_symlink() and (real / "meu.md").exists()
+
+
+def _start(ws, profile=FAKE_PROFILE):
+    sup = Supervisor(runner=FakeRunner(), workspace=str(ws), agent_profile=profile)
+    sup.start()
+    return sup
+
+
+def test_config_global_do_opencode_fica_so_para_leitura(tmp_path):
+    """Com a pasta gravável, o opencode instala um pacote do npm na primeira conversa e não para
+    mais (change opencode-sem-npm-e-glm-no-broker)."""
+    config = tmp_path / "home" / ".config" / "opencode"
+    sup = _start(tmp_path / "ws")
+    assert sup.harness_pid is not None
+    assert config.stat().st_mode & 0o777 == 0o555
+
+
+def test_config_so_para_leitura_nao_impede_expor_os_comandos(tmp_path):
+    """Os comandos podem surgir só num reinício, com a pasta já travada pela subida anterior."""
+    ws = tmp_path / "ws"
+    config = tmp_path / "home" / ".config" / "opencode"
+    _start(ws)
+    (ws / ".opencode" / "commands").mkdir(parents=True)
+    _start(ws)
+    assert os.readlink(config / "commands") == str(ws / ".opencode" / "commands")
+    assert config.stat().st_mode & 0o777 == 0o555
+
+
+def test_config_do_opencode_nao_e_criada_para_outro_agente(tmp_path):
+    _start(tmp_path / "ws", {**FAKE_PROFILE, "command": ["python3", "-m", "shim"]})
+    assert not (tmp_path / "home" / ".config" / "opencode").exists()
+
+
+def test_falha_ao_travar_a_config_nao_impede_o_harness(tmp_path, monkeypatch, capsys):
+    def recusa(*_a, **_k):
+        raise PermissionError("recusado")
+
+    monkeypatch.setattr(_supervisor_module.os, "chmod", recusa)
+    assert _start(tmp_path / "ws").harness_pid is not None
+    assert "só para leitura" in capsys.readouterr().err
 
 
 def test_supervisor_so_implantacao_sobe_so_a_app(tmp_path):

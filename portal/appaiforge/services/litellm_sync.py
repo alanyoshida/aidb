@@ -35,10 +35,13 @@ def _litellm_params(provider: dict, model: str, key: str) -> dict:
     if provider["kind"] == "openai-compatible":
         return {"model": f"openai/{model}", "api_key": key, "api_base": base}
     if pid == "glm":
+        # Como `openai/`, o LiteLLM recusa o `thinking` que o opencode envia ao GLM. O Claude Code pede
+        # raciocínio de outro jeito, que o LiteLLM converte em `reasoning_effort`; a Z.ai não o tem.
         return {
-            "model": f"openai/{model}",
+            "model": f"zai/{model}",
             "api_key": key,
             "api_base": base or get_settings().glm_base_url,
+            "additional_drop_params": ["reasoning_effort"],
         }
     if pid == "openrouter":
         return {"model": f"openrouter/{model}", "api_key": key}

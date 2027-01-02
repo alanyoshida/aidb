@@ -55,6 +55,7 @@ Como funciona:
 - **Containers**: com a flag ligada, sistemas novos (e existentes, recriados pela reconciliação) recebem o token opaco na env de credencial e o `opencode.json` aponta o provedor para o broker. `docker exec <sys> env` mostra só o token.
 - **Rotas**: o agente só chega às rotas de inferência (`chat/completions`, `responses`, `messages` e `messages/count_tokens`), com o modelo do sistema dele. O resto do LiteLLM, inclusive a API administrativa, é recusado no broker.
 - **Revogação**: um admin pode revogar o acesso de um sistema (Ajustes técnicos → Modelo de LLM → "Revogar acesso de inferência": a versão do token sobe e o container é recriado) ou de uma sessão (botão na lista de conversas — só aquela sessão é bloqueada).
+- **GLM e raciocínio**: o OpenCode controla o raciocínio do GLM normalmente. No Claude Code com GLM, o nível de raciocínio pedido é ignorado, porque a Z.ai não tem esse parâmetro; o resto do pedido segue.
 - **Uso/custo**: o LiteLLM envia tokens e custo por execução para o portal (callback idempotente); a contagem caseira por provedor fica desligada.
 - **Rollback**: desligar a flag recria os sistemas na reconciliação e volta a injetar a chave do catálogo.
 
