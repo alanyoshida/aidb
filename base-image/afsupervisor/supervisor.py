@@ -268,6 +268,11 @@ class ProcessRunner:
                 popen.kill()
 
 
+def _opencode_config_dir() -> str:
+    """Pasta global de configuração do opencode, na camada gravável do container."""
+    return os.path.join(os.path.expanduser("~"), ".config", "opencode")
+
+
 class Supervisor:
     def __init__(self, runner: ProcessRunner | None = None,
                  workspace: str = "/workspace", app_port: int = 8080,
@@ -324,20 +329,37 @@ class Supervisor:
         source = os.path.join(self.workspace, ".opencode", "commands")
         if not os.path.isdir(source):
             return
-        link = os.path.join(os.path.expanduser("~"), ".config", "opencode", "commands")
+        link = os.path.join(_opencode_config_dir(), "commands")
         try:
             if os.path.islink(link):
                 if os.readlink(link) == source:
                     return
+                os.chmod(os.path.dirname(link), 0o755)  # travada na subida anterior
                 os.unlink(link)
             elif os.path.exists(link):
                 print(f"[afsupervisor] {link} já existe e não é link; comandos do OpenSpec não expostos",
                       file=sys.stderr)
                 return
             os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.chmod(os.path.dirname(link), 0o755)  # travada na subida anterior
             os.symlink(source, link)
         except OSError as exc:
             print(f"[afsupervisor] não foi possível expor os comandos do agente: {exc!r}", file=sys.stderr)
+
+    def _lock_opencode_config(self) -> None:
+        """Deixa a config global do opencode só para leitura, antes de ele subir.
+
+        Onde consegue escrever, o opencode instala `@opencode-ai/plugin` na primeira conversa, e a
+        instalação não termina: ocupa um processador e a memória cresce até o limite do container.
+        O AIDB não usa plugins. Não é barreira de segurança: o agente é dono da pasta."""
+        if ((self.agent_profile or {}).get("command") or [None])[0] != "opencode":
+            return
+        path = _opencode_config_dir()
+        try:
+            os.makedirs(path, exist_ok=True)
+            os.chmod(path, 0o555)
+        except OSError as exc:
+            print(f"[afsupervisor] não foi possível deixar {path} só para leitura: {exc!r}", file=sys.stderr)
 
     def _openspec_cli(self) -> str:
         initialized = os.path.isdir(os.path.join(self.workspace, "openspec"))
@@ -532,6 +554,7 @@ class Supervisor:
     def start(self) -> None:
         if self.system_kind != "deploy_only":
             self.ensure_openspec()
+            self._lock_opencode_config()
             self.start_harness()
         self.start_app()
 

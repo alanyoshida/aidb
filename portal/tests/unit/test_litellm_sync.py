@@ -11,14 +11,17 @@ from appaiforge.services import litellm_sync
 from appaiforge.services.litellm_sync import deployments_for
 
 
-def test_deployments_glm_usa_rota_openai_compatible():
+def test_deployments_glm_usa_o_tipo_da_zai():
+    """Como `openai/`, o LiteLLM recusa o `thinking` que o opencode envia ao GLM."""
     provider = {
         "id": "glm", "provider_id": "zhipuai", "kind": "native",
         "base_url": None, "models": ["glm-4.6"],
     }
     dep = deployments_for(provider, "chave-glm")[0]
     assert dep["model_name"] == "zhipuai/glm-4.6"
-    assert dep["litellm_params"]["model"] == "openai/glm-4.6"
+    assert dep["litellm_params"]["model"] == "zai/glm-4.6"
+    # o raciocínio do Claude Code chega como `reasoning_effort`, que a Z.ai não aceita
+    assert dep["litellm_params"]["additional_drop_params"] == ["reasoning_effort"]
     assert dep["litellm_params"]["api_base"].endswith("/v4")
     assert dep["litellm_params"]["api_key"] == "chave-glm"
     assert dep["model_info"]["id"] == "aidb:zhipuai/glm-4.6"
